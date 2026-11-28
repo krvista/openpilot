@@ -431,8 +431,9 @@ def compute_torque_reduction_gain(steering_torque, v_ego_kph, lat_active, last_g
 def sp_smooth_angle(v_ego_raw: float, apply_angle: float, apply_angle_last: float) -> float:
   """Speed-dependent, slew/maneuver-aware EMA on the commanded steering angle.
 
-  Heavy smoothing at low speed (alpha=0.05) suppresses parking-lot / model-jitter
-  micro-oscillations while alpha=1 at/above SMOOTHING_ANGLE_MAX_VEGO disables it.
+  Light smoothing at low speed (alpha 0.3 up to 8.5 m/s, rising to 1.0 at SMOOTHING_ANGLE_MAX_VEGO =
+  18 m/s; the caller skips this function at and above that speed). The alpha 0.05 of the first
+  version is history (kill values in values.py).
 
   Phase 6g-1: the speed-alpha alone lagged corner-entry commands (no lead comp),
   so a real bend ran wide before op caught up. Release the EMA as the command gap
@@ -446,7 +447,9 @@ def sp_smooth_angle(v_ego_raw: float, apply_angle: float, apply_angle_last: floa
   (constants-only switch), so this is a light linear filter (alpha >= 0.3).
 
   Phase 91: the low-speed 0.1 deg hold (commands closer than 0.1 deg to the last one were not
-  sent below 40 km/h) is gone; every command change goes through the EMA.
+  sent below 40 km/h) is gone; every command change that reaches this function goes through the EMA.
+  The caller's Phase 12b / 32 backlash band in front of it (CMD_HYSTERESIS_V: 0.50 deg up to 7 m/s,
+  0.15 deg from 12 m/s) is unchanged and still absorbs command changes smaller than the band.
   """
   gap = abs(apply_angle - apply_angle_last)
   adjusted_alpha = _interp(v_ego_raw, CarControllerParams.SMOOTHING_ANGLE_VEGO_MATRIX,

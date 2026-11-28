@@ -1,6 +1,6 @@
 """E170 (report §107): the real controlsd replayed over hands-off windows of a solo drive with the Phase 73 lane-centre
 constants and with the shipped ones (open loop: the car's path is the logged one). Shows the size and the roughness
-the changed term adds to the command. argv: S route t0 t1 [t0 t1 ...]   env: REPLAY_PROFILE=solo REPLAY_MODEL_DELAY=log"""
+the changed term adds to the command. argv: S route t0 t1 [t0 t1 ...]   env: REPLAY_MODEL_DELAY=log"""
 import sys
 import numpy as np
 sys.path.insert(0, "tools/i6nv3_bench/probes/qa")

@@ -1,6 +1,6 @@
 """E177 (report 114): the real controlsd replayed over the hands-off stretches of a solo drive with the Phase 79 offset
 gain and with the Phase 82 lane fit (open loop: the car's path is the logged one): size of the additions on straights
-and in curves (outward +), and their roughness. argv: S route   env: REPLAY_PROFILE=solo REPLAY_MODEL_DELAY=log"""
+and in curves (outward +), and their roughness. argv: S route   env: REPLAY_MODEL_DELAY=log"""
 import sys
 import numpy as np
 sys.path.insert(0, "tools/i6nv3_bench/probes/qa")

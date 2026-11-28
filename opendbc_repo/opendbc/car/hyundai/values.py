@@ -44,11 +44,11 @@ class CarControllerParams:
   MAX_ANGLE_RATE_LOWSPEED_V  = [2.5, 5.0]     # deg/frame (5.0 == MAX_ANGLE_RATE)
 
   # Low-speed angle smoothing (sp_smooth_angle): EMA on commanded angle where
-  # alpha is interpolated from v_ego_raw. Strong smoothing at low speed
-  # (alpha=0.05), no smoothing at/above 18 m/s. Mirrors sunnypilot reference.
+  # alpha is interpolated from v_ego_raw: 0.3 up to 8.5 m/s, 1.0 (no smoothing)
+  # at/above 18 m/s. (The sunnypilot reference uses alpha 0.05 at low speed.)
   SMOOTHING_ANGLE_VEGO_MATRIX = [0, 8.5, 11, 13.8, 18]
-  # Phase 6h-1: jitter absorption moved upstream into controlsd's speed-dependent
-  # LP (+matched lead). The angle-domain EMA shrinks to a light linear filter:
+  # Phase 6h-1: the angle-domain EMA shrinks to a light linear filter (the controlsd
+  # low-pass it was paired with then is not used on the solo path and was deleted in Phase 89):
   # re-sim on real 6g-1 desired-angle streams (0x40/0x42, op-active <40 km/h)
   # measured |out-in| p95 0.748->0.302 deg (-60%), |bias| 0.081->0.029 (-64%),
   # at only +4% 2-8 Hz RMS (recovered 3.2x upstream). Kill switch: restore

@@ -2,7 +2,7 @@
 """Attribution replay: drive the REAL Hyundai CarController (phase_tests harness Sim) with a route's logged carState /
 carControl and record, per 100 Hz frame, what the on-device log cannot show — the driver-domain torque (raw - hold_comp),
 the ACI gain call's gates (post_grip, city_release, anchored_recovery, suppress_error_boost, grip_start),
-stall kick and the regenerated apply angle / gain. Validates itself against the logged LKAS_ALT (angle, gain) frame by
+and the regenerated apply angle / gain. Validates itself against the logged LKAS_ALT (angle, gain) frame by
 frame (parity), then summarises the 39a/39b questions from ROUTE8_REPORT §21.
 usage: PYTHONPATH=$PWD:$PWD/opendbc_repo python3 tools/i6nv3_bench/attrib_replay.py <route> [--segs a-b] [--npz out.npz]"""
 import argparse

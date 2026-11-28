@@ -1,6 +1,6 @@
 """E178 (report 115): the real controlsd replayed over the hands-off stretches of a solo drive with and without the
 Phase 83 avoidance release: how often the additions change, what is left of the curve correction, and the episodes where
-the release acts. argv: S route   env: REPLAY_PROFILE=solo REPLAY_MODEL_DELAY=log"""
+the release acts. argv: S route   env: REPLAY_MODEL_DELAY=log"""
 import sys
 import numpy as np
 sys.path.insert(0, "tools/i6nv3_bench/probes/qa")

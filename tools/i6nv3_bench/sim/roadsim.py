@@ -3,8 +3,9 @@ numpy only. READ README.md (same directory) for what is modelled, how far it is 
 
 The controller constants are READ FROM openpilot/selfdrive/controls/controlsd.py when this module is imported (HEAD,
 HEAD_FROM_SOURCE), so the defaults cannot fall behind the driving code; the control LAW is a port (head_controller) and has
-to follow by hand when controlsd's _lane_center / _entry_lead change (phase_tests/test_bench_sim.py compares the port with
-the real functions on random inputs).
+to follow by hand when controlsd's _lane_center / _entry_lead or the Phase 90 trim line change
+(phase_tests/test_bench_sim.py compares the port with the real functions on random inputs and with state_control in a
+tight curve).
 
 Signs (as in the logs): curvature + = RIGHT; lateral position e + = car RIGHT of the lane centre; heading psi + = car
 pointing right of the lane; lane-centre y in the car frame c0 = -e.  (Steering angle + = left in the car; the simulator
@@ -58,8 +59,9 @@ HEAD_NAMES = (
   "LANE_FIT_GAIN", "LANE_FIT_SPEED_MS", "LANE_FIT_T_S", "LANE_FIT_RANGE_S", "LANE_FIT_RANGE_M", "LANE_FIT_ARM_M",
   "LANE_AVOID_RELEASE", "LANE_AVOID_DEV_M", "LANE_AVOID_CURVE", "LANE_AVOID_USUAL_S", "LANE_AVOID_RECOVER_S",
   "LANE_AVOID_RESET_S", "LANE_AVOID_WARMUP_S",
+  "MODEL_K_TRIM", "MODEL_K_TRIM_K", "MODEL_K_TRIM_V_MS",
 )
-# used only when controlsd.py is not there (the file copied out of the repository): the values of Phase 88 (b385a975)
+# used only when controlsd.py is not there (the file copied out of the repository): the values of Phase 90
 FALLBACK = dict(
   LANE_CENTER_WEIGHT=0.5, LANE_CENTER_T_S=2.0, LANE_CENTER_L_M=(12.0, 80.0), LANE_CENTER_ACC=0.4, LANE_CENTER_TAU_S=0.3,
   LANE_CENTER_KI=0.06e-3, LANE_CENTER_I_CAP=0.30e-3, LANE_CENTER_I_MAX_K=1.0e-3, LANE_CENTER_I_BLEED_S=20.0,
@@ -71,6 +73,7 @@ FALLBACK = dict(
   LANE_FIT_RANGE_M=(15.0, 45.0), LANE_FIT_ARM_M=1.8,
   LANE_AVOID_RELEASE=True, LANE_AVOID_DEV_M=(0.20, 0.45), LANE_AVOID_CURVE=0.25, LANE_AVOID_USUAL_S=10.0,
   LANE_AVOID_RECOVER_S=1.5, LANE_AVOID_RESET_S=5.0, LANE_AVOID_WARMUP_S=3.0,
+  MODEL_K_TRIM=0.07, MODEL_K_TRIM_K=(8e-3, 11e-3), MODEL_K_TRIM_V_MS=(20.0 / 3.6, 30.0 / 3.6),
 )
 
 
@@ -272,8 +275,9 @@ def fit_lead_s(v, P):
 
 
 def head_controller(P):
-  """controlsd direct path at HEAD: action + _lane_center (P / I / E parts, lane fit of Phases 82 / 88, avoidance release of
-  Phases 83 / 84) + _entry_lead (Phase 78), in controlsd's order of operations. Not ported: the lane-width checks and the
+  """controlsd direct path at HEAD: action, tight-curve trim (Phase 90) + _lane_center (P / I / E parts, lane fit of
+  Phases 82 / 88, avoidance release of Phases 83 / 84) + _entry_lead (Phase 78), in controlsd's order of operations: the
+  lane terms and the command use the TRIMMED action, as in state_control. Not ported: the lane-width checks and the
   non-finite guards (the simulated lane is always readable), LANE_STATE_RESET on engage (a run is one engagement).
   step(o) -> (command, (P, I, E, entry lead, fit, avoidance weight))."""
   W = P["LANE_CENTER_WEIGHT"]; KI = P["LANE_CENTER_KI"]; ICAP = P["LANE_CENTER_I_CAP"]; IMAXK = P["LANE_CENTER_I_MAX_K"]
@@ -284,12 +288,16 @@ def head_controller(P):
   FG = P["LANE_FIT_GAIN"]; FSPD = P["LANE_FIT_SPEED_MS"]; FT = P["LANE_FIT_T_S"]; DA = P["FIT_ARM_ERR_M"]; NZ = P["FIT_NOISE"]
   AV = bool(P["LANE_AVOID_RELEASE"]); ADEV = P["LANE_AVOID_DEV_M"]; ACRV = P["LANE_AVOID_CURVE"]; AUS = P["LANE_AVOID_USUAL_S"]
   AREC = P["LANE_AVOID_RECOVER_S"]; ARST = P["LANE_AVOID_RESET_S"]; AWARM = P["LANE_AVOID_WARMUP_S"]
+  TRIM = P["MODEL_K_TRIM"]; TRIMK = P["MODEL_K_TRIM_K"]; TRIMV = P["MODEL_K_TRIM_V_MS"]
   a_lp = DT / (TAU + DT); a_wo = DT / (ELWO + DT); a_el = DT / (ELTAU + DT); a_rec = DT / (AREC + DT)
   s = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]     # p, integ, pe, entry-lead lp, washout, fit
   av = [None, 1.0, 0, 0]                 # usual, wa, gap, n_us
   nz = [0.0, 0.0]; rng = np.random.default_rng(P["FIT_SEED"])
 
   def step(o):
+    k_act = o.k_action                                                           # Phase 90
+    if TRIM > 0.0:
+      k_act *= 1.0 - _interp(abs(k_act), TRIMK, (0.0, TRIM)) * _interp(o.v, TRIMV, (0.0, 1.0))
     v = max(o.v, 1.0); w = 0.0; raw = 0.0; e0 = 0.0; raw_e = 0.0; raw_f = 0.0; seen = False; w_i = 0.0
     usual, wa, gap, n_us = av
     if o.new_frame and NZ > 0.0:         # camera fit noise: AR(1) at the model rate
@@ -303,7 +311,7 @@ def head_controller(P):
         if usual is None:
           usual = off; n_us = 0
         warm = n_us * DT >= AWARM
-        dev = abs(off - usual) - ACRV * abs(o.k_action) * dist * dist / 2.0
+        dev = abs(off - usual) - ACRV * abs(k_act) * dist * dist / 2.0
         wa_t = _interp(dev, ADEV, (1.0, 0.0)) if warm else 1.0
         wa = wa_t if wa_t < wa else wa + a_rec * (wa_t - wa)
         a_us = DT / (AUS * (1.0 if wa >= 1.0 - 1e-6 else 2.0) + DT)
@@ -331,12 +339,12 @@ def head_controller(P):
         psi_c = o.psi_lane + nz[1] + DA * k_l          # heading at the car = controlsd's (psi_l - LANE_FIT_ARM_M * k_l)
         lf = max(v * FT, 10.0)
         fit = 1.432 * e0 / (lf * lf) + 1.653 * psi_c / lf + k_l
-        raw_f = FG * wf * (fit - o.k_action)
+        raw_f = FG * wf * (fit - k_act)
         lo, hi = -cap - raw - raw_e, cap - raw - raw_e
         raw_f = lo if raw_f < lo else (hi if raw_f > hi else raw_f)
     s[0] += a_lp * (raw - s[0]); s[2] += a_lp * (raw_e - s[2]); s[5] += a_lp * (raw_f - s[5])
     if w_i > 0.0:
-      if abs(o.k_action) < IMAXK and KI > 0.0:
+      if abs(k_act) < IMAXK and KI > 0.0:
         x = s[1] + KI * w_i * e0 * DT
         s[1] = -ICAP if x < -ICAP else (ICAP if x > ICAP else x)
     elif not seen or wa >= 0.5:                        # released for an avoidance: held, not bled
@@ -350,8 +358,8 @@ def head_controller(P):
     # Phase 78
     rawl = 0.0
     if o.usable and ELS > 0.0 and o.v >= ELMIN:
-      d = o.k_lead; kf = o.k_action + d
-      if d * kf > 0.0 and abs(kf) > abs(o.k_action):
+      d = o.k_lead; kf = k_act + d
+      if d * kf > 0.0 and abs(kf) > abs(k_act):
         rawl = _interp(abs(kf), ELK, (0.0, 1.0)) * d
         rawl = -ELCAP if rawl < -ELCAP else (ELCAP if rawl > ELCAP else rawl)
     s[4] += a_wo * (rawl - s[4])
@@ -359,7 +367,7 @@ def head_controller(P):
     if pulse * rawl <= 0.0:
       pulse = 0.0
     s[3] += a_el * (pulse - s[3])
-    return o.k_action + s[0] + s[1] + s[2] + s[5] + s[3], (s[0], s[1], s[2], s[3], s[5], wa)
+    return k_act + s[0] + s[1] + s[2] + s[5] + s[3], (s[0], s[1], s[2], s[3], s[5], wa)
 
   step.state = s            # [P, I, E, entry lead, washout, fit] - may be preset (e.g. the integral at a segment start)
   step.avoid = av           # [usual, weight, gap frames, frames averaged]

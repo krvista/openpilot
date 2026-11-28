@@ -111,6 +111,23 @@ def test_port_of_the_lane_terms_equals_controlsd(ke):
     cd.LANE_CENTER_KE = saved
 
 
+@pytest.mark.parametrize("kph", [15.0, 25.0, 39.6, 39.9])
+@pytest.mark.parametrize("k", [6e-3, 9.5e-3, 12e-3, -14e-3])
+def test_port_has_the_tight_curve_trim_of_state_control(kph, k):
+  """Phase 90 sits in state_control, not in _lane_center / _entry_lead: compare the port's trim factor with the real
+  state_control (speeds below the lane-fit range, car on the lane target, so only the trim differs on / off)."""
+  from phase_tests.test_phase90 import settled_at
+  saved = cd.MODEL_K_TRIM
+  try:
+    want = settled_at(k, cd.MODEL_K_TRIM, kph / 3.6) / settled_at(k, 0.0, kph / 3.6)
+  finally:
+    cd.MODEL_K_TRIM = saved
+  o = rs.Obs(); o.v = kph / 3.6; o.k_action = k; o.usable = False; o.new_frame = False; o.k_lead = 0.0
+  got = rs.head_controller(rs.params())(o)[0] / rs.head_controller(rs.params(MODEL_K_TRIM=0.0))(o)[0]
+  assert got == pytest.approx(want, abs=2e-4)
+  assert (got < 1.0) == (abs(k) > cd.MODEL_K_TRIM_K[0] and kph / 3.6 > cd.MODEL_K_TRIM_V_MS[0])
+
+
 def band_mean(P, **kw):
   return float(np.mean([rs.steady_curve(v, P, **kw)["inside"] for v in SPEEDS]))
 

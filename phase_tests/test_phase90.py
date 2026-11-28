@@ -111,3 +111,34 @@ def test_kill_switch_is_exact():
     assert settled(14e-3, 0.07) == off
   finally:
     cd.MODEL_K_TRIM_K = saved
+
+
+# with the lane terms active (review of Phase 90): the lane fit sees the trimmed request and gives part of the trim back
+@pytest.mark.usefixtures("keep")
+@pytest.mark.parametrize("kph,back", [(40.0, 0.0), (47.0, 0.14), (50.0, 0.21), (55.0, 0.32)])
+def test_lane_fit_gives_back_a_share_of_the_trim(kph, back):
+  assert cd.LANE_FIT_SPEED_MS == [40.0 / 3.6, 55.0 / 3.6] and cd.LANE_FIT_GAIN == 0.35
+  off = settled_at(12e-3, 0.0, kph / 3.6); on = settled_at(12e-3, 0.07, kph / 3.6)
+  assert on / off == pytest.approx(1.0 - 0.07 * (1.0 - back), abs=0.003)
+  assert 1.0 - 0.07 <= on / off + 1e-9 and on / off < 1.0 - 0.07 * (1.0 - cd.LANE_FIT_GAIN)   # never more than the fit gain
+
+
+@pytest.mark.usefixtures("keep")
+@pytest.mark.parametrize("centre", [0.3, -0.3])
+def test_lane_offset_part_is_independent_of_the_trim(centre):
+  def at(trim):
+    cd.MODEL_K_TRIM = trim
+    s = mk_controls(); s.sm['carState'].vEgo = V
+    return run(s, 600, model(k_plan=12e-3, centre=centre))[0]
+  assert at(0.07) - at(0.0) == pytest.approx(-0.07 * 12e-3, abs=0.03e-3)
+
+
+@pytest.mark.usefixtures("keep")
+@pytest.mark.parametrize("field", ["steeringPressed", "leftBlinker"])
+def test_trim_is_the_same_while_the_driver_presses_or_signals(field):
+  """The trim does not read the press or the blinker (they only switch the lane terms off, as before Phase 90)."""
+  def at(trim):
+    cd.MODEL_K_TRIM = trim
+    s = mk_controls(); s.sm['carState'].vEgo = V; setattr(s.sm['carState'], field, True)
+    return run(s, 600, model(k_plan=14e-3, centre=-cd.LANE_CENTER_BIAS_M))[0]
+  assert at(0.07) / at(0.0) == pytest.approx(0.93, abs=0.004)

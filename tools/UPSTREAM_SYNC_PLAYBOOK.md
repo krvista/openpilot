@@ -4,6 +4,19 @@
 i6n의 모든 수정사항을 **유실 없이 + 안전하게 + 점진 검증으로** 다시 얹기 위한 절차.
 (작성 2026-06-30, i6n HEAD `faa679e` 기준. 업스트림 좌표는 POST_6F2_AUDIT §1.T 참조.)
 
+> **2026-11-28 갱신 (i6nv3, Phase 91 기준)** — 아래 본문은 i6n 시절 기록이고, 다음이 달라졌다.
+> - i6nv3 는 sunnypilot `cfb38312` 위에 다시 얹은 브랜치라 업스트림 `hkg-angle-steering-2025` 와 **공통 조상이 있다**
+>   (`git merge-base` = `cfb38312`). §1 의 "공통 조상 끊김 / rebase 불가"는 i6n 에만 해당하고, 지금은 일반 3-way
+>   `git merge` 로 시작할 수 있다. 단 `opendbc_repo`·`panda` 는 포크가 트리 안 디렉터리, 업스트림이 서브모듈이라
+>   구조 충돌 2 건은 반드시 난다.
+> - Phase 72 부터 차는 solo(순정 LFA 꺼 둠, 모델 action 직결)로만 달리고, Phase 89 가 그 전의 계층(lookahead 리드,
+>   곡률 저역, 7a / 7b 곡률 트림, 진입 보조 등)을 지웠다. §3·§4 에서 취소선으로 표시했다.
+> - **현재 살아 있는 스위치의 기준 목록은 `CHANGELOG.md` 의 각 Phase 항목 "Kill:" 과 소스 주석**이다
+>   (`controlsd.py` 의 차선 항 Phase 73–88·급커브 트림 Phase 90, `values.py` 의 `CarControllerParams`). §4 표는 요약일 뿐이다.
+> - sync 때 새로 확인된 충돌(시험 병합으로 확인, 2026-11): cereal 번호 — 포크의 `OnroadEventSP` @25–@28 과
+>   `log.capnp` `laneDropout @104` 가 업스트림이 새로 쓴 번호와 겹친다(업스트림 번호 유지, 포크 번호를 뒤로);
+>   코어 배치 — 업스트림은 UI 를 코어 5 실시간 등급으로 옮겼고 포크 Phase 52 는 코어 0–2 nice +5 다(AGNOS 20 에서 재측정).
+
 ---
 
 ## 0. 하드 제약 — 먼저 읽을 것
@@ -39,7 +52,8 @@ sync의 유일한 정당화 = **새 모델/OS로 업그레이드 테스트를 �
 3. **모든 kill-switch를 OFF로 먼저 착지**(§4 표). 이 상태면 거동이 새 업스트림과 ~bit-identical
    → **깨끗한 베이스라인**에서 모델/OS만 바뀐 효과를 먼저 확인.
 4. **kill-switch를 Phase 단위로 하나씩 ON** → 각 단계마다 §5 게이트 재측정 → 회귀 없으면 다음.
-   (i6n이 원래 거쳐온 순서를 역추적: roll-LP → 곡률 LP/lookahead → ACIGain/Phase9 → FB trim.)
+   (i6n이 원래 거쳐온 순서를 역추적: roll-LP → ACIGain/Phase9 → Phase 73–88 차선 항 → Phase 90 급커브 트림.
+   곡률 LP/lookahead·FB trim 은 Phase 89 에서 삭제되어 대상이 아니다.)
 5. 각 단계는 POST_6F2_AUDIT의 해당 §가 "왜/검증수치"를 이미 보유 → 재검증 비교 기준으로 사용.
 
 ---
@@ -62,8 +76,8 @@ sync의 유일한 정당화 = **새 모델/OS로 업그레이드 테스트를 �
 ### openpilot 제어
 | 파일 | 내용 |
 |---|---|
-| `selfdrive/controls/controlsd.py` | lookahead curvature lead(7c-2), 곡률 LP(`LAT_CMD_SMOOTH_TAU`), conf floor taper(6g-2a) |
-| `selfdrive/controls/lib/latcontrol_angle.py` | roll LP(6h-6), roll gain(6h-5), FB 곡률 trim(7a), entry boost(7b). **ZB-1 roll DC 차감 미구현 — sync 후 여기에 추가 예정** |
+| `selfdrive/controls/controlsd.py` | conf floor taper(6g-2a), solo 직결 경로의 차선 항(Phase 73–88: `_lane_center`·`_entry_lead`), 급커브 트림(Phase 90), 차선 드롭아웃 유지. ~~lookahead curvature lead(7c-2), 곡률 LP(`LAT_CMD_SMOOTH_TAU`)~~ — Phase 89 에서 삭제 |
+| `selfdrive/controls/lib/latcontrol_angle.py` | roll LP(6h-6), roll gain(6h-5). ~~FB 곡률 trim(7a), entry boost(7b)~~ — Phase 89 에서 삭제. **ZB-1 roll DC 차감 미구현 — sync 후 여기에 추가 예정** |
 
 ### 기타 거동
 | 파일 | 내용 | 주의 |
@@ -87,12 +101,17 @@ sync의 유일한 정당화 = **새 모델/OS로 업그레이드 테스트를 �
 | 스위치 | 위치 | OFF값(업스트림 동등) | 현재 |
 |---|---|---|---|
 | `ROLL_LP_TAU` | latcontrol_angle.py | `0.0` (raw roll) | 0.6 |
-| `LAT_FB_KI` | latcontrol_angle.py | `0.0` (FB trim 없음, bit-identical) | 0.8 |
-| `LAT_FB_ENTRY_BOOST` | latcontrol_angle.py | `1.0` | 2.5 |
-| `LOOKAHEAD_T_AHEAD_CAP` | controlsd.py | `0.25` (pre-7c-2) | 0.27 |
-| `LOOKAHEAD_JERK_BUDGET` | controlsd.py | (lookahead lead 자체 비활성은 6h-2 경로) | 0.7 |
+| ~~`LAT_FB_KI`~~ | latcontrol_angle.py | Phase 89 에서 삭제 | — |
+| ~~`LAT_FB_ENTRY_BOOST`~~ | latcontrol_angle.py | Phase 89 에서 삭제 | — |
+| ~~`LOOKAHEAD_T_AHEAD_CAP`~~ | controlsd.py | Phase 89 에서 삭제 | — |
+| ~~`LOOKAHEAD_JERK_BUDGET`~~ | controlsd.py | Phase 89 에서 삭제 | — |
 | `LAT_CONF_FLOOR` | controlsd.py | `0.0` (floor taper off) | 0.5 |
-| `LAT_CMD_SMOOTH_TAU_V` | controlsd.py | `[0,0,0]` (곡률 LP off) | [0.20,0.12,0.08] |
+| ~~`LAT_CMD_SMOOTH_TAU_V`~~ | controlsd.py | Phase 89 에서 삭제 | — |
+| `MODEL_K_TRIM` (Phase 90) | controlsd.py | `0.0` (급커브 트림 없음) | 0.07 |
+| `LANE_CENTER_WEIGHT` / `LANE_CENTER_KI` (Phase 73c–) | controlsd.py | `0.0` / `0.0` (차선 중앙 항 없음) | 0.5 / 0.06e-3 |
+| `LANE_FIT_GAIN` (Phase 82 / 88) | controlsd.py | `0.0` (차선 맞춤 항 없음) | 0.35 |
+| `ENTRY_LEAD_S` (Phase 78) | controlsd.py | `0.0` (진입 리드 없음) | 0.10 |
+| `CMD_HYSTERESIS_V` (Phase 12b / 32) | values.py | `[0.15, 0.15]` (속도 무관 0.15°) | [0.50, 0.15] |
 | `SMOOTHING_ANGLE_RELEASE_HI_DEG` | values.py | `1e6` (이미 release off, 6h-1) | 1e6 |
 | ~~`SMOOTHING_ANGLE_DEADBAND_DEG`~~ | values.py | Phase 91 에서 삭제(스위치 없음, 커밋 revert) | — |
 | ACIGAIN grip-band (Phase 9) | carcontroller 호출부 | legacy band(350/0.19) 전달 | 260/0.10 (grip 시) |
@@ -124,7 +143,8 @@ POST_6F2_AUDIT W-게이트 + ZB-1. 모델이 바뀌면 **이전 수치는 무효
 - **panda hyundai_canfd.h**: 업스트림 자체 angle-steering 안전(Sorento HDA2 등) 추가 가능 → CCNC
   경로 충돌 점검 필수.
 - **sp_smooth_angle**: 업스트림 EPS-whine 튜닝(저속 α0.05)은 i6n이 6g-1에서 기각한 방향 → i6n
-  최종본(floor 0.30 + 곡률-LP 이전) 유지(§1.T).
+  최종본(floor 0.30, Phase 91 부터 0.1° 유지 없음; 짝이던 controlsd 곡률-LP 는 Phase 89 에서 삭제) 유지(§1.T).
+  업스트림 각도 경로에도 저속 명령 유지는 없다.
 - **MADS #1801**(heartbeat + lateral controls mismatch, panda+cereal): i6n이 시도하다 부팅크래시로
   revert한 lateral_mismatch_counter의 **제대로 된 업스트림 구현**. sync 시 자연 포함되면 i6n의
   always-active/boot-race fix와 상호작용 재확인 후 채택.

@@ -7,10 +7,10 @@ Signs: curvature + = right, position `e` + = car right of the lane centre, `c0` 
 
 ## What follows the driving code by itself, and what does not
 
-- **Constants**: the 33 lane-term constants (`HEAD_NAMES`: lane-centre weight / P / KI / caps, KE table, entry lead, lane fit
+- **Constants**: the 33 lane-term constants and the 3 of the Phase 90 tight-curve trim (`HEAD_NAMES`: lane-centre weight / P / KI / caps, KE table, entry lead, lane fit
   gain / T / range / arm / speed gate, avoidance release) are read from `openpilot/selfdrive/controls/controlsd.py` with `ast`
   when the module is imported. Only literal arithmetic is evaluated; nothing of controlsd is imported or run. `FALLBACK`
-  (Phase 88 values) is used only when the file is missing, i.e. when `roadsim.py` was copied out of the repository.
+  (Phase 90 values) is used only when the file is missing, i.e. when `roadsim.py` was copied out of the repository.
   `HEAD_FROM_SOURCE` lists what was read.
 - **Control law**: `head_controller()` is a hand port of `Controls._lane_center` (P, integral, offset part KE, lane fit of
   Phases 82 / 88, avoidance release of Phases 83 / 84) and `Controls._entry_lead` (Phase 78). The self-check feeds 4000 random
@@ -81,7 +81,7 @@ r["parts"]                                # n x 6: P, integral, KE part, entry l
 ## How far it is from the logs
 
 Steady curve, cm inside of the straight-line position, mean of left / right and of drives a1 / a7, nominal model, linear
-chain, no noise (11-28, HEAD = Phase 88). Nothing in the simulator was tuned to these logged values.
+chain, no noise (11-28, computed at Phase 88; the Phase 90 trim does not act at these curvatures). Nothing in the simulator was tuned to these logged values.
 
 | km/h (curvature) | HEAD | Phase 84 gates | Phase 79 set | HEAD + actuator error |
 |---|---|---|---|---|

@@ -1,7 +1,7 @@
 """E174 (report §109): the real controlsd replayed over a solo drive with and without the Phase 78 entry lead (open
 loop). Hands-off curve entries and exits (the model action passes 0.6e-3 with a peak >= 1.2e-3): how much earlier the
 command reaches 20 % / 50 % of its change, the extra curvature, how long the term is on, its open-loop lateral effect,
-and what it does on straights. argv: S route   env: REPLAY_PROFILE=solo REPLAY_MODEL_DELAY=log"""
+and what it does on straights. argv: S route   env: REPLAY_MODEL_DELAY=log"""
 import sys
 import numpy as np
 sys.path.insert(0, "tools/i6nv3_bench/probes/qa")
