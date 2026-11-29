@@ -498,7 +498,9 @@ class CarControllerParams:
   # If the cap still binds when the taper ends, it now keeps rising linearly from ENGAGE_TAPER_RATE_DPS[1] towards
   # ENGAGE_TAPER_TAIL_END_DPS (reached after ENGAGE_TAPER_TAIL_FRAMES; = ANGLE_LIMITS.MAX_ANGLE_RATE per frame, the
   # largest step any frame may make) and ends for good on the first frame it does not bind - the request has caught up.
-  # A request that had caught up inside the taper gets no tail, so a turn-in that starts later is not slowed. It only
+  # A request that had caught up inside the taper gets no tail, so a turn-in that starts later is not slowed (one frame
+  # of exception: a turn-in whose first binding frame is the first frame after the taper). The tail also ends on the
+  # first step toward straight on the same side and on a debounced steeringPressed (11-30). It only
   # ever lowers a rate, has no speed gate (above 65 km/h the VM rate limit is below the taper's 30 deg/s, so it never
   # starts there), and does not act while the factory-LFA follow band is on (Phase 75g). Kill: ENGAGE_TAPER_TAIL_FRAMES = 0.
   ENGAGE_TAPER_TAIL_FRAMES    = 450                     # slope (500 - 30) / 4.5 s = 104 deg/s per second

@@ -1743,11 +1743,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           # Phase 92: tail of the engage taper - with the request still behind when the 1.5 s end, the cap does not end
           # in one frame (30 deg/s -> none): it keeps rising until the request has caught up once (the cap no longer
           # binds), then it is gone until the next anchor. Not inside the factory-LFA follow band: the request must
-          # keep up with the wheel there (Phase 75g).
+          # keep up with the wheel there (Phase 75g). It ends for good on a debounced steeringPressed (a pressing hand
+          # meets exactly the rate it would without the tail) and on the first step toward straight on the same side
+          # (it only slows a wind-in; an unwind, and whatever follows it, keeps the rate it would have without the tail).
           _tn = self.frames_since_apply_anchor - CarControllerParams.ENGAGE_TAPER_FRAMES
           _er = float(_interp(_tn, [0, max(CarControllerParams.ENGAGE_TAPER_TAIL_FRAMES, 1)],
                                 [CarControllerParams.ENGAGE_TAPER_RATE_DPS[1], CarControllerParams.ENGAGE_TAPER_TAIL_END_DPS])) * DT_CTRL
-          self.engage_tail = bool(solo and not _band_on and _tn < CarControllerParams.ENGAGE_TAPER_TAIL_FRAMES
+          _unwind = apply_angle * self.apply_angle_last >= 0.0 and abs(apply_angle) < abs(self.apply_angle_last)
+          self.engage_tail = bool(solo and not _band_on and not CS.out.steeringPressed and not _unwind
+                                  and _tn < CarControllerParams.ENGAGE_TAPER_TAIL_FRAMES
                                   and abs(apply_angle - self.apply_angle_last) > _er)
           if self.engage_tail:
             apply_angle = float(_clip(apply_angle, self.apply_angle_last - _er, self.apply_angle_last + _er))

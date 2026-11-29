@@ -464,21 +464,22 @@ LANE_DROPOUT_COUNTER_TQ = 200.0       # carState.steeringTorque units (EPS press
 TURN_EXIT_SOFT_EXEMPT = True          # (b) Phase 41 cap and (d) 6g blend exemption while unwinding; False = (a)+(c) only
 # Phase 94: (b) starts only when the action is down to half the peak. Until then the Phase 41 cap (30 deg/s in a curve)
 # holds the turn the model has already taken back and lets it go at the ISO limit the moment (b) opens - b6 14:07 (right
-# bend, 36 km/h, inner line weak, tyre on the line): 10.8 deg of wheel more than the model asked, then 14.4 deg in 0.1 s.
+# bend, 36 km/h, inner line weak, tyre on the line): 10.8 deg of wheel more than the logged model output, then 14.4 deg in 0.1 s.
 # In and just after a tight turn (the car's curvature >= TURN_EXIT_K within TURN_EXIT_S) the cap unwinds at
 # TURN_UNWIND_DPS once it has held an unwind back for LOWCONF_UNWIND_AFTER_S (lowconf_rate_cap.py): 10.8 -> 4.4 deg and
-# 14.4 -> 9.2 deg there (open-loop replay). Toward straight on the same side only: a request across zero, a dip shorter
+# 14.4 -> 9.2 deg there (open-loop replay; against the request the cap follows in the replay 11.3 -> 6.2 deg). Toward straight on the same side only: a request across zero, a dip shorter
 # than the wait, and every turn-in are capped as before; a press starts the wait over (b4 11:51: 0.19 s hands-off
-# between two presses, the driver then wanted MORE turn - unchanged). Below TURN_UNWIND_MAX_MS only: the rule never
-# runs on a frame at 70 km/h or above (a turn of TURN_EXIT_K is beyond the 3 m/s^2 clamp from there up); a command it
-# left less wound can differ for a few frames just above 70, and 80 km/h is out of reach within those.
+# between two presses, the driver then wanted MORE turn - unchanged). Below TURN_UNWIND_MAX_MS only (both events are
+# at 36-38 km/h): the rule never runs on a frame at 45 km/h or above. A command it left less wound can still differ
+# for up to about 1 s after the gate, so 80 km/h is out of reach of that up to about 9 m/s^2 of acceleration out of
+# the bend (synthetic sweep, report 133); at 10-14 m/s^2 up to 2.6 deg less wound (toward straight) at 80-97 km/h.
 # One case where the command is MORE wound than without the rule: a lane-departure hold (after the cap) that blocked
 # the unwind. Without the rule the cap's own state runs on at 30 deg/s behind the hold and the command jumps to it on
 # release; with the rule the cap goes on from the command that was sent and leaves at TURN_UNWIND_DPS, so for up to
 # 0.3 s it is the more wound of the two (away from the flagged line, smaller 0.1 s change).
 # Kill: TURN_UNWIND_DPS = 0.0.
 TURN_UNWIND_DPS = 60.0
-TURN_UNWIND_MAX_MS = 70.0 / 3.6
+TURN_UNWIND_MAX_MS = 45.0 / 3.6
 # Phase 57 (report §59, routes 50-52): in a CURVE the model's plan is right even when the lane lines read low — on the
 # Namsan road (lines 0.1-0.5) the Phase 41 6 deg/s cap and the 6g blend held the command 1.5-4 s behind the model on
 # the second corner of S-bends (4a-like late response, then a jump when the lines returned). All Phase 46+ logs: when

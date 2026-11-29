@@ -82,11 +82,9 @@ def both(fn):
 
 def test_shipped_constants():
   assert cd.TURN_UNWIND_DPS == 60.0
-  assert cd.TURN_UNWIND_MAX_MS == pytest.approx(70.0 / 3.6)
+  assert cd.TURN_UNWIND_MAX_MS == pytest.approx(45.0 / 3.6)
   assert lrc.LOWCONF_UNWIND_AFTER_S == 0.25
   assert cd.TURN_UNWIND_DPS > lrc.LOWCONF_RELEASE_DPS          # faster than the cap in a curve, or it does nothing
-  # a tight turn cannot be driven from the speed limit up: TURN_EXIT_K is beyond the lateral-acceleration clamp there
-  assert MAX_LATERAL_ACCEL_NO_ROLL / cd.TURN_UNWIND_MAX_MS ** 2 < cd.TURN_EXIT_K
 
 
 def test_a_held_unwind_speeds_up_after_the_wait(keep):
@@ -204,7 +202,7 @@ def test_nothing_changes_outside_the_turn_window(keep):
 
 
 def test_not_at_or_above_the_speed_limit(keep):
-  """70 km/h and up: as before, even inside the window (a tight turn left under hard acceleration). The car's peak is
+  """45 km/h and up: as before, even inside the window (a tight turn left under hard acceleration). The car's peak is
   kept just above TURN_EXIT_K and the action above half of it, so that Phase 56b is not what frees the command."""
   peak = 8.2e-3
   k_req = 4.2e-3
@@ -217,10 +215,10 @@ def test_not_at_or_above_the_speed_limit(keep):
       s._turn_exit_update(peak, k)
     return series(s, [(k_req, 120)])
 
-  for kph in (70.0, 75.0):
+  for kph in (45.0, 50.0, 70.0):
     (on, _), (off, f_off) = both(lambda v=kph / 3.6: fn(v))
     assert on == off and f_off & cd.STEER_FLAG_LOWCONF_CAPPED, kph
-  (on, _), (off, _) = both(lambda: fn(69.0 / 3.6))  # just below: the same scenario is changed
+  (on, _), (off, _) = both(lambda: fn(44.0 / 3.6))  # just below: the same scenario is changed
   assert on != off and all(a <= b + 1e-12 for a, b in zip(on, off, strict=True))
 
 
@@ -235,7 +233,7 @@ def test_speed_limit_is_seen_by_the_cap(keep):
 
   lrc.LowConfRateCap.update = spy
   try:
-    for kph, want in ((69.9, cd.TURN_UNWIND_DPS), (70.0, 0.0), (80.0, 0.0), (120.0, 0.0)):
+    for kph, want in ((44.9, cd.TURN_UNWIND_DPS), (45.0, 0.0), (70.0, 0.0), (80.0, 0.0), (120.0, 0.0)):
       del seen[:]
       s = in_turn(v=kph / 3.6, k=2e-3)
       for _ in range(100):

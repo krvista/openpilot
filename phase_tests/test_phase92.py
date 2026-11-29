@@ -1,5 +1,7 @@
 """Phase 92: tail of the engage taper - with the request still behind when the 1.5 s taper ends, the rate cap no longer ends
 in one frame (30 deg/s -> none): it keeps rising until the request has caught up once."""
+import os
+
 import numpy as np
 import pytest
 
@@ -261,3 +263,32 @@ def test_tail_exists_only_on_the_solo_path(params):
     sim.step(v=28.0 * KPH, cmd=-90.0, wheel=w, lat_active=i >= 300, lfa_state=0)
     seen = seen or sim.cc.engage_tail
   assert seen                                                                # the same inputs on the solo path do set it
+
+
+@pytest.mark.parametrize("cmd", [-90.0, 60.0])
+@pytest.mark.parametrize("v_kph,lead", [(18.0, 5.0), (36.0, None)])
+def test_tail_ends_on_the_first_step_toward_straight(cmd, v_kph, lead, params):
+  """11-30: the tail only slows a wind-in. When the request turns back toward straight on the same side the tail ends
+  on that frame; from there the request never stays more wound than without the tail (b6 113:33 was up to 5.5 deg)."""
+  f = P.ENGAGE_TAPER_FRAMES + 20
+  r = engage(v_kph, cmd, n=600, lead=lead, cmd2=(f, 0.3 * cmd))
+  params.ENGAGE_TAPER_TAIL_FRAMES = 0
+  r0 = engage(v_kph, cmd, n=600, lead=lead, cmd2=(f, 0.3 * cmd))
+  assert r[f - 1, 4] == 1.0                                                  # the tail was on when the request turned back
+  assert np.all(r[f + 2:, 4] == 0.0)
+  assert np.all(np.abs(r[f:, 0]) <= np.abs(r0[f:, 0]) + 1e-6)
+
+
+@pytest.mark.parametrize("cmd", [-90.0, 60.0])
+def test_a_press_in_the_tail_reanchors(cmd, params):
+  """11-30: a pressing hand inside the tail re-anchors the request to the wheel, so from there the Phase 73b taper
+  (as without the tail) governs the rate, not the tail. The steeringPressed term in the tail's end condition is a
+  backstop for a press that does not re-anchor."""
+  a = P.ENGAGE_TAPER_FRAMES + 20
+  r = engage(27.0, cmd, tq=lambda i: (600.0 if cmd < 0 else -600.0) if a <= i < a + 60 else 0.0)
+  assert r[a - 1, 4] == 1.0
+  k = a + int(np.argmax(r[a:, 3] == 0))
+  assert k < a + 30 and np.all(r[k:a + 60, 3] < P.ENGAGE_TAPER_FRAMES)       # the taper, not the tail, during the press
+  src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "opendbc_repo/opendbc/car/hyundai/carcontroller.py")).read()
+  assert "and not CS.out.steeringPressed and not _unwind" in src
