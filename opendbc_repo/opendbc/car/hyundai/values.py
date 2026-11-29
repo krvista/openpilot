@@ -492,6 +492,17 @@ class CarControllerParams:
   # at 10 deg/s - the wheel is already moving with the driver, and the gain ramp limits the authority anyway
   # (a7: 2.3 deg median gap at release). Kill: ENGAGE_TAPER_DRIVER_START_DPS = 4.0.
   ENGAGE_TAPER_DRIVER_START_DPS = 10.0
+  # Phase 92: ENGAGE TAPER TAIL. At the end of the taper the cap went from 30 deg/s to none in one frame: with the
+  # request still far away the transmitted angle jumped to the VM / low-speed rate at once (b2 11:27 = 683.9 s of the
+  # extract, 7 km/h, request 79 deg away: 30 -> 250 deg/s in one frame, the wire 85 deg ahead of the wheel 0.8 s later).
+  # If the cap still binds when the taper ends, it now keeps rising linearly from ENGAGE_TAPER_RATE_DPS[1] towards
+  # ENGAGE_TAPER_TAIL_END_DPS (reached after ENGAGE_TAPER_TAIL_FRAMES; = ANGLE_LIMITS.MAX_ANGLE_RATE per frame, the
+  # largest step any frame may make) and ends for good on the first frame it does not bind - the request has caught up.
+  # A request that had caught up inside the taper gets no tail, so a turn-in that starts later is not slowed. It only
+  # ever lowers a rate, has no speed gate (above 65 km/h the VM rate limit is below the taper's 30 deg/s, so it never
+  # starts there), and does not act while the factory-LFA follow band is on (Phase 75g). Kill: ENGAGE_TAPER_TAIL_FRAMES = 0.
+  ENGAGE_TAPER_TAIL_FRAMES    = 450                     # slope (500 - 30) / 4.5 s = 104 deg/s per second
+  ENGAGE_TAPER_TAIL_END_DPS   = 500.0
   # Phase 75 (report §103, audit of who commands the MDPS), car-controller side.
   # 75a  TX GOVERNOR = THE PANDA'S LIMIT, ONE UNIT INSIDE: the governor allowed int(delta(v) * 10) - 1 CAN units per
   #      frame, the panda int(delta(v - 1 m/s) * 10) + 1 - two units apart, which left 10 deg/s from 67 km/h (panda

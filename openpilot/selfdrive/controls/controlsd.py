@@ -462,6 +462,23 @@ TURN_EXIT_S = 5.0
 TURN_EXIT_RATIO = 2.0
 LANE_DROPOUT_COUNTER_TQ = 200.0       # carState.steeringTorque units (EPS press threshold 350)
 TURN_EXIT_SOFT_EXEMPT = True          # (b) Phase 41 cap and (d) 6g blend exemption while unwinding; False = (a)+(c) only
+# Phase 94: (b) starts only when the action is down to half the peak. Until then the Phase 41 cap (30 deg/s in a curve)
+# holds the turn the model has already taken back and lets it go at the ISO limit the moment (b) opens - b6 14:07 (right
+# bend, 36 km/h, inner line weak, tyre on the line): 10.8 deg of wheel more than the model asked, then 14.4 deg in 0.1 s.
+# In and just after a tight turn (the car's curvature >= TURN_EXIT_K within TURN_EXIT_S) the cap unwinds at
+# TURN_UNWIND_DPS once it has held an unwind back for LOWCONF_UNWIND_AFTER_S (lowconf_rate_cap.py): 10.8 -> 4.4 deg and
+# 14.4 -> 9.2 deg there (open-loop replay). Toward straight on the same side only: a request across zero, a dip shorter
+# than the wait, and every turn-in are capped as before; a press starts the wait over (b4 11:51: 0.19 s hands-off
+# between two presses, the driver then wanted MORE turn - unchanged). Below TURN_UNWIND_MAX_MS only: the rule never
+# runs on a frame at 70 km/h or above (a turn of TURN_EXIT_K is beyond the 3 m/s^2 clamp from there up); a command it
+# left less wound can differ for a few frames just above 70, and 80 km/h is out of reach within those.
+# One case where the command is MORE wound than without the rule: a lane-departure hold (after the cap) that blocked
+# the unwind. Without the rule the cap's own state runs on at 30 deg/s behind the hold and the command jumps to it on
+# release; with the rule the cap goes on from the command that was sent and leaves at TURN_UNWIND_DPS, so for up to
+# 0.3 s it is the more wound of the two (away from the flagged line, smaller 0.1 s change).
+# Kill: TURN_UNWIND_DPS = 0.0.
+TURN_UNWIND_DPS = 60.0
+TURN_UNWIND_MAX_MS = 70.0 / 3.6
 # Phase 57 (report §59, routes 50-52): in a CURVE the model's plan is right even when the lane lines read low — on the
 # Namsan road (lines 0.1-0.5) the Phase 41 6 deg/s cap and the 6g blend held the command 1.5-4 s behind the model on
 # the second corner of S-bends (4a-like late response, then a jump when the lines returned). All Phase 46+ logs: when
@@ -470,6 +487,20 @@ TURN_EXIT_SOFT_EXEMPT = True          # (b) Phase 41 cap and (d) 6g blend exempt
 # The cap and the blend were made for merges / splits on near-straight road (|action| small), so they fade out with
 # |action|: cap rate 6 -> 30 deg/s and confidence floor -> 1 over LOWCONF_CURVE_K. Kill: LOWCONF_CURVE_K = [1e9, 1e9].
 LOWCONF_CURVE_K = [1.5e-3, 3.0e-3]   # 1/m: |model action| at which the low-confidence restraints start / have faded out
+# Phase 93: a dropout hold keeps the model from winding IN on a road without lines; it has no reason to keep the car
+# turning when the model itself has asked for less for a while. b6 06:14 (junction, 43 km/h): the hold froze -5.39e-3
+# at the peak of a left jog for 1.55 s while the request unwound to -1.3e-3, and the driver steered back. Once the
+# request has stayed below the held value for LANE_DROPOUT_UNWIND_S the hold follows it, limited to between straight
+# and the held value (never more curvature than was held, never the other side) and moving no faster than
+# LOWCONF_RELEASE_DPS in either direction; a shorter dip stays frozen (b5 35:29: a 0.8 s dip and back in a ramp).
+# A single frame in which the request is not lower (or the model is not finite) ends the unwind: the hold goes back
+# to the held value at LOWCONF_RELEASE_DPS and the wait starts over.
+# Only in a hold that has stayed below LANE_DROPOUT_UNWIND_MAX_MS: from the frame the speed first reaches it the hold
+# goes back to the held value at LOWCONF_RELEASE_DPS and is the plain freeze for the rest of that hold (holds start at
+# 40 km/h). Not a structural speed limit: a command left less wound is carried on by the stages after the hold.
+# SHIPPED OFF (0.0): open decisions in CHANGELOG Phase 93. On: LANE_DROPOUT_UNWIND_MAX_MS = 60.0 / 3.6. Kill: 0.0.
+LANE_DROPOUT_UNWIND_MAX_MS = 0.0
+LANE_DROPOUT_UNWIND_S = 1.0
 
 # Non-finite model action handling. A NaN/inf model_v2.action.desiredCurvature
 # reaches the recursive state below: self.desired_curvature (via np.clip in
@@ -521,10 +552,14 @@ class Controls(ControlsExt):
     self.lane_dropout_rearm_frames = 0
     self.lane_dropout_lc_holdoff = 0         # 39-2: frames left after a lane change / blinker
     self.lane_dropout_hold_k = 0.0           # 39-2: the command held while latched
+    self.lane_dropout_out = 0.0              # Phase 93: the hold's output (= hold_k unless unwinding)
+    self.lane_dropout_unwind_frames = 0      # Phase 93: consecutive frames the request was below the held value
+    self.lane_dropout_v_max = 0.0            # Phase 93: highest speed seen in this hold
     self.lane_dropout_k_hist = deque(maxlen=int(LANE_DROPOUT_ENTRY_S / DT_CTRL) + 1)   # 39-2: commands of the last ENTRY_S
     self._turn_peak_buf = deque(maxlen=int(TURN_EXIT_S / 0.1))   # Phase 56: per-0.1 s max |model action|
     self._turn_peak_cur = 0.0
     self._turn_peak_n = 0
+    self._turn_recent = False   # Phase 94: the car turned >= TURN_EXIT_K within TURN_EXIT_S
     self._mf = None                          # _ModelFrame cache (see class)
     self.desired_curvature = 0.0
     self.predicted_lat_accel_ratio = 0.0
@@ -578,6 +613,7 @@ class Controls(ControlsExt):
       self._turn_peak_cur = 0.0
       self._turn_peak_n = 0
     peak = max(max(self._turn_peak_buf, default=0.0), self._turn_peak_cur)
+    self._turn_recent = peak >= TURN_EXIT_K
     return peak >= TURN_EXIT_K and peak >= TURN_EXIT_RATIO * a
 
   def _update_model_lat_delay(self):
@@ -926,6 +962,9 @@ class Controls(ControlsExt):
           self.lane_dropout_frames = 0
           # hold what op was doing BEFORE the blackout (ENTRY_S ago), not what the blend let through meanwhile
           self.lane_dropout_hold_k = float(self.lane_dropout_k_hist[0]) if len(self.lane_dropout_k_hist) else float(self.desired_curvature)
+          self.lane_dropout_out = self.lane_dropout_hold_k
+          self.lane_dropout_unwind_frames = 0
+          self.lane_dropout_v_max = 0.0
         elif self.lane_dropout:
           lines_back = (mf.lane_max if LANE_DROPOUT_EXIT_ON_ONE_LINE else lane_min) > CONF_FLOOR_LANE_HI   # Phase 49
           self.lane_dropout_clear_frames = self.lane_dropout_clear_frames + 1 if lines_back else 0
@@ -947,7 +986,19 @@ class Controls(ControlsExt):
         self._conf_blend_lc_frames = max(getattr(self, "_conf_blend_lc_frames", 0) - 1, 0)
       conf_blend_lc = CONF_BLEND_LC_EXEMPT and self._conf_blend_lc_frames > 0
       if self.lane_dropout:
-        new_desired_curvature = self.lane_dropout_hold_k
+        hold_k = self.lane_dropout_hold_k
+        # Phase 93: unwind with a request that has stayed lower, at a bounded rate
+        self.lane_dropout_v_max = max(self.lane_dropout_v_max, float(CS.vEgo))
+        lower = (self.lane_dropout_v_max < LANE_DROPOUT_UNWIND_MAX_MS and self._model_nonfinite_frames == 0
+                 and (abs(new_desired_curvature) < abs(hold_k) or new_desired_curvature * hold_k < 0.0))
+        self.lane_dropout_unwind_frames = self.lane_dropout_unwind_frames + 1 if lower else 0
+        target = hold_k
+        if self.lane_dropout_unwind_frames > int(LANE_DROPOUT_UNWIND_S / DT_CTRL):
+          target = float(_clip(new_desired_curvature, min(hold_k, 0.0), max(hold_k, 0.0)))
+        if self.lane_dropout_out != target:
+          step = LOWCONF_RELEASE_DPS * abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0))) * DT_CTRL
+          self.lane_dropout_out = float(_clip(target, self.lane_dropout_out - step, self.lane_dropout_out + step))
+        new_desired_curvature = self.lane_dropout_out
       elif confidence < 1.0 and not conf_blend_lc and not (TURN_EXIT_SOFT_EXEMPT and turn_exit and abs(new_desired_curvature) < abs(self.desired_curvature)):
         # (Phase 56d: unwinding out of a turn is not frozen by the low-confidence blend — it only ever moves toward straight)
         new_desired_curvature = confidence * new_desired_curvature + (1.0 - confidence) * self.desired_curvature
@@ -967,9 +1018,10 @@ class Controls(ControlsExt):
         k_per_deg = abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0)))
         release_left_before = self.lowconf_cap.release_left   # the ramp decrements inside update(): read it first
         cap_dps = LOWCONF_CAP_DPS + (LOWCONF_RELEASE_DPS - LOWCONF_CAP_DPS) * curve_w   # Phase 57: 6 -> 30 deg/s in a curve
+        unwind_dps = TURN_UNWIND_DPS if (self._turn_recent and CS.vEgo < TURN_UNWIND_MAX_MS) else 0.0   # Phase 94
         new_desired_curvature = self.lowconf_cap.update(new_desired_curvature, self.desired_curvature, lane_min,
                                                         bool(CS.steeringPressed), blinker_or_lc or unwinding, float(CS.vEgo), k_per_deg,
-                                                        cap_dps=cap_dps)
+                                                        cap_dps=cap_dps, unwind_dps=unwind_dps)
         if self.lowconf_cap.active:
           steer_flags |= STEER_FLAG_LOWCONF_GATE
         elif release_left_before > 0 and not (CS.steeringPressed or blinker_or_lc or unwinding):   # a press / blinker cancels the ramp

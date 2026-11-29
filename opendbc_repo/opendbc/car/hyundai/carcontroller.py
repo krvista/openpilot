@@ -617,6 +617,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 35b: frames since apply was last pinned to the wheel
     self.frames_since_apply_anchor = 10**6
     self.taper_driver = False        # Phase 77: the last anchor was the driver's hand
+    self.engage_tail = False         # Phase 92: the request has not caught up since the engage taper (values.py ENGAGE_TAPER_TAIL_FRAMES)
     # Phase 36: asymmetric EMA (rise 0.15 s / fall 0.5 s) of |commanded angle|
     # driving the curve ceiling ramp
     self.curve_meas_lp = 0.0
@@ -1737,6 +1738,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
             _tr[0] = max(_tr[0], min(CarControllerParams.ENGAGE_TAPER_DRIVER_START_DPS, _tr[1]))
           _er = float(_interp(self.frames_since_apply_anchor, [0, CarControllerParams.ENGAGE_TAPER_FRAMES], _tr)) * DT_CTRL
           apply_angle = float(_clip(apply_angle, self.apply_angle_last - _er, self.apply_angle_last + _er))
+          self.engage_tail = True
+        elif self.engage_tail:
+          # Phase 92: tail of the engage taper - with the request still behind when the 1.5 s end, the cap does not end
+          # in one frame (30 deg/s -> none): it keeps rising until the request has caught up once (the cap no longer
+          # binds), then it is gone until the next anchor. Not inside the factory-LFA follow band: the request must
+          # keep up with the wheel there (Phase 75g).
+          _tn = self.frames_since_apply_anchor - CarControllerParams.ENGAGE_TAPER_FRAMES
+          _er = float(_interp(_tn, [0, max(CarControllerParams.ENGAGE_TAPER_TAIL_FRAMES, 1)],
+                                [CarControllerParams.ENGAGE_TAPER_RATE_DPS[1], CarControllerParams.ENGAGE_TAPER_TAIL_END_DPS])) * DT_CTRL
+          self.engage_tail = bool(solo and not _band_on and _tn < CarControllerParams.ENGAGE_TAPER_TAIL_FRAMES
+                                  and abs(apply_angle - self.apply_angle_last) > _er)
+          if self.engage_tail:
+            apply_angle = float(_clip(apply_angle, self.apply_angle_last - _er, self.apply_angle_last + _er))
         self.apply_angle_last = apply_angle
         self.alert_vm_limit_frames = max(self.alert_vm_limit_frames - 2, 0)
 

@@ -37,6 +37,10 @@ LOWCONF_CAP_OWN_STATE = True
 LOWCONF_RELEASE_DPS = 30.0     # cap at the end of the release ramp (corpus corner-entry request rate p50 ~20 deg/s, yank_probe)
 LOWCONF_RELEASE_S = 1.0        # ramp length after the gate drops
 LOWCONF_LANE_MIN = 0.3         # gate: min(inner-left, inner-right) lane-line prob below this
+# Phase 94: the unwind rate controlsd passes (unwind_dps, see TURN_UNWIND_DPS there) applies only after the cap has held
+# the command back from a smaller request of the same sign for this long without a break. Shorter dips of the request
+# (a model frame or two) and anything across zero stay on the cap's own rate.
+LOWCONF_UNWIND_AFTER_S = 0.25
 LOWCONF_MIN_SPEED = 30.0 / 3.6 # m/s; 39-2 characterised only < 25 (plan right at intersections) and >= 40; 30-40 is uncharted:
                                # 27 % of its low-confidence hands-off frames carry a > 6 deg/s request vs 10 % above 40 km/h
 NOMINAL_K_PER_DEG = math.radians(1.0) / (2.95 * 15.0)   # fallback curvature per deg of steer (Ioniq 6 wheelbase x ~steer ratio)
@@ -46,6 +50,8 @@ class LowConfRateCap:
   def __init__(self, dt: float):
     self.dt = dt
     self.release_frames = int(round(LOWCONF_RELEASE_S / dt))
+    self.unwind_frames = int(round(LOWCONF_UNWIND_AFTER_S / dt))
+    self.unwind_n = 0        # Phase 94: consecutive frames the cap has held an unwind back
     self.release_left = 0
     self.active = False      # gate on this frame (telemetry / tests)
     self.capped = False      # the cap actually held the command back this frame
@@ -53,6 +59,7 @@ class LowConfRateCap:
     self.last_out = 0.0
 
   def reset(self):
+    self.unwind_n = 0
     self.release_left = 0
     self.active = False
     self.capped = False
@@ -60,9 +67,12 @@ class LowConfRateCap:
     self.last_out = 0.0
 
   def update(self, new_k: float, prev_k: float, lane_min: float, pressed: bool, blinker_or_lc: bool,
-             v_ego: float, k_per_deg: float, cap_dps: float = LOWCONF_CAP_DPS) -> float:
-    """Return the curvature to command. prev_k is the curvature commanded on the previous frame."""
+             v_ego: float, k_per_deg: float, cap_dps: float = LOWCONF_CAP_DPS, unwind_dps: float = 0.0) -> float:
+    """Return the curvature to command. prev_k is the curvature commanded on the previous frame.
+    unwind_dps (Phase 94, 0.0 = off): rate toward straight once the cap has held an unwind back LOWCONF_UNWIND_AFTER_S."""
     self.capped = False
+    unwind_n, self.unwind_n = self.unwind_n, 0
+    sent_k = prev_k
     if cap_dps <= 0.0:
       self.active = False
       self.engaged = False
@@ -90,6 +100,14 @@ class LowConfRateCap:
       return new_k
     kpd = k_per_deg if (math.isfinite(k_per_deg) and k_per_deg > 1e-7) else NOMINAL_K_PER_DEG
     step = dps * kpd * self.dt
+    # Phase 94: the request stays on this side of straight and asks for no more turn than the cap has let through
+    unwind = unwind_dps > 0.0 and new_k * prev_k > 0.0 and abs(new_k) <= abs(prev_k)
+    if unwind and abs(new_k - prev_k) > step:
+      self.unwind_n = unwind_n + 1
+    if self.unwind_n > self.unwind_frames:
+      step = max(step, unwind_dps * kpd * self.dt)
+      if sent_k * prev_k > 0.0 and abs(sent_k) > abs(prev_k):
+        prev_k = sent_k   # the ISO limiter after the cap let less through: go on from the command that was sent
     delta = new_k - prev_k
     self.engaged = True
     if abs(delta) > step:
