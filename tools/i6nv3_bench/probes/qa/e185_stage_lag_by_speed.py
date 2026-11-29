@@ -10,7 +10,6 @@ SH = np.arange(-20, 81)                  # -0.2 .. +0.8 s
 
 def lag_of(x, y, i0):
   a = x[i0:i0 + W]; a = a - a.mean(); sa = np.sqrt((a * a).sum())
-  best = (-2, 0)
   cs = []
   for s in SH:
     b = y[i0 + s:i0 + s + W]; b = b - b.mean(); sb = np.sqrt((b * b).sum())
@@ -44,7 +43,6 @@ for f in sorted(glob.glob(sys.argv[1] + '/*.npz')):
       t, c = lag_of(xs, ys, i)
       if t is not None and c >= 0.92: rows.append((r, d['T'][i], vb.mean(), kind, name, t, c, span))
     i += W
-import collections
 print(f"{'stage':11s} {'kind':5s} " + " ".join(f"{a:>3d}-{b:<3d} km/h      " for a, b in BANDS))
 for name in ['model_path', 'ctrl_path', 'cmd_wire', 'wire_wheel', 'cmd_wheel', 'wheel_path']:
   for kind in ['entry', 'exit', 'all']:
