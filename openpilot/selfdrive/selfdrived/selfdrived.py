@@ -68,6 +68,39 @@ LC_PUSH_SAT_EXEMPT = True
 LC_PUSH_TORQUE = 150.0     # carState.steeringTorque (column torque, + = left)
 LC_PUSH_FRAMES = 8
 LC_PUSH_HOLD_S = 1.5
+# Phase 95 (routes b4 / b6): two more of the logged "take control / turn exceeds limit" alerts (b4 710.8 s, b6 3775.5 s,
+# 30-33 km/h) came while the driver held the wheel with 140-380 of column torque, under the steeringPressed threshold
+# of 350 or only briefly above it: the car controller yields to the hand (authority 0.4-0.9), the wheel stays behind
+# the request and the unmet request counts as saturation. A driver who holds that torque already has the wheel: no
+# steerSaturated when the column torque was >= LC_PUSH_TORQUE on one side for LC_PUSH_FRAMES frames in a row within
+# the last LC_PUSH_HOLD_S (the Phase 85 "driver involved" measure; a road impact changes sign within 2-3 samples).
+# Either direction, no blinker needed. Only the event: steering, steeringPressed and lac.saturated are untouched, and
+# with hands off the alert fires as before. Kill: False.
+HAND_HOLD_SAT_EXEMPT = True
+
+
+class HandHold:
+  """Phase 95: the driver held the column torque on one side within the last LC_PUSH_HOLD_S."""
+  def __init__(self):
+    self.count = 0      # frames in a row with the torque on one side (signed: + = left)
+    self.age = -1       # frames since the last qualified hold (-1 = none)
+
+  def update(self, steering_torque: float) -> bool:
+    if not HAND_HOLD_SAT_EXEMPT:
+      self.count = 0
+      self.age = -1
+      return False
+    if steering_torque >= LC_PUSH_TORQUE:
+      self.count = max(self.count, 0) + 1
+    elif steering_torque <= -LC_PUSH_TORQUE:
+      self.count = min(self.count, 0) - 1
+    else:
+      self.count = 0
+    if abs(self.count) >= LC_PUSH_FRAMES:
+      self.age = 0
+    elif self.age >= 0:
+      self.age += 1
+    return 0 <= self.age * DT_CTRL < LC_PUSH_HOLD_S
 
 
 class BlinkerPush:
@@ -216,6 +249,7 @@ class SelfdriveD(CruiseHelper):
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
     self.lc_push = BlinkerPush()   # Phase 86
+    self.hand_hold = HandHold()    # Phase 95
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
     self.events_prev = []
@@ -594,6 +628,7 @@ class SelfdriveD(CruiseHelper):
     # Phase 86: the driver is already steering toward the blinker side while the lane change waits for its nudge
     lc_push = self.lc_push.update(CS.leftBlinker, CS.rightBlinker, CS.steeringTorque,
                                   self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange)
+    hand_hold = self.hand_hold.update(CS.steeringTorque)   # Phase 95
     if lac.active and not recent_steer_pressed and not self.CP.notCar:
       clipped_speed = max(CS.vEgo, 0.3)
       actual_lateral_accel = controlstate.curvature * (clipped_speed**2)
@@ -601,7 +636,7 @@ class SelfdriveD(CruiseHelper):
       undershooting = abs(desired_lateral_accel) / abs(1e-3 + actual_lateral_accel) > 1.2
       turning = abs(desired_lateral_accel) > 1.0
       # TODO: lac.saturated includes speed and other checks, should be pulled out
-      if undershooting and turning and lac.saturated and not lc_push:
+      if undershooting and turning and lac.saturated and not lc_push and not hand_hold:
         self.events.add(EventName.steerSaturated)
 
     # Check for FCW
