@@ -602,9 +602,10 @@ class CarControllerParams:
   # FAULT_LFA, at icon 3 / unknown or while the driver presses; with the switch on no pulse either way at standstill
   # (one can be ignored there), and a switch-on leaves the last LFA_HANDOFF_RESERVE pulses of the rate window to the
   # switch-off (so the handoff cannot make the hold-off pause).
-  # On by the owner's choice, accepting one exception: below 20 km/h the factory LFA keeps more authority under a
-  # steering press than we would (mean gain 0.015-0.031 vs 0.001-0.005). Kill (= HEAD): LFA_HANDOFF = False.
-  LFA_HANDOFF                    = True
+  # Switched OFF again after route bb (report §135.7): the factory LFA steering on its own was clean, but every take-back
+  # at ~30 km/h leaves 2-5 s where the car's controller relays nothing (gw_flags 17, cb_gain -> 0) - not removable from
+  # our side - and those take-backs land at junction launches. Kill (= HEAD before 96): LFA_HANDOFF = False.
+  LFA_HANDOFF                    = False
   LFA_HANDOFF_ON_KPH             = 20.0
   LFA_HANDOFF_OFF_KPH            = 30.0
   LFA_HANDOFF_MAX_TRIES          = 2

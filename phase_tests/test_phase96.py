@@ -1,4 +1,4 @@
-"""Phase 96 (report §135): low-speed handoff to the factory LFA (values.py LFA_HANDOFF*, on).
+"""Phase 96 (report §135): low-speed handoff to the factory LFA (values.py LFA_HANDOFF*, off).
 Below LFA_HANDOFF_ON_KPH with MADS on the 72a loop switches the factory LFA on (icon 0 without a press for the confirm
 time -> one pulse, same waits / rate window / give-up), above LFA_HANDOFF_OFF_KPH or with MADS off the hold-off switches
 it off again; no pulse at standstill, and a switch-on leaves the last pulses of the rate window to the switch-off. One attempt per
@@ -47,7 +47,7 @@ def off():
 
 
 def test_shipped_values():
-  assert P.LFA_HANDOFF is True
+  assert P.LFA_HANDOFF is False
   assert P.LFA_HANDOFF_ON_KPH == 20.0 and P.LFA_HANDOFF_OFF_KPH == 30.0
 
 
