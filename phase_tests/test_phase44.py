@@ -10,7 +10,8 @@ from opendbc.car.hyundai.values import CarControllerParams as P
 
 def push(v_kph, raw_tq, eps_flag, frames=80, flag=None):
   """Hands-off cruise, then a push of raw_tq with the EPS pressed flag as given (wheel turning 15 deg/s)."""
-  old = P.GRIP_FLOOR_EPS_PRESSED
+  old, old_pd = P.GRIP_FLOOR_EPS_PRESSED, P.ACIGAIN_PRESS_RATE_DN
+  P.ACIGAIN_PRESS_RATE_DN = 0.0   # Phase 97 off: these tests measure the 44a floor alone
   if flag is not None:
     P.GRIP_FLOOR_EPS_PRESSED = flag
   try:
@@ -24,7 +25,7 @@ def push(v_kph, raw_tq, eps_flag, frames=80, flag=None):
       g.append(sim.tx_gain())
     return g0, np.array(g), sim
   finally:
-    P.GRIP_FLOOR_EPS_PRESSED = old
+    P.GRIP_FLOOR_EPS_PRESSED, P.ACIGAIN_PRESS_RATE_DN = old, old_pd
 
 
 def t_below(g, level=0.20):
@@ -58,7 +59,8 @@ class TestPhase44a:
     """A debounced EPS press (>= 5 frames) every 2 s on a resting hand — far more often than on the road (< 0.1 s
     flags 0.49 /min) — costs a bounded dip per press and authority recovers between presses (no ratchet)."""
     def run(flag):
-      old = P.GRIP_FLOOR_EPS_PRESSED; P.GRIP_FLOOR_EPS_PRESSED = flag
+      old, old_pd = P.GRIP_FLOOR_EPS_PRESSED, P.ACIGAIN_PRESS_RATE_DN
+      P.GRIP_FLOOR_EPS_PRESSED = flag; P.ACIGAIN_PRESS_RATE_DN = 0.0   # Phase 97 off (its own dip: test_phase97)
       try:
         sim = Sim(); v = 50.0 / 3.6
         for _ in range(300):
@@ -70,7 +72,7 @@ class TestPhase44a:
           g.append(sim.tx_gain())
         return np.array(g)
       finally:
-        P.GRIP_FLOOR_EPS_PRESSED = old
+        P.GRIP_FLOOR_EPS_PRESSED, P.ACIGAIN_PRESS_RATE_DN = old, old_pd
     g = run(True)
     for k in range(3):                                      # just before each press vs 1.9 s later
       assert g[k * 200 + 190] >= g[k * 200] - 0.05

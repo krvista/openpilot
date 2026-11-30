@@ -564,6 +564,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # apply_torque_last so the torque-control branch (non-ccnc) and the
     # angle-control branch can rate-limit their own outputs independently.
     self.aci_gain_last = 0.0
+    # Phase 97: the gain as it would be without the faster press descent (values.py ACIGAIN_PRESS_RATE_DN). Read
+    # only by the Phase 85 driver evidence, so a lower gain left over after a short press is not read as the driver.
+    self.aci_gain_ref = 0.0
     # Phase 26: hold-compensated driver-torque domain state (see the block at
     # the top of update()). hold_comp starts at the straight-line baseline so
     # the first frames after init behave like a straight, not like zero
@@ -2174,18 +2177,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                and not real_grip and not bool(CS.out.steeringPressed)
                                and driver_tq < CarControllerParams.HOD_TOUCH_MAX_NM)
       driver_tq_yield = 0.0 if self.hod_touch_exempt else driver_tq
-      effective_aci_gain = compute_torque_reduction_gain(
-        driver_tq_yield, v_kph_aci,
-        effective_lat_active, self.aci_gain_last, steering_error,
+      gain_kw = dict(
         blinker_on=blinker_concession,               # Phase 37b: no ceiling drop toward BSM
         grip_full=(gr_full if real_grip else ho_full),
         grip_floor=(gr_floor if real_grip else ho_floor),
-        # Phase 35a: fast descent only on grip evidence (see values.py GATE_NM)
-        # Phase 43a: a debounced press gets the 42a table; the torque arm keeps the 35a schedule (resting-hand pumping)
-        # Phase 44a: the EPS pressed flag (raw >= 350 Nm, 5-frame debounce) also counts as a press — a 350-400 Nm
-        # lane-change push sits under the hold-compensated driver_pressed threshold and kept the slow descent
-        rate_dn_floor=(grip_rate_dn_floor if (real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))) else
-                       (grip_rate_dn_floor_tq if driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM else 0.0)),
         ceiling_scale=accel_yield,                   # Phase 43b
         curve_deg=self.curve_meas_lp,                # Phase 36
         # Phase 37a: speed-tapered rise cap, one step tighter in rain; 37c:
@@ -2222,13 +2217,35 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                    # points at an occupied adjacent lane
                    or blind_caution),
       )
+      # Phase 35a: fast descent only on grip evidence (see values.py GATE_NM)
+      # Phase 43a: a debounced press gets the 42a table; the torque arm keeps the 35a schedule (resting-hand pumping)
+      # Phase 44a: the EPS pressed flag (raw >= 350 Nm, 5-frame debounce) also counts as a press — a 350-400 Nm
+      # lane-change push sits under the hold-compensated driver_pressed threshold and kept the slow descent
+      rate_dn_floor = (grip_rate_dn_floor if (real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))) else
+                       (grip_rate_dn_floor_tq if driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM else 0.0))
+      press_fast = CarControllerParams.ACIGAIN_PRESS_RATE_DN > 0.0
+      if press_fast:   # Phase 97: the reference path without the faster press descent (Phase 85 evidence only)
+        self.aci_gain_ref = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_ref,
+                                                          steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
+        if bool(CS.out.steeringPressed):   # Phase 97: faster descent while the EPS pressed flag is up (values.py)
+          rate_dn_floor = max(rate_dn_floor, CarControllerParams.ACIGAIN_PRESS_RATE_DN)
+      effective_aci_gain = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_last,
+                                                         steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
+      if press_fast and not bool(CS.out.steeringPressed) and effective_aci_gain < self.aci_gain_ref:
+        # Phase 97 release: back to the reference at the unchanged rise cap, never above it, on the 0.004 gain grid
+        # (floored, so the one-frame rise stays within the cap)
+        effective_aci_gain = min(self.aci_gain_ref, max(effective_aci_gain, math.floor(
+          (self.aci_gain_last + gain_kw['rate_up_cap']) / 0.004 + 1e-6) * 0.004))
       # Phase 75e: nobody receives this gain (factory LFA active / a run of rejected frames / lateral not granted):
       # keep the internal ramp at 0 as the wheel-outrun path does, so it restarts under the rate cap when relayed
       if (solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
           and (lfa_state == 2 or self.lat_ungranted
                or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run)):
         effective_aci_gain = 0.0
+        self.aci_gain_ref = 0.0
       self.aci_gain_last = effective_aci_gain
+      if not press_fast:
+        self.aci_gain_ref = effective_aci_gain
       fast_floor = real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))
       for on, bit in ((real_grip, SF_DRIVER_PRESSED), (fast_floor, SF_FAST_FLOOR),
                       (not fast_floor and driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM, SF_TQ_ARM_FLOOR),
@@ -2286,7 +2303,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self.wheel_outrun_tq_run = (self.wheel_outrun_tq_run + _tq_sign if _tq_sign * self.wheel_outrun_tq_run > 0
                                     else _tq_sign)   # an impact alternates within 2-3 samples, a hand does not
         if (self.driver_pressed or bool(CS.out.steeringPressed)
-            or self.aci_gain_last < CarControllerParams.WHEEL_OUTRUN_DRIVER_GAIN
+            or self.aci_gain_ref < CarControllerParams.WHEEL_OUTRUN_DRIVER_GAIN   # Phase 97: = aci_gain_last when off
             or abs(self.wheel_outrun_tq_run) >= CarControllerParams.WHEEL_OUTRUN_DRIVER_NM_FRAMES):
           self.wheel_outrun_driver_age = 0
         else:
@@ -2330,6 +2347,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # active frame after an exit carried up to 0.72 in one step — the very step the 37a RATE_UP_CAP exists to
         # prevent. Keep the internal ramp at the wire value (0) so the exit re-ramps under the cap.
         self.aci_gain_last = 0.0
+        self.aci_gain_ref = 0.0
     else:
       tx_angle = meas_angle_for_panda if not effective_lat_active else self.apply_angle_last
       self.tx_sat_frames = 0

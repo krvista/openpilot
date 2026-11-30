@@ -202,6 +202,7 @@ GOLDEN_CTL_SAMPLES = [
 
 def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch):
   monkeypatch.setattr(P, "LFA_HANDOFF", False)                       # Phase 96 (later) pulses the LFA button below 20 km/h
+  monkeypatch.setattr(P, "ACIGAIN_PRESS_RATE_DN", 0.0)                # Phase 97 (later) lowers the gain under its press
   digest, samples, flags = cc_trace(Sim())
   assert flags == GOLDEN_CC_FLAGS
   assert len(samples) == len(GOLDEN_CC_SAMPLES)

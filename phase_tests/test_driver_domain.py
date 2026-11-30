@@ -720,16 +720,17 @@ class TestPhase35GripAtSpeed:
   def test_kill_switch_restores_phase25_schedule(self):
     # value-only kill must reproduce the pre-35a Phase 23/25 schedules: at
     # 120 km/h floor 0.06 (= [80,140]->[0.08,0.05]) and full 80; slow descent.
-    old = (P.ACIGAIN_GRIP_RATE_DN_FLOOR_V, P.ACIGAIN_GRIP_FLOOR35_V, P.ACIGAIN_GRIP_FULL35_V)
+    old = (P.ACIGAIN_GRIP_RATE_DN_FLOOR_V, P.ACIGAIN_GRIP_FLOOR35_V, P.ACIGAIN_GRIP_FULL35_V, P.ACIGAIN_PRESS_RATE_DN)
     try:
       P.ACIGAIN_GRIP_RATE_DN_FLOOR_V = [0.0, 0.0]
+      P.ACIGAIN_PRESS_RATE_DN = 0.0   # Phase 97 off as well (a later fast descent on the same press)
       P.ACIGAIN_GRIP_FLOOR35_V = [0.08, 0.08, 0.08, 0.05]
       P.ACIGAIN_GRIP_FULL35_V = [110.0, 102.5, 80.0]
       g0, g = self._grip(v=33.3, frames=120)                       # 120 km/h
       assert g[29] > 0.15                                          # no fast descent
       assert abs(min(g) - 0.06) <= 0.004 + 1e-6, f"floor {min(g):.3f} != Phase 25 0.06"
     finally:
-      P.ACIGAIN_GRIP_RATE_DN_FLOOR_V, P.ACIGAIN_GRIP_FLOOR35_V, P.ACIGAIN_GRIP_FULL35_V = old
+      P.ACIGAIN_GRIP_RATE_DN_FLOOR_V, P.ACIGAIN_GRIP_FLOOR35_V, P.ACIGAIN_GRIP_FULL35_V, P.ACIGAIN_PRESS_RATE_DN = old
 
 
 class TestPhase35AnchoredRecovery:

@@ -385,6 +385,15 @@ class CarControllerParams:
   # The EPS flag is not the resting-hand signal 43a removed: at >= 20 km/h its < 0.1 s flickers are 0.49 /min and all
   # real pushes (peak 393-406 Nm). Kill: False.
   GRIP_FLOOR_EPS_PRESSED = True
+  # Phase 97 (report 134.3 / 135): while the EPS pressed flag is up the gain fell 0.03/frame from the hands-off level:
+  # first 0.3 s of a press p50 0.15 / p90 0.58 in the b0-b6 replay (factory LFA logs 0.06 / 0.12). With the flag up the
+  # descent is at least this many gain units per frame, at every speed. Only the descent toward the unchanged yield
+  # target is faster: no target, threshold or hands-on input changes, and nothing changes before the flag. After the
+  # release the gain climbs back to the gain it would have had without this phase (carcontroller aci_gain_ref) at the
+  # unchanged rise cap, never above it. The Phase 85 driver evidence (WHEEL_OUTRUN_DRIVER_GAIN) reads aci_gain_ref, so
+  # a lower gain left over after a short press is not taken as the driver (a road impact is judged as before).
+  # On at 0.10 (= the Phase 42b shove rate) by the owner's choice. Kill: 0.0 = bit-identical.
+  ACIGAIN_PRESS_RATE_DN = 0.10
   ACIGAIN_SHOVE_NM                = 700.0    # driver-torque domain
   ACIGAIN_SHOVE_RATE_DN           = 0.10     # gain quanta per frame (0.65 -> 0.08 in 6 frames)
   # The fast-descent floor must NOT engage on a resting hand: hands-off

@@ -75,12 +75,13 @@ class TestPhase42aCityFastYield:
     assert np.allclose(ref, rest(35.0))
 
   def test_kill_restores_slow_city_drop(self):
-    old = P.ACIGAIN_GRIP_RATE_DN_FLOOR_V
+    old, old_pd = P.ACIGAIN_GRIP_RATE_DN_FLOOR_V, P.ACIGAIN_PRESS_RATE_DN
     try:
       P.ACIGAIN_GRIP_RATE_DN_FLOOR_V = [0.0, 0.03]
+      P.ACIGAIN_PRESS_RATE_DN = 0.0   # Phase 97 off: its press descent would hide this kill
       _, g = press_run(35.0, 450.0)
     finally:
-      P.ACIGAIN_GRIP_RATE_DN_FLOOR_V = old
+      P.ACIGAIN_GRIP_RATE_DN_FLOOR_V, P.ACIGAIN_PRESS_RATE_DN = old, old_pd
     assert t_below(g, 0.20) > 0.35
 
 
