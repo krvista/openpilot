@@ -394,6 +394,14 @@ class CarControllerParams:
   # a lower gain left over after a short press is not taken as the driver (a road impact is judged as before).
   # On at 0.10 (= the Phase 42b shove rate) by the owner's choice. Kill: 0.0 = bit-identical.
   ACIGAIN_PRESS_RATE_DN = 0.10
+  # Phase 98 (report §135.8): the EPS flag stands 5 frames after the raw column torque passes 350, and the
+  # MDPS gets the gain 3-5 frames after we send it, so Phase 97 starts while the driver already pushes 430 Nm at gain
+  # 0.6-0.8. With this on, the Phase 97 descent also runs while the RAW column torque has been >= ACIGAIN_PRESS_RAW_NM
+  # (the EPS flag level, not changed) for ACIGAIN_PRESS_RAW_FRAMES frames. steeringPressed itself is untouched; the
+  # target, the reference gain (aci_gain_ref, Phase 85 evidence) and the release climb are as in Phase 97.
+  # On at 2 frames by the owner's choice. Kill: ACIGAIN_PRESS_RAW_FRAMES = 0 (bit-identical).
+  ACIGAIN_PRESS_RAW_NM = 350.0
+  ACIGAIN_PRESS_RAW_FRAMES = 2
   ACIGAIN_SHOVE_NM                = 700.0    # driver-torque domain
   ACIGAIN_SHOVE_RATE_DN           = 0.10     # gain quanta per frame (0.65 -> 0.08 in 6 frames)
   # The fast-descent floor must NOT engage on a resting hand: hands-off

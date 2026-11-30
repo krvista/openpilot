@@ -567,6 +567,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 97: the gain as it would be without the faster press descent (values.py ACIGAIN_PRESS_RATE_DN). Read
     # only by the Phase 85 driver evidence, so a lower gain left over after a short press is not read as the driver.
     self.aci_gain_ref = 0.0
+    self.press_raw_cnt = 0          # Phase 98: consecutive frames with raw |steeringTorque| >= ACIGAIN_PRESS_RAW_NM
+    self.press_raw_early = False
     # Phase 26: hold-compensated driver-torque domain state (see the block at
     # the top of update()). hold_comp starts at the straight-line baseline so
     # the first frames after init behave like a straight, not like zero
@@ -2224,14 +2226,18 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       rate_dn_floor = (grip_rate_dn_floor if (real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))) else
                        (grip_rate_dn_floor_tq if driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM else 0.0))
       press_fast = CarControllerParams.ACIGAIN_PRESS_RATE_DN > 0.0
+      # Phase 98: raw column torque at the EPS-flag level for PRESS_RAW_FRAMES frames starts the Phase 97 descent early
+      self.press_raw_cnt = self.press_raw_cnt + 1 if abs(steer_torque_safe) >= CarControllerParams.ACIGAIN_PRESS_RAW_NM else 0
+      self.press_raw_early = (press_fast and CarControllerParams.ACIGAIN_PRESS_RAW_FRAMES > 0
+                              and self.press_raw_cnt >= CarControllerParams.ACIGAIN_PRESS_RAW_FRAMES)
       if press_fast:   # Phase 97: the reference path without the faster press descent (Phase 85 evidence only)
         self.aci_gain_ref = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_ref,
                                                           steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
-        if bool(CS.out.steeringPressed):   # Phase 97: faster descent while the EPS pressed flag is up (values.py)
+        if bool(CS.out.steeringPressed) or self.press_raw_early:   # Phase 97 (+98 raw-torque start, values.py)
           rate_dn_floor = max(rate_dn_floor, CarControllerParams.ACIGAIN_PRESS_RATE_DN)
       effective_aci_gain = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_last,
                                                          steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
-      if press_fast and not bool(CS.out.steeringPressed) and effective_aci_gain < self.aci_gain_ref:
+      if press_fast and not bool(CS.out.steeringPressed) and not self.press_raw_early and effective_aci_gain < self.aci_gain_ref:
         # Phase 97 release: back to the reference at the unchanged rise cap, never above it, on the 0.004 gain grid
         # (floored, so the one-frame rise stays within the cap)
         effective_aci_gain = min(self.aci_gain_ref, max(effective_aci_gain, math.floor(
