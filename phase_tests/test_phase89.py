@@ -200,7 +200,8 @@ GOLDEN_CTL_SAMPLES = [
 ]   # every 0.8 s: commanded curvature (1e-3 / m), commanded angle (deg)
 
 
-def test_car_controller_trace_matches_the_commit_before_the_removal():
+def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch):
+  monkeypatch.setattr(P, "LFA_HANDOFF", False)                       # Phase 96 (later) pulses the LFA button below 20 km/h
   digest, samples, flags = cc_trace(Sim())
   assert flags == GOLDEN_CC_FLAGS
   assert len(samples) == len(GOLDEN_CC_SAMPLES)

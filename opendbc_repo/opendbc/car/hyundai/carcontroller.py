@@ -653,6 +653,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lfa_hold_clears = deque()    # 75b: frame numbers at which a retry wait was cleared, inside the rate window
     self.lfa_fast_left = 0            # 75f: frames left of the fast-confirm window after a cruise-engagement edge
     self.cruise_enabled_prev = None   # 75f: cruiseState.enabled of the previous frame (None = no frame yet)
+    self.lfa_handoff = False          # Phase 96: below the handoff speed - the factory LFA is to be switched on
+    self.lfa_handoff_tries = 0        # Phase 96: switch-on pulses sent in this visit below the handoff speed
+    self.lfa_handoff_done = False     # Phase 96: this visit is settled (it came on once, or the tries ran out)
     self.first_ctrl_frame = True      # 75d
     self.lat_ungranted = False        # 75e: lateral on but not granted by the panda (CarControlSP.latGranted False)
     self.tx_rej_run = 0               # 75e: consecutive frames the panda rejected
@@ -696,11 +699,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 14-4 S1b: cold-start-at-low-speed departure signature (decided once).
     self.boot_parking_pending = True
 
-  def _lfa_hold_off(self, lfa_state: int, fast_confirm: bool = False) -> bool:
+  def _lfa_hold_off(self, lfa_state: int, fast_confirm: bool = False, want_on: bool = False, pressed: bool = False,
+                    standstill: bool = False, fault: bool = False) -> bool:
     """Phase 72a: keep the factory LFA switched off (values.py LFA_HOLD_OFF_*). Returns True on the frames the LFA
     button bit of LKAS_ALT must be high. lfa_state = LFAHDA_CLUSTER.LFA_ICON (0 off, 1 on / standby, 2 active,
     3 releasing, -1 unknown). One pulse = LFA_SYNC_PULSE_FRAMES frames; the controller toggles ~0.1 s later.
-    fast_confirm (Phase 75f): inside the window after a cruise-engagement edge - the short confirm time, for one pulse."""
+    fast_confirm (Phase 75f): inside the window after a cruise-engagement edge - the short confirm time, for one pulse.
+    want_on (Phase 96 handoff): the same loop aimed at 'on' - icon 0 without a press for the confirm time -> a pulse.
+    standstill (Phase 96, only with LFA_HANDOFF): no pulse either way while stopped - it can be ignored there and would
+    only use up the rate window; it goes out once the car moves (the confirm time has run by then)."""
     P = CarControllerParams
     if self.lfa_sync_pulse_remaining > 0:        # rest of a pulse already started
       self.lfa_sync_pulse_remaining -= 1
@@ -711,6 +718,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.lfa_hold_give_up -= 1
     while self.lfa_hold_pulses and self.frame - self.lfa_hold_pulses[0] >= P.LFA_HOLD_OFF_WINDOW_FRAMES:
       self.lfa_hold_pulses.popleft()
+    if want_on:
+      return self._lfa_handoff_on(lfa_state, pressed, standstill, fault)
     if lfa_state == 0:
       self.lfa_hold_on_frames = 0
       self.lfa_hold_tries = 0
@@ -733,8 +742,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if fast_confirm and 0 < P.LFA_HOLD_OFF_FAST_CONFIRM_FRAMES < confirm:
       confirm = P.LFA_HOLD_OFF_FAST_CONFIRM_FRAMES
     self.lfa_hold_on_frames = min(self.lfa_hold_on_frames + 1, P.LFA_HOLD_OFF_CONFIRM_FRAMES)
-    if self.lfa_hold_on_frames < confirm or self.lfa_hold_wait > 0 or self.lfa_hold_give_up > 0:
+    if self.lfa_hold_on_frames < confirm or self.lfa_hold_wait > 0 or self.lfa_hold_give_up > 0 or standstill:
       return False
+    return self._lfa_hold_pulse()
+
+  def _lfa_hold_pulse(self) -> bool:
+    """One LFA button pulse under the 72a rate limit (shared by the hold-off and the Phase 96 handoff)."""
+    P = CarControllerParams
     if len(self.lfa_hold_pulses) >= P.LFA_HOLD_OFF_MAX_PULSES:   # the car keeps switching it back on: stop for a while
       self.lfa_hold_give_up = P.LFA_HOLD_OFF_GIVE_UP_FRAMES
       self.lfa_hold_pulses.clear()
@@ -746,6 +760,37 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lfa_sync_pulse_remaining = LFA_SYNC_PULSE_FRAMES - 1
     self.lfa_fast_left = 0                       # Phase 75f: one fast pulse per cruise edge
     return True
+
+  def _lfa_handoff_on(self, lfa_state: int, pressed: bool, standstill: bool, fault: bool) -> bool:
+    """Phase 96: the 72a loop aimed at 'on' (called from _lfa_hold_off after the pulse / timer bookkeeping).
+    lfa_hold_on_frames counts frames of icon 0 here. One attempt per visit below the handoff speed: at most
+    LFA_HANDOFF_MAX_TRIES pulses, and once the factory LFA has come on (icon 1 / 2) it is never switched on again in
+    the same visit - if it switches itself off (its own hands-off escalation, a fault, the driver's button) or never
+    comes on, it stays off and we steer. Icon 3 / unknown / a steering press / FAULT_LFA = no pulse."""
+    P = CarControllerParams
+    self.lfa_hold_off_seen = 0
+    if lfa_state in (1, 2):
+      self.lfa_hold_on_frames = 0
+      self.lfa_hold_tries = 0
+      self.lfa_handoff_done = True
+      return False
+    if lfa_state != 0 or pressed or fault or self.lfa_handoff_done:
+      self.lfa_hold_on_frames = 0
+      return False
+    if self.lfa_handoff_tries >= P.LFA_HANDOFF_MAX_TRIES:
+      self.lfa_handoff_done = True
+      return False
+    self.lfa_hold_on_frames = min(self.lfa_hold_on_frames + 1, P.LFA_HOLD_OFF_CONFIRM_FRAMES)
+    if (self.lfa_hold_on_frames < P.LFA_HOLD_OFF_CONFIRM_FRAMES or self.lfa_hold_wait > 0 or self.lfa_hold_give_up > 0
+        or standstill):
+      return False
+    # a switch-on leaves the last LFA_HANDOFF_RESERVE pulses of the rate window to the switch-off, so the handoff
+    # itself cannot make the hold-off pause (and leave the factory LFA on above the take-back speed)
+    if len(self.lfa_hold_pulses) + 1 > P.LFA_HOLD_OFF_MAX_PULSES - P.LFA_HANDOFF_RESERVE:
+      return False
+    pulse = self._lfa_hold_pulse()
+    self.lfa_handoff_tries += pulse
+    return pulse
 
   def _gw_relayed(self, CS) -> bool:
     """Phase 72: True while the vehicle's ADAS controller hands OUR request to the MDPS - its request (ADAS_CMD_35_10ms)
@@ -1789,8 +1834,25 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       elif self.lfa_fast_left > 0:
         self.lfa_fast_left -= 1
       self.cruise_enabled_prev = _cruise_on
+      # Phase 96: low-speed handoff - below LFA_HANDOFF_ON_KPH (MADS on, op lateral active) the loop switches the
+      # factory LFA on, above LFA_HANDOFF_OFF_KPH, with MADS off or op lateral paused the hold-off switches it off again
+      _handoff = CarControllerParams.LFA_HANDOFF
+      if _handoff:
+        _kph = CS.out.vEgo * CV.MS_TO_KPH
+        if not mads_enabled or _kph > CarControllerParams.LFA_HANDOFF_OFF_KPH:
+          self.lfa_handoff = False
+          self.lfa_handoff_tries = 0                # the next visit starts a fresh attempt
+          self.lfa_handoff_done = False
+        elif not CC.latActive:                      # op lateral paused (e.g. MADS brake pause): no switch-on, and
+          self.lfa_handoff_done |= self.lfa_handoff  # one already on is taken back and not switched on again this visit
+          self.lfa_handoff = False
+        elif _kph < CarControllerParams.LFA_HANDOFF_ON_KPH:
+          self.lfa_handoff = True
       lfa_sync_pulse = self._lfa_hold_off(lfa_state, self.lfa_fast_left > 0
-                                          and self.frame >= CarControllerParams.LFA_HOLD_OFF_FAST_GUARD_FRAMES)
+                                          and self.frame >= CarControllerParams.LFA_HOLD_OFF_FAST_GUARD_FRAMES,
+                                          want_on=self.lfa_handoff, pressed=bool(CS.out.steeringPressed),
+                                          standstill=bool(_handoff and CS.out.standstill),
+                                          fault=bool(getattr(CS, 'fault_lfa', 0)))
     else:
       lfa_sync_pulse = False
 

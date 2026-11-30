@@ -576,6 +576,27 @@ class CarControllerParams:
   LFA_HOLD_OFF_FAST_GUARD_FRAMES   = 50                 # the controller's first 0.5 s
   GW_FOLLOW_MDPS_REF             = True
   GW_FOLLOW_EXIT_TAPER           = True
+  # Phase 96 (report §135): LOW-SPEED HANDOFF to the factory LFA. Below 30 km/h the factory LFA steers better than we
+  # do (§134 L1/L2: 0.2-1 Hz wheel weave 2.1-2.4 vs 4.2-4.3 deg, straight scatter 9-11 vs 14-17 cm, steering share
+  # 73 vs 33 % at 5-15 km/h). With MADS on, below LFA_HANDOFF_ON_KPH the 72a loop aims the other way: icon 0 (off) for
+  # LFA_HOLD_OFF_CONFIRM_FRAMES with no steeringPressed -> one LFA button pulse switches it on (same waits, rate window
+  # and give-up as the hold-off). It then steers whenever it is active (icon 2; 72c keeps our request on the wheel) and
+  # our request is relayed while it is in standby (icon 1). Above LFA_HANDOFF_OFF_KPH, or with MADS off, the normal
+  # hold-off switches it off again (0.3 s confirm + 0.1 s toggle; its gain is down within ~0.4 s, icon 3 for ~1 s).
+  # Only while op lateral is active: a pause (e.g. MADS brake pause) takes it back for the rest of the visit.
+  # One attempt per visit below the take-back speed: at most LFA_HANDOFF_MAX_TRIES switch-on pulses, and once it has
+  # come on it is never switched on again in that visit - if it switches itself off (its own hands-off escalation or
+  # warning, a fault, the driver's button) or never comes on, we steer until the next visit. No switch-on with
+  # FAULT_LFA, at icon 3 / unknown or while the driver presses; with the switch on no pulse either way at standstill
+  # (one can be ignored there), and a switch-on leaves the last LFA_HANDOFF_RESERVE pulses of the rate window to the
+  # switch-off (so the handoff cannot make the hold-off pause).
+  # On by the owner's choice, accepting one exception: below 20 km/h the factory LFA keeps more authority under a
+  # steering press than we would (mean gain 0.015-0.031 vs 0.001-0.005). Kill (= HEAD): LFA_HANDOFF = False.
+  LFA_HANDOFF                    = True
+  LFA_HANDOFF_ON_KPH             = 20.0
+  LFA_HANDOFF_OFF_KPH            = 30.0
+  LFA_HANDOFF_MAX_TRIES          = 2
+  LFA_HANDOFF_RESERVE            = 4
   LOW_SPEED_SCEN_CREEP_EXIT_FRAMES = 30                 # 0.3 s
   ACIGAIN_LOWSPEED_RAISE_SPEEDS_KPH = [0.0, 10.0, 20.0]
   ACIGAIN_LOWSPEED_RAISE_V          = [0.45, 0.45, 0.60]
