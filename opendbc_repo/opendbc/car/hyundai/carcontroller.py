@@ -772,6 +772,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if lfa_state in (1, 2):
       self.lfa_hold_on_frames = 0
       self.lfa_hold_tries = 0
+      self.lfa_hold_wait = 0                     # the toggle has happened: a take-back need not wait out the retry time
       self.lfa_handoff_done = True
       return False
     if lfa_state != 0 or pressed or fault or self.lfa_handoff_done:
@@ -1839,11 +1840,18 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       _handoff = CarControllerParams.LFA_HANDOFF
       if _handoff:
         _kph = CS.out.vEgo * CV.MS_TO_KPH
-        if not mads_enabled or _kph > CarControllerParams.LFA_HANDOFF_OFF_KPH:
+        # out of the zone: MADS off, above the take-back speed, a non-finite speed, or op's own manual-control latches
+        # (parking mode, reverse and the crawl after it), where op leaves the wheel to the driver on purpose
+        if (not mads_enabled or not math.isfinite(_kph) or _kph > CarControllerParams.LFA_HANDOFF_OFF_KPH
+            or self.parking_mode_active or self.was_in_reverse):
+          if self.lfa_handoff and lfa_state in (1, 2):   # leaving with it on: the toggle has happened, so the switch-off
+            self.lfa_hold_wait = 0                       # need not wait out a switch-on's retry time
           self.lfa_handoff = False
           self.lfa_handoff_tries = 0                # the next visit starts a fresh attempt
           self.lfa_handoff_done = False
         elif not getattr(self._cc_sp.mads, 'active', True):  # MADS paused (e.g. its brake pause): no switch-on, and one
+          if self.lfa_handoff and lfa_state in (1, 2):
+            self.lfa_hold_wait = 0
           self.lfa_handoff_done |= self.lfa_handoff           # already on is taken back and not switched on this visit
           self.lfa_handoff = False                            # (not CC.latActive: op lateral drops at every stop, where
                                                               # the factory LFA should stay on and hold the wheel)

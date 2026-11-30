@@ -262,3 +262,34 @@ def test_take_back_has_no_stored_step(on):
 def test_telemetry_unchanged():
   # no new gateway bit: the handoff is read off the icon and the speed
   assert ccmod.GW_GAVE_UP == 1 << 7
+
+
+def test_parking_mode_and_reverse_never_hand_off(on):
+  # op leaves the wheel to the driver in its parking-mode latch and in / after reverse: no switch-on there, and an
+  # active factory LFA is taken back
+  sim, car = Sim(), FactoryLfa(state=0)
+  sim.cc.parking_mode_active = True
+  bits, _ = drive(sim, car, [8.0] * 600)
+  assert bits.sum() == 0 and car.state == 0
+  sim.cc.parking_mode_active = False
+  drive(sim, car, [8.0] * 300)
+  assert car.state == 2
+  _, st = drive(sim, car, [3.0] * 300, gear='reverse')
+  assert st[-1] == 0
+  bits, _ = drive(sim, car, [5.0] * 600)                           # the crawl after reverse (below 10 km/h)
+  assert bits.sum() == 0 and car.state == 0
+
+
+def test_take_back_right_after_a_switch_on(on):
+  # one switch-on ignored, the second taken, MADS off at once: the switch-off goes out after the 0.3 s confirm, not
+  # after the retry wait
+  sim, car = Sim(), FactoryLfa(state=0, ignore=True)
+  drive(sim, car, [10.0] * 160)
+  car.ignore = False
+  for _ in range(400):
+    sim.step(v=10.0 * KPH, lfa_state=car.state); car.step(int(sim.lkas_alt()["LFA_BUTTON"]))
+    if car.state == 2:
+      break
+  assert car.state == 2
+  _, st = drive(sim, car, [10.0] * 300, mads=False)
+  assert np.sum(st == 2) <= 45
