@@ -161,17 +161,37 @@ def test_it_switches_itself_off_then_we_steer(on):
   assert bits.sum() == 0
 
 
-def test_op_lateral_paused(on):
-  # no switch-on while op lateral is not active; a pause while it is on takes it back for the rest of the visit
+def test_mads_paused(on):
+  # no switch-on while MADS is paused; a pause while it is on takes it back for the rest of the visit
   sim, car = Sim(), FactoryLfa(state=0)
-  bits, _ = drive(sim, car, [10.0] * 600, lat_active=False)
+  mads = sim.cc._cc_sp.mads
+  mads.active = False
+  bits, _ = drive(sim, car, [10.0] * 600)
   assert bits.sum() == 0
+  mads.active = True
   drive(sim, car, [10.0] * 300)
   assert car.state == 2
-  drive(sim, car, [10.0] * 300, lat_active=False)
+  mads.active = False
+  drive(sim, car, [10.0] * 300)
   assert car.state == 0
+  mads.active = True
   bits, _ = drive(sim, car, [10.0] * 1000)
   assert bits.sum() == 0 and car.state == 0
+
+
+def test_braking_to_a_stop_keeps_it_on(on):
+  # route ba: op lateral drops (CC.latActive False) while braking below ~4 km/h; the factory LFA stays on through the
+  # stop and the restart, no pulse
+  sim, car = Sim(), FactoryLfa(state=0)
+  drive(sim, car, [15.0] * 300)
+  assert car.state == 2
+  n = len(car.pulses)
+  kph = list(np.linspace(15.0, 0.0, 300)) + [0.0] * 500 + list(np.linspace(0.0, 15.0, 300))
+  st = []
+  for k in kph:
+    sim.step(v=k * KPH, lfa_state=car.state, lat_active=k > 4.0)
+    st.append(car.state); car.step(int(sim.lkas_alt()["LFA_BUTTON"]))
+  assert len(car.pulses) == n and set(st) == {2}
 
 
 def test_no_switch_on_with_an_lfa_fault(on):

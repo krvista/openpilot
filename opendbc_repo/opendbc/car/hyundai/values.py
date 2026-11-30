@@ -583,7 +583,8 @@ class CarControllerParams:
   # and give-up as the hold-off). It then steers whenever it is active (icon 2; 72c keeps our request on the wheel) and
   # our request is relayed while it is in standby (icon 1). Above LFA_HANDOFF_OFF_KPH, or with MADS off, the normal
   # hold-off switches it off again (0.3 s confirm + 0.1 s toggle; its gain is down within ~0.4 s, icon 3 for ~1 s).
-  # Only while op lateral is active: a pause (e.g. MADS brake pause) takes it back for the rest of the visit.
+  # Only while MADS is active: a MADS pause (e.g. its brake pause) takes it back for the rest of the visit. Not keyed
+  # on op lateral (CC.latActive), which drops while braking to a stop: route ba showed every stop taking it back.
   # One attempt per visit below the take-back speed: at most LFA_HANDOFF_MAX_TRIES switch-on pulses, and once it has
   # come on it is never switched on again in that visit - if it switches itself off (its own hands-off escalation or
   # warning, a fault, the driver's button) or never comes on, we steer until the next visit. No switch-on with

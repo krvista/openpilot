@@ -1834,8 +1834,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       elif self.lfa_fast_left > 0:
         self.lfa_fast_left -= 1
       self.cruise_enabled_prev = _cruise_on
-      # Phase 96: low-speed handoff - below LFA_HANDOFF_ON_KPH (MADS on, op lateral active) the loop switches the
-      # factory LFA on, above LFA_HANDOFF_OFF_KPH, with MADS off or op lateral paused the hold-off switches it off again
+      # Phase 96: low-speed handoff - below LFA_HANDOFF_ON_KPH (MADS on and active) the loop switches the factory LFA
+      # on, above LFA_HANDOFF_OFF_KPH, with MADS off or paused the hold-off switches it off again
       _handoff = CarControllerParams.LFA_HANDOFF
       if _handoff:
         _kph = CS.out.vEgo * CV.MS_TO_KPH
@@ -1843,9 +1843,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           self.lfa_handoff = False
           self.lfa_handoff_tries = 0                # the next visit starts a fresh attempt
           self.lfa_handoff_done = False
-        elif not CC.latActive:                      # op lateral paused (e.g. MADS brake pause): no switch-on, and
-          self.lfa_handoff_done |= self.lfa_handoff  # one already on is taken back and not switched on again this visit
-          self.lfa_handoff = False
+        elif not getattr(self._cc_sp.mads, 'active', True):  # MADS paused (e.g. its brake pause): no switch-on, and one
+          self.lfa_handoff_done |= self.lfa_handoff           # already on is taken back and not switched on this visit
+          self.lfa_handoff = False                            # (not CC.latActive: op lateral drops at every stop, where
+                                                              # the factory LFA should stay on and hold the wheel)
         elif _kph < CarControllerParams.LFA_HANDOFF_ON_KPH:
           self.lfa_handoff = True
       lfa_sync_pulse = self._lfa_hold_off(lfa_state, self.lfa_fast_left > 0
