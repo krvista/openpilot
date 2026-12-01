@@ -358,6 +358,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     lateralPaused @26;        # the steering request is passive with lateral on (prompt)
     factoryLfaActive @27;     # the factory LFA is steering instead of openpilot
     lfaHoldOffPaused @28;     # the factory LFA is no longer being switched off (hold-off paused)
+    lateralPausedStatus @29;  # i6n Phase 102: persistent status line while the request stays passive
   }
 }
 

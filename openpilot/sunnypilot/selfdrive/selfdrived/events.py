@@ -94,6 +94,27 @@ def lateral_paused_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
     AudibleAlert.prompt if CS.cruiseState.enabled else AudibleAlertSP.promptSingleLow, 3.)
 
 
+# i6n Phase 102: persistent status line (no sound); the hint says what brings steering back where it is known
+LATERAL_PAUSED_STATUS_HINT = {
+  4: "Resumes at 30 km/h for 3 s or on marked lanes", 7: "Resumes when moving on", 9: "Waiting for Steering Permission",
+}
+
+
+def lateral_paused_status_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  try:
+    reason = int(sm['carStateSP'].lateralPausedReason)
+  except Exception:  # noqa: BLE001 - a missing service must not take the alert down
+    reason = 0
+  text = LATERAL_PAUSED_REASON_TEXT.get(reason, "Steer Manually")
+  if reason == 9:
+    text = "Not Granted"
+  return Alert(
+    f"Steering Paused: {text}",
+    LATERAL_PAUSED_STATUS_HINT.get(reason, ""),
+    AlertStatus.normal, AlertSize.mid if reason in LATERAL_PAUSED_STATUS_HINT else AlertSize.small,
+    Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2)
+
+
 class EventsSP(EventsBase):
   def __init__(self):
     super().__init__()
@@ -274,6 +295,11 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # i6n Phase 75o
   EventNameSP.lateralPaused: {
     ET.WARNING: lateral_paused_alert,
+  },
+
+  # i6n Phase 102
+  EventNameSP.lateralPausedStatus: {
+    ET.WARNING: lateral_paused_status_alert,
   },
 
   EventNameSP.factoryLfaActive: {

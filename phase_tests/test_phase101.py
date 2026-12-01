@@ -169,3 +169,53 @@ def test_engage_prompt_kill():
 
 def test_no_prompt_for_other_reasons():
   assert run_info([(dict(reason=7, v_kph=10.0), 10), (dict(reason=7, v_kph=10.0, mads=True), 300)]) == 0
+
+
+# ------------------------------------------------------------------ 102 persistent status line
+def status_frames(seq):
+  from openpilot.sunnypilot.selfdrive.selfdrived.lateral_info import LateralInfo, EventNameSP
+  li = LateralInfo(); out = []
+  for kw, frames in seq:
+    for _ in range(frames):
+      out.append(EventNameSP.lateralPausedStatus in info_frame(li, **kw))
+  return out
+
+
+@pytest.mark.parametrize("reason", [1, 2, 3, 4, 8, 9])
+def test_status_shown_while_paused(reason):
+  st = status_frames([(dict(reason=reason, v_kph=40.0), 600)])
+  assert not any(st[:99]) and all(st[100:])                              # after 1 s, for as long as it lasts
+
+
+@pytest.mark.parametrize("reason", [5, 6, 10])
+def test_no_status_for_driver_made_reasons(reason):
+  assert not any(status_frames([(dict(reason=reason, v_kph=40.0), 600)]))
+
+
+def test_low_speed_status_only_when_moving_after_2_s():
+  assert not any(status_frames([(dict(reason=7, v_kph=0.0), 1000)]))
+  st = status_frames([(dict(reason=7, v_kph=10.0), 400)])
+  assert not any(st[:199]) and all(st[200:])
+
+
+def test_status_clears_half_a_second_after_resume_and_kill():
+  st = status_frames([(dict(reason=4), 300), (dict(paused=False, reason=0), 100)])
+  assert all(st[100:349]) and not any(st[351:])
+  import openpilot.sunnypilot.selfdrive.selfdrived.lateral_info as LI
+  old = LI.PAUSED_STATUS
+  try:
+    LI.PAUSED_STATUS = False
+    assert not any(status_frames([(dict(reason=4), 300)]))
+  finally:
+    LI.PAUSED_STATUS = old
+
+
+def test_status_alert_text_and_priority():
+  from openpilot.sunnypilot.selfdrive.selfdrived import events as E
+  from openpilot.selfdrive.selfdrived.events import Priority
+  from openpilot.cereal import custom
+  assert custom.OnroadEventSP.EventName.lateralPausedStatus == 29
+  sm = {'carStateSP': types.SimpleNamespace(lateralPausedReason=4)}
+  a = E.lateral_paused_status_alert(None, None, sm, True, 0, None)
+  assert a.alert_text_1 == "Steering Paused: Parking Mode" and "30 km/h" in a.alert_text_2
+  assert a.priority == Priority.LOWEST and a.audible_alert == 0

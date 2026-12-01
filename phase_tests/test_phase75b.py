@@ -889,7 +889,8 @@ def _latch_on_the_road_with_cruise():
       sim.step(v=v_kph * KPH, lfa_state=0, cruise_enabled=cruise, wheel=wheel, cmd=wheel if cmd is None else cmd)
       sp = cs_sp(paused=sim.cc.lat_passive_indicated, reason=sim.cc.lat_passive_reason, gw=sim.cc.gw_flags)
       for e in L.update(info_cs(v_kph, cruise=cruise), sp, True):
-        ev.append((e, sim.cc.lat_passive_reason))
+        if e != EventNameSP.lateralPausedStatus:                       # Phase 102 status line: tested in test_phase101
+          ev.append((e, sim.cc.lat_passive_reason))
   go(400, 6.0, False, wheel=305.0); go(600, 19.0, False)              # the lot: latched, no prompt
   assert sim.cc.parking_mode_active and ev == []
   go(300, 25.0, True, wheel=0.0, cmd=20.0)                            # cruise engaged, request far from the wheel: stays latched
@@ -925,7 +926,7 @@ def test_selfdrived_lines_feed_the_events_from_a_fresh_car_state_sp():
     for _ in range(n):
       me.events_sp.clear()
       exec(code, {"self": me, "CS": info_cs()})
-      names += list(me.events_sp.names)
+      names += [n for n in me.events_sp.names if n != EventNameSP.lateralPausedStatus]   # Phase 102 status line
     return names
   paused = cs_sp(paused=True, reason=ccmod.PR_SCENARIO)
   assert run_lines(300, paused) == [EventNameSP.lateralPaused]

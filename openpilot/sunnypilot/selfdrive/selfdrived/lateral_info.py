@@ -51,6 +51,18 @@ PAUSED_PROMPT_DWELL_PARKING_S = 1.5   # longer than the car controller's cruise 
 # then (the car controller's engagement release takes 0.3 s on a marked road). Kill: PAUSED_PROMPT_ON_ENGAGE = False.
 PAUSED_PROMPT_ON_ENGAGE = True
 PAUSED_PROMPT_ENGAGE_DWELL_S = 1.0
+# Phase 102: a silent one-line status for as long as the request stays passive (the prompt above chimes once). Every
+# reason except the driver-made ones (angle-passive 5, low-speed grip 6, wheel-outrun 10); shown after
+# PAUSED_STATUS_ON_S (the low-speed gate 7 only while moving at PAUSED_STATUS_LOWSPEED_MIN_KPH or more, after
+# PAUSED_STATUS_LOWSPEED_ON_S), hidden PAUSED_STATUS_OFF_S after the request is active again. Lowest priority: any other
+# alert covers it. Display only. Kill: PAUSED_STATUS = False.
+PAUSED_STATUS = True
+PAUSED_STATUS_SKIP_REASONS = (5, 6, 10)
+PAUSED_STATUS_ON_S = 1.0
+PAUSED_STATUS_OFF_S = 0.5
+PAUSED_STATUS_LOWSPEED_REASON = 7
+PAUSED_STATUS_LOWSPEED_MIN_KPH = 5.0
+PAUSED_STATUS_LOWSPEED_ON_S = 2.0
 
 
 class LateralInfo:
@@ -65,6 +77,9 @@ class LateralInfo:
     self.gave_up_prev = False
     self.engage_prev = False        # Phase 101c: cruise or MADS enabled on the previous frame
     self.engage_pending = -1.0      # Phase 101c: s since an engagement under the parking latch (-1 = none)
+    self.status_on_time = 0.0       # Phase 102: s the status condition has held
+    self.status_off_time = 1e6      # Phase 102: s since the status condition last held
+    self.status_shown = False
 
   def update(self, CS, cs_sp, lat_active: bool, mads_enabled: bool = False) -> list[int]:
     """cs_sp: carStateSP, or None when it is not fresh. Returns the events of this frame."""
@@ -116,6 +131,25 @@ class LateralInfo:
         self.episode_prompted = True
         self.since_prompt = 0.0
         events.append(EventNameSP.lateralPaused)
+
+    # --- Phase 102: persistent status line
+    st_cond = paused and reason not in PAUSED_STATUS_SKIP_REASONS
+    on_s = PAUSED_STATUS_ON_S
+    if reason == PAUSED_STATUS_LOWSPEED_REASON:
+      on_s = PAUSED_STATUS_LOWSPEED_ON_S
+      st_cond = st_cond and CS.vEgo * CV.MS_TO_KPH >= PAUSED_STATUS_LOWSPEED_MIN_KPH
+    if st_cond:
+      self.status_on_time += dt
+      self.status_off_time = 0.0
+    else:
+      self.status_on_time = 0.0
+      self.status_off_time = min(self.status_off_time + dt, 1e6)
+    if st_cond and self.status_on_time >= on_s - 1e-6:
+      self.status_shown = True
+    elif self.status_off_time >= PAUSED_STATUS_OFF_S - 1e-6:
+      self.status_shown = False
+    if PAUSED_STATUS and self.status_shown:
+      events.append(EventNameSP.lateralPausedStatus)
 
     # --- factory LFA steering / hold-off paused
     lfa_active = bool(gw & GW_LFA_ACTIVE) and bool(gw & GW_SOLO) and bool(lat_active)
