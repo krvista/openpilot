@@ -593,6 +593,16 @@ class CarControllerParams:
   # of openpilot steering on unmarked ground. Release is by 30 km/h for 3 s or lane lines. Phase 76 value: 100.
   PARKING_V2_CRUISE_FRAMES     = 0
   PARKING_V2_GPS_CLEAR_ON_ROAD = True     # Phase 81c
+  # Phase 101 (report §137, routes b0-b7: the latch held steering off 15-551 s after the driver's engagement on 3 of 3
+  # departures from P, and 175-239 s on 4 cold starts where only 'no GPS fix yet' armed it):
+  #   101a  'no GPS fix yet' is a parking sign only for the first PARKING_V2_GPS_SIG_MAX_M driven since start; a latch it
+  #         armed alone (no P / R / 300 deg) is released once that distance is passed. Kill: 0.0 (Phase 76: no limit).
+  #   101b  the driver's engagement (cruise or MADS switched on) while latched opens a PARKING_V2_ENGAGE_WINDOW_FRAMES
+  #         window in which the marked-road release needs PARKING_V2_ENGAGE_ROAD_FRAMES instead of 3 s (same lane >= 0.5,
+  #         >= 15 km/h, |wheel| < 30 deg, request within 10 deg). The window outlives a brake cancel. Kill: 0 frames.
+  PARKING_V2_GPS_SIG_MAX_M         = 300.0
+  PARKING_V2_ENGAGE_WINDOW_FRAMES  = 1000   # 10 s
+  PARKING_V2_ENGAGE_ROAD_FRAMES    = 30     # 0.3 s
   FIRST_FRAME_ANCHOR             = True
   ACI_HOLD_ZERO_UNRELAYED        = True
   ACI_HOLD_ZERO_REJECT_FRAMES    = 3                    # consecutive rejected frames before the gain is zeroed

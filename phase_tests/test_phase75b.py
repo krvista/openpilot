@@ -802,7 +802,7 @@ def test_parking_latch_needs_cruise_or_road_speed(lik):
   park = dict(paused=True, reason=ccmod.PR_PARKING)
   assert prompts([(1000, dict(park, v_kph=19.0))]) == []              # inside the car park
   assert prompts([(300, dict(park, v_kph=19.0)), (300, dict(park, v_kph=27.0))]) == []          # Phase 76: cruise only
-  assert prompts([(300, dict(park, v_kph=19.0)), (300, dict(park, v_kph=19.0, cruise=True))]) == [300 + 149]
+  assert prompts([(300, dict(park, v_kph=19.0)), (300, dict(park, v_kph=19.0, cruise=True))]) == [300 + 100]   # Phase 101c: engage prompt at 1 s
   lik.PAUSED_PROMPT_PARKING_NEEDS_CRUISE = False                      # the Phase 75 behaviour
   assert prompts([(300, dict(park, v_kph=19.0)), (300, dict(park, v_kph=27.0))]) == [300 + 99]
   assert prompts([(300, dict(park, v_kph=19.0)), (300, dict(park, v_kph=19.0, cruise=True))]) == [300 + 9]
@@ -906,7 +906,7 @@ def test_selfdrived_wiring():
   assert "ignore += ['carStateSP']" in src                            # can never raise commIssue
   assert src.index("ignore += ['carStateSP']") < src.index("ignore_liveness = ignore + ['deviceState']")
   assert "'longitudinalPlanSP', 'carStateSP']" in src
-  assert "self.lateral_info.update(CS, cs_sp, self.sm['carControl'].latActive)" in src
+  assert "self.lateral_info.update(CS, cs_sp, self.sm['carControl'].latActive, bool(self.mads.enabled))" in src
   assert "self.sm.alive['carStateSP'] and self.sm.seen['carStateSP']" in src
 
 
@@ -921,7 +921,7 @@ def test_selfdrived_lines_feed_the_events_from_a_fresh_car_state_sp():
   def run_lines(n, sp, stale=(), seen=True, lat=True):
     sm = _FSM({'carStateSP': sp, 'carControl': types.SimpleNamespace(latActive=lat)}, stale=stale)
     sm.seen['carStateSP'] = seen
-    me = types.SimpleNamespace(sm=sm, lateral_info=li.LateralInfo(), events_sp=EventsSP()); names = []
+    me = types.SimpleNamespace(sm=sm, lateral_info=li.LateralInfo(), events_sp=EventsSP(), mads=types.SimpleNamespace(enabled=False)); names = []
     for _ in range(n):
       me.events_sp.clear()
       exec(code, {"self": me, "CS": info_cs()})

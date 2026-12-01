@@ -665,7 +665,7 @@ class SelfdriveD(CruiseHelper):
 
     # i6n Phase 75o: steering request passive / factory LFA steering / hold-off paused (carStateSP, when fresh)
     cs_sp = self.sm['carStateSP'] if (self.sm.alive['carStateSP'] and self.sm.seen['carStateSP']) else None
-    for e in self.lateral_info.update(CS, cs_sp, self.sm['carControl'].latActive):
+    for e in self.lateral_info.update(CS, cs_sp, self.sm['carControl'].latActive, bool(self.mads.enabled)):
       self.events_sp.add(e)
 
     CruiseHelper.update(self, CS, self.events_sp, self.experimental_mode)

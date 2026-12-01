@@ -45,6 +45,12 @@ PR_PARKING = 4           # carStateSP.lateralPausedReason (opendbc hyundai carco
 PAUSED_PROMPT_SKIP_REASONS = (5, 6, 10)
 PAUSED_PROMPT_PARKING_NEEDS_CRUISE = True
 PAUSED_PROMPT_DWELL_PARKING_S = 1.5   # longer than the car controller's cruise release (1 s): prompt only if that did not come
+# Phase 101c (b7: cruise pressed under the latch at 19 km/h, the brake cancelled it 1.5 s later and steering stayed off for
+# 551 s with no prompt): the driver's engagement (cruise or MADS switched on) while the parking latch holds the request
+# prompts once after PAUSED_PROMPT_ENGAGE_DWELL_S, whatever the speed or cruise state, unless the latch has released by
+# then (the car controller's engagement release takes 0.3 s on a marked road). Kill: PAUSED_PROMPT_ON_ENGAGE = False.
+PAUSED_PROMPT_ON_ENGAGE = True
+PAUSED_PROMPT_ENGAGE_DWELL_S = 1.0
 
 
 class LateralInfo:
@@ -57,8 +63,10 @@ class LateralInfo:
     self.episode_prompted = False
     self.lfa_active_time = 0.0
     self.gave_up_prev = False
+    self.engage_prev = False        # Phase 101c: cruise or MADS enabled on the previous frame
+    self.engage_pending = -1.0      # Phase 101c: s since an engagement under the parking latch (-1 = none)
 
-  def update(self, CS, cs_sp, lat_active: bool) -> list[int]:
+  def update(self, CS, cs_sp, lat_active: bool, mads_enabled: bool = False) -> list[int]:
     """cs_sp: carStateSP, or None when it is not fresh. Returns the events of this frame."""
     events: list[int] = []
     dt = self.dt
@@ -93,6 +101,21 @@ class LateralInfo:
       self.episode_prompted = True
       self.since_prompt = 0.0
       events.append(EventNameSP.lateralPaused)
+
+    # --- Phase 101c: engagement under the parking latch
+    engage = bool(CS.cruiseState.enabled) or bool(mads_enabled)
+    parked = paused and reason == PR_PARKING
+    if engage and not self.engage_prev and parked:
+      self.engage_pending = 0.0
+    elif self.engage_pending >= 0.0:
+      self.engage_pending = self.engage_pending + dt if parked else -1.0
+    self.engage_prev = engage
+    if (PAUSED_PROMPT and PAUSED_PROMPT_ON_ENGAGE and self.engage_pending >= PAUSED_PROMPT_ENGAGE_DWELL_S - 1e-6):
+      self.engage_pending = -1.0
+      if not self.episode_prompted:
+        self.episode_prompted = True
+        self.since_prompt = 0.0
+        events.append(EventNameSP.lateralPaused)
 
     # --- factory LFA steering / hold-off paused
     lfa_active = bool(gw & GW_LFA_ACTIVE) and bool(gw & GW_SOLO) and bool(lat_active)

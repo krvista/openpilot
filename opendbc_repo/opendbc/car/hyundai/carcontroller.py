@@ -701,6 +701,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.parking_exit_frames = 0
     self.parking_cruise_frames = 0   # Phase 76: cruise-engaged frames that qualify for the release
     self.parking_gps_sig = True      # Phase 76: no GPS fix yet since start (cleared by the first fix / release)
+    self.parking_gps_only = False    # Phase 101a: the latch was armed by 'no GPS fix yet' alone
+    self.dist_since_start = 0.0      # Phase 101a: metres driven since the controller started
+    self.parking_engage_window = 0   # Phase 101b: frames left of the driver-engagement release window
+    self.parking_engage_prev = False # Phase 101b: cruise or MADS enabled on the previous frame
     # Phase 14-4 S1b: cold-start-at-low-speed departure signature (decided once).
     self.boot_parking_pending = True
 
@@ -1549,10 +1553,35 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.creep_frames = 0
       self.creep_min = float('inf')
       self.creep_sum = 0.0
+    # Phase 101a: 'no GPS fix yet' only counts for the first PARKING_V2_GPS_SIG_MAX_M after start
+    if math.isfinite(v_ego_safe):
+      self.dist_since_start = min(self.dist_since_start + max(v_ego_safe, 0.0) * DT_CTRL, 1e9)
+    gps_max_m = CarControllerParams.PARKING_V2_GPS_SIG_MAX_M
+    if park_v2 and gps_max_m > 0.0 and self.dist_since_start >= gps_max_m:
+      self.parking_gps_sig = False
     park_gps_now = park_v2 and CarControllerParams.PARKING_V2_GPS_SIGNATURE and self.parking_gps_sig   # level, not latched
     if (self.parking_low_speed_frames >= PARKING_MODE_ENTER_SUSTAIN_FRAMES
         and (self.parking_signature_seen or park_gps_now)):
+      if not self.parking_mode_active:
+        self.parking_gps_only = not self.parking_signature_seen
       self.parking_mode_active = True
+    if self.parking_signature_seen:
+      self.parking_gps_only = False
+    if (park_v2 and gps_max_m > 0.0 and self.parking_mode_active and self.parking_gps_only
+        and self.dist_since_start >= gps_max_m and not self.parking_signature_seen):
+      self.road_context = True
+      self.parking_mode_active = False
+      self.parking_gps_only = False
+      self.parking_road_frames = 0
+    # Phase 101b: the driver's engagement while latched opens a short marked-road release window
+    engage_now = bool(CS.out.cruiseState.enabled) or bool(getattr(self._cc_sp, 'mads', None) and self._cc_sp.mads.enabled)
+    if park_v2 and self.parking_mode_active and engage_now and not self.parking_engage_prev:
+      self.parking_engage_window = CarControllerParams.PARKING_V2_ENGAGE_WINDOW_FRAMES
+    elif self.parking_engage_window > 0:
+      self.parking_engage_window -= 1
+    if not self.parking_mode_active:
+      self.parking_engage_window = 0
+    self.parking_engage_prev = engage_now
     park_exit_sustain = CarControllerParams.PARKING_V2_EXIT_FRAMES if park_v2 else PARKING_MODE_EXIT_SUSTAIN_FRAMES
     if (v_ego_safe >= CarControllerParams.PARKING_V2_EXIT_MS) if park_v2 else (v_ego_safe > PARKING_MODE_EXIT_MS):
       self.parking_exit_frames = min(self.parking_exit_frames + 1, park_exit_sustain)
@@ -1597,7 +1626,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_road_frames += 1
     else:
       self.parking_road_frames = 0
-    if PARKING_RELEASE_FRAMES > 0 and self.parking_road_frames >= PARKING_RELEASE_FRAMES:
+    road_need = PARKING_RELEASE_FRAMES
+    if self.parking_engage_window > 0 and CarControllerParams.PARKING_V2_ENGAGE_ROAD_FRAMES > 0:
+      road_need = min(road_need, CarControllerParams.PARKING_V2_ENGAGE_ROAD_FRAMES)   # Phase 101b
+    if PARKING_RELEASE_FRAMES > 0 and self.parking_road_frames >= road_need:
       self.road_context = True        # Phase 73a: the marked-road release counts as well
       self.parking_mode_active = False
       self.parking_signature_seen = False

@@ -127,6 +127,6 @@ def test_no_prompt_for_driver_made_reasons_and_parking_needs_cruise():
   assert [_prompts(r, True) for r in (5, 6, 10)] == [0, 0, 0]
   assert _prompts(7, False) == 1 and _prompts(1, False) == 1         # scenario gate, camera
   assert _prompts(4, False) == 0 and _prompts(4, True) == 1          # parking: only with cruise engaged
-  assert _prompts(4, True, n=140) == 0                               # ... and only once the cruise release had its 1 s
+  assert _prompts(4, True, n=95) == 0                                # ... not before 1 s (Phase 101c engage prompt: 1.0 s)
   li.PAUSED_PROMPT_SKIP_REASONS = (); li.PAUSED_PROMPT_PARKING_NEEDS_CRUISE = False
   assert _prompts(5, False) == 1 and _prompts(4, False) == 1
