@@ -206,6 +206,7 @@ def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch)
   monkeypatch.setattr(P, "ACIGAIN_PRESS_RATE_DN", 0.0)                # Phase 97 (later) lowers the gain under its press
   monkeypatch.setattr(P, "CMD_HYSTERESIS_SPEEDS_MS", np.array([7.0, 12.0]))   # Phase 100 (later) narrows the band >= 70 km/h
   monkeypatch.setattr(P, "CMD_HYSTERESIS_V", np.array([0.50, 0.15]))
+  monkeypatch.setattr(P, "FAST_RETURN", False)                        # Phase 104 (later) leads the wire after a let-go
   digest, samples, flags = cc_trace(Sim())
   assert flags == GOLDEN_CC_FLAGS
   assert len(samples) == len(GOLDEN_CC_SAMPLES)

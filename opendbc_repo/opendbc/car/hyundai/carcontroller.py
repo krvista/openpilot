@@ -614,6 +614,28 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.hand_gap_quiet = 0
     self.hand_gap_cap = None      # deg; None = inactive
     self.hand_gap_binding = False
+    # Phase 104: fast return after a clean let-go (values.py FAST_RETURN_*) - an overlay, the normal state is untouched
+    self.fr_episode = False       # a press happened and no lead has been started for it yet
+    self.fr_quiet = 0             # consecutive clean let-go frames
+    self.fr_on = False            # the lead is being transmitted
+    self.fr_angle = 0.0           # lead request (deg)
+    self.fr_rate = 0.0            # lead slew (deg/s)
+    self.fr_gain = 0.0            # lead gain
+    self.fr_frames = 0            # frames since the lead started
+    self.fr_tx_norm = 0.0         # the wire the normal path alone would have sent (governor run on the normal request)
+    self.fr_restarts = 0          # restarts of the lead after a torque-only end, this press episode
+    self.fr_after_wire = False    # in the aftermath: the wire is back on the normal path (the cap only ramps out)
+    self.fr_tq_ema = 0.0          # EMA of raw |steeringTorque| (alpha 0.3)
+    self.fr_tq_hist = deque(maxlen=CarControllerParams.FAST_RETURN_FALL_FRAMES + 1)
+    self.fr_falling = False       # this frame: torque in [FAST_RETURN_NM, FAST_RETURN_TOP_NM) and falling
+    self.fr_tq_raw = deque(maxlen=4)  # raw |torque| of the last 4 frames
+    self.fr_gain_cap = None           # gain the fast return held below normal last frame (climbs back at the rise cap)
+    self.fr_fall_run = 0              # consecutive frames the torque has been falling
+    self.fr_after = False         # a lead ended early and the wire is not yet back on the normal path
+    self.fr_after_gain = 0.0      # gain cap in that aftermath (0 while gripping, then a ramp; never above the normal gain)
+    self.fr_hold = False          # after a lead ended early: the wire holds the lead's angle until the normal request
+                                  # reaches it or pins to the wheel (no step back toward a request the lead had left)
+    self.aci_gain_sent = 0.0      # the gain on the wire (= aci_gain_last unless the lead raised it)
     self.rain_active = False
     self.rain_w = 0.0
     # Phase 28 (0x41 yank fix): override-episode memory + anchor-recency +
@@ -1153,6 +1175,41 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.driver_pressed_cnt = int(_clip(self.driver_pressed_cnt + (1 if driver_tq > pressed_thr else -1),
                                           0, 2 * CarControllerParams.DRIVER_PRESSED_FRAMES + 1))
     self.driver_pressed = self.driver_pressed_cnt > CarControllerParams.DRIVER_PRESSED_FRAMES
+    # Phase 104: let-go detector (values.py FAST_RETURN_*). A press arms one lead; the lead may start after
+    # FAST_RETURN_FRAMES let-go frames and any other frame ends it at once. A let-go frame: no EPS flag, no
+    # driver_pressed, no blinker, and raw |torque| below FAST_RETURN_NM, or below FAST_RETURN_TOP_NM while FALLING (its
+    # EMA at least FAST_RETURN_FALL_NM lower than FAST_RETURN_FALL_FRAMES ago). Rising or steady torque at/above
+    # FAST_RETURN_NM is not a let-go.
+    fr_grip = bool(CS.out.steeringPressed) or self.driver_pressed
+    _tqa = abs(steer_torque_safe)
+    self.fr_tq_ema += 0.3 * (_tqa - self.fr_tq_ema)
+    self.fr_tq_hist.append(self.fr_tq_ema)
+    _slope = self.fr_tq_ema - self.fr_tq_hist[0] if len(self.fr_tq_hist) > CarControllerParams.FAST_RETURN_FALL_FRAMES else 0.0
+    # ... and still falling now (raw |torque| 3 frames ago at least 10 Nm higher) for FAST_RETURN_FALL_RUN frames in a
+    # row: a press that eases onto a resting hand (a step down, then steady) is not a let-go
+    self.fr_tq_raw.append(_tqa)
+    _now_falling = len(self.fr_tq_raw) == self.fr_tq_raw.maxlen and _tqa <= self.fr_tq_raw[0] - 10.0
+    self.fr_fall_run = self.fr_fall_run + 1 if (_slope <= -CarControllerParams.FAST_RETURN_FALL_NM and _now_falling) else 0
+    self.fr_falling = bool(CarControllerParams.FAST_RETURN_NM <= _tqa < CarControllerParams.FAST_RETURN_TOP_NM
+                           and self.fr_fall_run >= CarControllerParams.FAST_RETURN_FALL_RUN)
+    fr_clean = (CarControllerParams.FAST_RETURN and solo and not fr_grip and not blinker_on
+                and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling))
+    if fr_grip:
+      self.fr_episode = bool(CarControllerParams.FAST_RETURN and solo)
+      self.fr_restarts = 0
+    self.fr_quiet = min(self.fr_quiet + 1, 10**6) if fr_clean else 0
+    if not fr_clean and self.fr_on:
+      # re-grab: the lead ends in this frame - the normal gain at once, the wire holds (see fr_hold) or follows the
+      # normal request when that pins to the wheel (press anchor / passive). Nothing of the normal state is changed.
+      self.fr_on = False
+      self.fr_hold = True
+      self.fr_after, self.fr_after_gain, self.fr_after_wire = True, 0.0, False
+      # torque alone (no flag / driver_pressed / blinker) may start the lead again, FAST_RETURN_RESTARTS times per press
+      if not fr_grip and not blinker_on and self.fr_restarts < CarControllerParams.FAST_RETURN_RESTARTS:
+        self.fr_episode = True
+        self.fr_restarts += 1
+    fr_target = None    # the request the lead chases (set with the request below)
+    fr_ceiling = None   # the hands-off gain level the lead gain rises to (set with the gain below)
     # Phase 28 (0x41 yank fix, see values.py): override-episode memory used
     # by the release re-anchor. NOTE the arm level (100) is hands-off-
     # reachable by design necessity (hands-off driver_tq p75 = 111). The
@@ -1763,6 +1820,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       else:
         self.cmd_hyst = desired_angle
 
+      fr_target = desired_angle   # Phase 104: the lead chases the request (own smoothing, no hand-gap cap: nobody holds it)
       if abs(v_ego_safe) < CarControllerParams.SMOOTHING_ANGLE_MAX_VEGO:
         desired_angle = sp_smooth_angle(v_ego_safe, desired_angle, self.apply_angle_last)
 
@@ -2312,6 +2370,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.aci_gain_last = effective_aci_gain
       if not press_fast:
         self.aci_gain_ref = effective_aci_gain
+      if fr_clean and (self.fr_on or self.fr_episode):
+        # Phase 104: the level the normal ramp is heading for this frame (the target itself: from above, one full step)
+        fr_ceiling = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, 2.0, steering_error,
+                                                   rate_dn_floor=2.0, **gain_kw)
       fast_floor = real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))
       for on, bit in ((real_grip, SF_DRIVER_PRESSED), (fast_floor, SF_FAST_FLOOR),
                       (not fast_floor and driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM, SF_TQ_ARM_FLOOR),
@@ -2329,6 +2391,74 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # never exceeds the panda's per-frame VM delta / max angle relative to the
     # last transmitted value; passive frames reset the reference to the
     # measured angle exactly as the panda resets desired_angle_last.
+    # Phase 104: fast-return lead (values.py FAST_RETURN_*). Only on a clean let-go, actively steering, no blinker, no
+    # factory-LFA band, no rejected echo; it never writes the normal state.
+    fr_ok = (fr_clean and ccnc_lka_alt and effective_lat_active and bool(CC.latActive) and not blinker_on
+             and not self.gw_band_prev and not bool(getattr(CS, "tx_rejected", False))
+             and fr_target is not None and fr_ceiling is not None and effective_aci_gain is not None)
+    if not fr_ok:
+      if self.fr_on:
+        self.fr_after, self.fr_after_gain, self.fr_after_wire = True, 0.0, False
+      self.fr_hold = self.fr_hold or self.fr_on
+      self.fr_on = False
+    elif (not self.fr_on and self.fr_episode and self.fr_quiet >= CarControllerParams.FAST_RETURN_FRAMES
+          and abs(fr_target - self.apply_angle_last) > 0.5):
+      # (a restart keeps the aftermath gain cap: the gain ramps on from where the cap left it, no step up)
+      self.fr_on, self.fr_episode, self.fr_hold, self.fr_frames, self.fr_after_wire = True, False, False, 0, False
+      # from the last transmitted angle, at the rate the normal request moves this frame (no rate step either)
+      self.fr_angle, self.fr_gain = self.tx_angle_last, self.aci_gain_sent
+      self.fr_rate = float(_clip((self.apply_angle_last - self.tx_angle_last) / DT_CTRL,
+                                 -CarControllerParams.FAST_RETURN_DPS, CarControllerParams.FAST_RETURN_DPS))
+      if self.fr_rate * (fr_target - self.tx_angle_last) < 0.0:
+        self.fr_rate = 0.0   # never start moving away from the request
+    if self.fr_on:
+      if abs(v_ego_safe) < CarControllerParams.SMOOTHING_ANGLE_MAX_VEGO:
+        fr_target = sp_smooth_angle(v_ego_safe, fr_target, self.fr_angle)
+      _e = fr_target - self.fr_angle
+      _vs = math.copysign(min(CarControllerParams.FAST_RETURN_DPS,
+                              math.sqrt(2.0 * CarControllerParams.FAST_RETURN_DPS2 * abs(_e))), _e)
+      _da = CarControllerParams.FAST_RETURN_DPS2 * DT_CTRL
+      _rate = self.fr_rate + float(_clip(_vs - self.fr_rate, -_da, _da))
+      _new = self.fr_angle + _rate * DT_CTRL
+      if (fr_target - _new) * _e < 0.0:
+        _new = fr_target
+      _new = apply_steer_angle_limits_vm(_new, self.fr_angle, v_ego_safe, steer_angle_safe, True, self.params, self.VM)
+      if _new is not None and self.CP.carFingerprint != ANGLE_SAFETY_BASELINE_MODEL:
+        _new = apply_steer_angle_limits_vm(_new, self.fr_angle, v_ego_safe, steer_angle_safe, True, self.params, self.BASELINE_VM)
+      if _new is None:
+        self.fr_on = False
+      else:
+        _rc = float(_interp(v_ego_safe, CarControllerParams.MAX_ANGLE_RATE_LOWSPEED_BP, CarControllerParams.MAX_ANGLE_RATE_LOWSPEED_V))
+        _new = float(_clip(_new, self.fr_angle - _rc, self.fr_angle + _rc))
+        _vk = v_ego_safe * CV.MS_TO_KPH
+        _j = float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH, CarControllerParams.RECOVERY_JERK_CAP_V))
+        _j += self.rain_w * (float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH,
+                                           CarControllerParams.RECOVERY_JERK_CAP_RAIN_V)) - _j)
+        if _j < self.params.ANGLE_LIMITS.MAX_LATERAL_JERK - 1e-6:
+          _vs2 = max(v_ego_safe, 1.0)
+          _cap = min(math.degrees(self.VM.get_steer_from_curvature(_j / (_vs2 ** 2), _vs2, 0)),
+                     math.degrees(self.BASELINE_VM.get_steer_from_curvature(_j / (_vs2 ** 2), _vs2, 0))) * DT_CTRL
+          _new = float(_clip(_new, self.fr_angle - _cap, self.fr_angle + _cap))
+        self.fr_rate = (_new - self.fr_angle) / DT_CTRL
+        self.fr_angle = _new
+        _g = math.floor((self.fr_gain + CarControllerParams.FAST_RETURN_GAIN_RATE) / 0.004 + 1e-6) * 0.004
+        self.fr_gain = min(_g, fr_ceiling)
+        # caught up: the normal request is at least as close to the request as the lead and within 0.5 deg of it (no
+        # step), and the normal gain is at least the lead's
+        _near = (abs(fr_target - self.apply_angle_last) <= abs(fr_target - self.fr_angle) + 0.05
+                 and abs(self.fr_angle - self.apply_angle_last) <= 0.5)
+        self.fr_frames += 1
+        if _near and self.aci_gain_last >= self.fr_gain - 1e-6 and self.fr_frames > CarControllerParams.FAST_RETURN_FRAMES:
+          self.fr_on = False
+          # the last few tenths to the normal wire are covered by the aftermath (gain from where it is, 0 under a hand)
+          self.fr_after, self.fr_after_gain, self.fr_after_wire = True, self.aci_gain_sent, False
+    if self.fr_hold and not self.fr_on:
+      # the hold ends when the normal request pins to the wheel (anchor / passive: the driver's position), is at least
+      # as far toward the request, or lateral is off; until then the wire stays where the lead left it (no advance)
+      if (not effective_lat_active or self.frames_since_apply_anchor == 0 or fr_target is None
+          or abs(fr_target - self.apply_angle_last) <= abs(fr_target - self.fr_angle) + 0.05):
+        self.fr_hold = False
+    fr_want = self.fr_angle if (self.fr_on or self.fr_hold) else self.apply_angle_last
     wire_active = effective_lat_active
     if effective_lat_active and CarControllerParams.TX_GOVERNOR:
       # Phase 38-2: a rejected echo means the panda's reference is now the
@@ -2392,12 +2522,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self.wheel_outrun_passive = False
         self.wheel_outrun_hot = 0
       _last_can = int(round(self.tx_angle_last * 10.0))
-      _want_can = int(round(self.apply_angle_last * 10.0))
+      _want_can = int(round(fr_want * 10.0))
       _tx_can = int(_clip(_want_can, _last_can - _d_can, _last_can + _d_can))
       _tx_can = int(_clip(_tx_can, -_a_can, _a_can))
       tx_angle = _tx_can / 10.0
+      # Phase 104: the normal path's own wire (same governor on the normal request from its own last value)
+      _nl = int(round(self.fr_tx_norm * 10.0))
+      fr_tx_norm = int(_clip(int(_clip(int(round(self.apply_angle_last * 10.0)), _nl - _d_can, _nl + _d_can)), -_a_can, _a_can)) / 10.0
       # saturation watchdog: realign with the panda's reference (measured angle)
-      if abs(self.apply_angle_last - tx_angle) > CarControllerParams.TX_GOVERNOR_RESYNC_DEG:
+      if abs(fr_want - tx_angle) > CarControllerParams.TX_GOVERNOR_RESYNC_DEG:
         self.tx_sat_frames += 1
       else:
         self.tx_sat_frames = 0
@@ -2414,8 +2547,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # prevent. Keep the internal ramp at the wire value (0) so the exit re-ramps under the cap.
         self.aci_gain_last = 0.0
         self.aci_gain_ref = 0.0
+        self.fr_on = False
     else:
-      tx_angle = meas_angle_for_panda if not effective_lat_active else self.apply_angle_last
+      tx_angle = meas_angle_for_panda if not effective_lat_active else fr_want
       self.tx_sat_frames = 0
       self.wheel_outrun_passive = False
       self.wheel_outrun_quiet = 0
@@ -2423,6 +2557,57 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.wheel_outrun_frames = 0
     self.meas_can_prev = int(round(meas_angle_for_panda * 10.0))
     self.tx_angle_last = tx_angle
+    if not (self.fr_on or self.fr_hold or self.fr_after) or not wire_active or not effective_lat_active \
+       or not CarControllerParams.TX_GOVERNOR:
+      fr_tx_norm = tx_angle     # no lead and no aftermath: the wire is the normal wire
+    _gain_norm_frame = effective_aci_gain if effective_aci_gain is not None else 0.0   # Phase 104: before its edits
+    # Phase 104: the lead's gain, never below the normal one (a passive / outrun frame sends the normal gain)
+    if self.fr_on and wire_active and effective_aci_gain is not None:
+      # torque map: the full lead gain below FAST_RETURN_NM, the normal gain at FAST_RETURN_TOP_NM, linear between
+      _w = float(_interp(abs(steer_torque_safe), [CarControllerParams.FAST_RETURN_NM, CarControllerParams.FAST_RETURN_TOP_NM],
+                         [1.0, 0.0]))
+      _cap = math.floor((effective_aci_gain + _w * (self.fr_gain - effective_aci_gain)) / 0.004 + 1e-6) * 0.004
+      # ... and never more than the 37a rise cap above the last sent gain (the map must not step the gain up)
+      _up = math.floor((self.aci_gain_sent + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004
+      effective_aci_gain = max(effective_aci_gain, min(self.fr_gain, _cap, _up))
+    if self.fr_after and not bool(CC.latActive):
+      self.fr_after = False          # lateral off: nothing to cap
+    if self.fr_after:
+      # aftermath of a lead: while the wire is off the normal path the gain is 0 in every frame that is not a let-go (a
+      # hand: never more authority against it than the normal path); otherwise, and once the wire is back on the normal
+      # path, the cap rises at the 37a rise cap (0.04 / frame, no step) and the aftermath ends when it reaches the
+      # normal gain. Never above the normal gain.
+      if not wire_active or (not self.fr_on and not self.fr_hold and abs(tx_angle - fr_tx_norm) < 0.01):
+        self.fr_after_wire = True   # (a passive frame puts the wire on the measured angle, as the normal path does)
+      _norm = effective_aci_gain
+      _up_after = min(1.0, math.floor((self.fr_after_gain + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004)
+      if not fr_clean and not self.fr_after_wire:
+        # a hand on the wheel: the force against it (gain x |wire - wheel|) is held at the normal path's, not zeroed
+        # (a resting hand after a short press kept the gain at 0 - test_phase44 short-press dip)
+        _gap_s = abs(tx_angle - steer_angle_safe) if math.isfinite(steer_angle_safe) else float('inf')
+        _gap_n = abs(fr_tx_norm - steer_angle_safe) if math.isfinite(steer_angle_safe) else 0.0
+        _match = 0.0
+        if _norm is not None and math.isfinite(_gap_s):
+          _match = _norm if _gap_s <= 1e-3 else _norm * min(1.0, _gap_n / _gap_s)
+          _match = math.floor(max(_match, 0.0) / 0.004 + 1e-6) * 0.004
+        self.fr_after_gain = min(_match, _up_after)
+      else:
+        self.fr_after_gain = _up_after
+      if effective_aci_gain is not None:
+        effective_aci_gain = min(effective_aci_gain, self.fr_after_gain)
+      if _norm is None or (self.fr_after_wire and self.fr_after_gain >= _norm):
+        self.fr_after = False
+    self.fr_tx_norm = fr_tx_norm
+    # Phase 104: once the fast return has held the gain below the normal one, it climbs back at the 37a rise cap
+    # whatever ended the aftermath (no one-frame step back up)
+    if CarControllerParams.FAST_RETURN and effective_aci_gain is not None:
+      if self.fr_gain_cap is not None and not self.fr_on:
+        _capped = min(1.0, math.floor((self.fr_gain_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004)
+        effective_aci_gain = min(effective_aci_gain, _capped)
+      self.fr_gain_cap = effective_aci_gain if (self.fr_after or self.fr_gain_cap is not None) and not self.fr_on else None
+      if self.fr_gain_cap is not None and self.fr_gain_cap >= _gain_norm_frame - 1e-6:
+        self.fr_gain_cap = None
+    self.aci_gain_sent = effective_aci_gain if effective_aci_gain is not None else 0.0
     for on, bit in ((effective_lat_active, SF_EFF_ACTIVE), (wire_active, SF_WIRE_ACTIVE), (in_passthrough, SF_PASSTHROUGH),
                     (self.low_speed_cam_latched, SF_LOWSPEED_LATCH),
                     (self.in_low_speed_zone and not self.low_speed_scen_ok, SF_SCENARIO_BLOCK),

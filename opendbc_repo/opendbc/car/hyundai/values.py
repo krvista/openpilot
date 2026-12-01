@@ -460,6 +460,34 @@ class CarControllerParams:
   HAND_GAP_UP_DPS           = 10.0     # cap widening rate after the hand leaves
   HAND_GAP_RELEASE_DEG      = 30.0     # cap at/above this = inactive
   HAND_GAP_MIN_KPH          = 15.0
+  # Phase 104 (report t152): FAST RETURN after a clean let-go. After a press (EPS flag or driver_pressed) the request
+  # came back through the anchor hold, the release re-anchor, the driver engage taper (10 -> 30 deg/s), the hand-gap
+  # cap and the post-grip gain tail: the wire left the wheel at 13-16 deg/s (bf 293.3). Once FAST_RETURN_FRAMES
+  # consecutive frames have no EPS flag, no driver_pressed and raw |steeringTorque| < FAST_RETURN_NM (a clean let-go), a
+  # second request (the "lead") chases the same request from the last transmitted angle at <= FAST_RETURN_DPS with a
+  # FAST_RETURN_DPS2 acceleration limit (plus every VM / low-speed / recovery-jerk limit of the normal path), and the
+  # sent ACI gain rises at FAST_RETURN_GAIN_RATE per frame toward the hands-off level. It is an OVERLAY: none of the
+  # normal state (anchors, re-anchor, hand gap, taper, gain ramp, latches) is touched, so the gain of every frame
+  # without the lead is the normal gain. One lead per press episode; an EPS flag, driver_pressed or raw torque at
+  # FAST_RETURN_NM, a blinker, the factory-LFA band or a passive request ends it in the same frame: the normal gain at
+  # once, and the wire HOLDS where the lead left it (no advance, no step back toward a request the wheel has already
+  # left) until the normal request pins to the wheel (press anchor / passive) or catches up. It ends by itself once
+  # the normal request and gain have caught up with it. Kill: FAST_RETURN = False.
+  # Aftermath (after a lead ends): until the wire is back on the normal path (the governor run on the normal request)
+  # the gain is 0 in every frame that is not a let-go; then the cap ramps out at the 37a rise cap (0.04 / frame).
+  # Open-loop replay b0-bf (t152 v12): in 547132 strict frames (flag, driver_pressed, or >= FAST_RETURN_NM not falling)
+  # 0 frames with more gain or more gain * |wire - wheel| than HEAD. Shipped OFF pending the owner's switch-on.
+  FAST_RETURN               = True
+  FAST_RETURN_NM            = 120.0    # raw column torque: below = let go (full lead gain)
+  FAST_RETURN_TOP_NM        = 280.0    # below this a FALLING torque is a let-go too (the EPS flag's release level)
+  FAST_RETURN_FALL_NM       = 30.0     # falling: the |torque| EMA (alpha 0.3) at least this much lower than ...
+  FAST_RETURN_FALL_FRAMES   = 10       # ... this many frames ago (>= 300 Nm/s over 0.1 s)
+  FAST_RETURN_FALL_RUN      = 5      # falling for 5 frames in a row (raw 3-frame drop >= 10 Nm): a step onto a resting hand is not a let-go
+  FAST_RETURN_FRAMES        = 3        # consecutive let-go frames before the lead starts
+  FAST_RETURN_RESTARTS      = 2        # lead restarts per press after an end by torque alone (no flag / press)
+  FAST_RETURN_DPS           = 50.0     # lead slew bound (deg/s)
+  FAST_RETURN_DPS2          = 500.0    # lead slew acceleration bound (deg/s^2): 0 -> 50 deg/s in 0.1 s
+  FAST_RETURN_GAIN_RATE     = 0.02     # sent gain rise per frame (0.08 -> 0.9 in ~0.4 s; <= the 37a rise cap 0.04)
   # Phase 72 (report §96-97): the MDPS is not commanded by our LKAS_ALT but by the vehicle's ADAS controller
   # (ADAS_CMD_35_10ms, 0xCB on the ECAN). That controller relays our request 1:1 (30 ms later) only while the factory LFA
   # is NOT active (LFAHDA_CLUSTER.LFA_ICON != 2); with the factory LFA active it sends its own request and ours is
