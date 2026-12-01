@@ -490,6 +490,12 @@ class CarControllerParams:
   GW_RELAY_TOL_DEG            = 0.5                     # |ADAS request - one of our last GW_RELAY_HIST angles| = relayed
   GW_RELAY_HIST               = 8
   GW_STALE_NS                 = int(0.5e9)              # LFAHDA_CLUSTER (20 Hz) / ADAS_CMD_35_10ms older than this = unknown
+  # Phase 99 (t143): read the car's capacitive hands-on detection, HOD_FD_01_200ms (0x208, ECAN, 200 ms) HOD_Dir_Status
+  # (0 hands off, 1 / 2 touch soft / strong, 3 / 4 grip soft / strong, 7 invalid), into CarState.hod_state (-1 = not
+  # parsed / not received for HOD_STALE_NS). INPUT ONLY: nothing transmits, fakes or answers it, it never gates canValid
+  # (alive / counter ignored, checksum checked) and nothing consumes it yet. Kill: HOD_PARSE = False (no parser entry).
+  HOD_PARSE = True
+  HOD_STALE_NS = int(1.5e9)   # the factory receive timeout of HOD_Dir_Status (STD DB GenSigTimeoutTime 1500 ms)
   # Phase 73 (report §101, first solo drive a1). Both apply in the solo profile only.
   # 73a  ROAD STOP IS NOT A PARKING LOT: the lead-less creep signature (10 s under 25 km/h with a dip under 8 km/h) armed
   #      the parking latch at EVERY traffic-light stop as first car, and the latch then held the request passive until

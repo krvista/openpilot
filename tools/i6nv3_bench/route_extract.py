@@ -61,6 +61,9 @@ Saved (carState-rate grid, T relative to the first log message):
   (segmentNum = the fcamera file), vid_idx (segmentId = frame index inside that file), vid_frame (camera frameId, the same
   counter as model_frame), vid_t (shutter time timestampSof on the T axis, s); all -1 before the first message. The frame
   on screen at time t is the row with vid_t nearest to t.
+  v10 (11-30, t143): hod = the car's capacitive hands-on detection, HOD_FD_01_100ms (0x208 = 520, 16 bytes, ECAN bus 1,
+  200 ms, factory STD DB) HOD_Dir_Status = byte 10 bits 0-2: 0 hands off, 1 touch soft, 2 touch strong, 3 grip soft,
+  4 grip strong, 7 invalid; -1 before the first message. (The DBC's 0x2AF HOD message is a wrong address: never on any bus.)
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -72,7 +75,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 9
+VERSION = 10
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -134,6 +137,7 @@ class Extractor:
     self.invalid = {}; self.commits = []; self.build = dict(commit_full="", branch="", dirty=-1, git_diff_len=-1, build_desc="", lane_turn="")
     self.segs, self.seg_err = [], []
     self.pose, self.lln, self.enc = [], [], []   # v9
+    self.hod = []   # v10
     self.passive = False
     self.events = []; self.prev_ev = set()
     self.t0 = None; self.commit = ""
@@ -275,6 +279,8 @@ class Extractor:
             self.blk.append((t, c.dat[4] & 7))
         elif c.address == 0x3E3 and c.src < 128 and len(c.dat) >= 12:
           self.lamp.append((t, (c.dat[11] >> 5) & 1, (c.dat[11] >> 7) & 1))
+        elif c.address == 0x208 and c.src == 1 and len(c.dat) >= 11:
+          self.hod.append((t, c.dat[10] & 7))
       if nrej:
         self.rj.append((t, nrej))
     elif w == "sendcan":
@@ -364,6 +370,8 @@ class Extractor:
       re_std_l=res(self.lln, 9), re_std_r=res(self.lln, 10), model_frame=res(self.lln, 11, -1.0, kind="since").astype(np.int64),
       vid_seg=res(self.enc, 1, -1.0, kind="since").astype(np.int64), vid_idx=res(self.enc, 2, -1.0, kind="since").astype(np.int64),
       vid_frame=res(self.enc, 3, -1.0, kind="since").astype(np.int64), vid_t=res(self.enc, 4, -1.0, kind="since"),
+      # v10
+      hod=res(self.hod, 1, -1.0, kind="since").astype(np.int64),
       **{k: np.array(x) for k, x in self.build.items()})
 
 

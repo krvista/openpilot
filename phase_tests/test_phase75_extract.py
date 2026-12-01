@@ -150,7 +150,7 @@ def route(tmp_path_factory):
 
 
 def test_version_and_grid(route):
-  assert int(route["version"]) == rx.VERSION == 9
+  assert int(route["version"]) == rx.VERSION == 10
   assert len(route["T"]) == N and str(route["commit"]) == "012345678"
   n = len(route["T"])
   for k in route.files:
@@ -381,3 +381,21 @@ def test_v9_log_of_v8_content_keeps_the_v8_series():
   d = rx.extract(m.as_reader() for m in build(v9=False))
   assert at(d, "des_lc", 1.5) == pytest.approx(0.7) and not d["yaw"].any() and (d["vid_seg"] == -1).all()
   assert not d["ll_y_l"].any() and (d["model_frame"] == -1).all() and at(d, "lane_min", 1.0) == 1.0
+
+
+def test_v10_hod_is_the_capacitive_hands_on_state():
+  """v10 (t143): hod = HOD_FD_01_200ms (0x208, ECAN bus 1) byte 10 bits 0-2; -1 before the first frame; other buses ignored."""
+  ex = rx.Extractor(); msgs = []
+  def can(t, fr):
+    e, cn = ev(t, "can", len(fr)); can_frames(cn, fr); msgs.append(e)
+  for i in range(300):
+    t = T0 + i * 0.01
+    e, _ = ev(t, "carState"); msgs.append(e)
+    if i % 20 == 10:
+      d = bytearray(16); d[10] = 0xF8 | (0 if i < 100 else 3 if i < 200 else 1); d[11] = 1
+      can(t + 0.001, [(0x208, bytes(d), 1), (0x208, bytes(16), 0)])   # the bus-0 frame must not count
+  for m in msgs:
+    ex.feed(m.as_reader())
+  h = ex.result()["hod"]
+  assert h[:11].tolist() == [-1] * 11 and h[11] == 0 and h[99] == 0
+  assert h[111] == 3 and h[199] == 3 and h[211] == 1 and h.dtype == np.int64
