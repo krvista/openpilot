@@ -9,6 +9,7 @@ The full bit-identity record (every CAN byte and every state attribute over scri
 tools/i6nv3_bench/probes/qa/e184_solo_identity.py; (iii) is its short stand-in for the suite. Its inputs use plain
 arithmetic only and what is compared exactly is integer (CAN units, flags), so the golden holds on any host; floats are
 compared at 1e-9."""
+import numpy as np
 import hashlib
 import inspect
 import os
@@ -203,6 +204,8 @@ GOLDEN_CTL_SAMPLES = [
 def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch):
   monkeypatch.setattr(P, "LFA_HANDOFF", False)                       # Phase 96 (later) pulses the LFA button below 20 km/h
   monkeypatch.setattr(P, "ACIGAIN_PRESS_RATE_DN", 0.0)                # Phase 97 (later) lowers the gain under its press
+  monkeypatch.setattr(P, "CMD_HYSTERESIS_SPEEDS_MS", np.array([7.0, 12.0]))   # Phase 100 (later) narrows the band >= 70 km/h
+  monkeypatch.setattr(P, "CMD_HYSTERESIS_V", np.array([0.50, 0.15]))
   digest, samples, flags = cc_trace(Sim())
   assert flags == GOLDEN_CC_FLAGS
   assert len(samples) == len(GOLDEN_CC_SAMPLES)

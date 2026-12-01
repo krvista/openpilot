@@ -211,8 +211,11 @@ class CarControllerParams:
   # on the next drive = the missing half, and the measured-but-reserved
   # ceiling step (see base_ceiling comment) is the next lever.
   # Kill: V = [0.15, 0.15] (legacy flat).
-  CMD_HYSTERESIS_SPEEDS_MS = np.array([7.0, 12.0])
-  CMD_HYSTERESIS_V         = np.array([0.50, 0.15])
+  # Phase 100 (report §136): with the plan-window action (drive_helpers PLAN_WIN_HALF_S, same 70 -> 80 km/h ramp)
+  # removing most replan noise at the source, the high-speed band narrows 0.15 -> 0.10 deg. Below 70 km/h unchanged.
+  # Kill: SPEEDS [7.0, 12.0], V [0.50, 0.15].
+  CMD_HYSTERESIS_SPEEDS_MS = np.array([7.0, 12.0, 19.44, 22.22])
+  CMD_HYSTERESIS_V         = np.array([0.50, 0.15, 0.15, 0.10])
   # Phase 33: blindspot-gated large-correction softening. A pending swing
   # of >= BLIND_CORR_ERR_DEG toward a side whose BSM radar reports occupied
   # (held BLIND_HOLD_FRAMES past the last active frame) recovers at the

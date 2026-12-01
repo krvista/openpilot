@@ -67,3 +67,25 @@ def get_curvature_from_plan(yaws, yaw_rates, t_idxs, vego, action_t):
     psi_target = np.interp(action_t, t_idxs, yaws)
   psi_rate = yaw_rates[0]
   return curv_from_psis(psi_target, psi_rate, vego, action_t)
+
+# i6n Phase 100 (report §136): plan-window action. About 80 % of the 1-5 Hz content of the desired angle is replan noise
+# (each new model frame moves the single point at action_t). Above PLAN_WIN_SPEEDS_MS the action is blended to the mean
+# of the same formula at action_t + 5 points over +/-PLAN_WIN_HALF_S (stateless, ~0 phase at 0.1-0.2 Hz, -24 % 1-5 Hz),
+# which lets the command band narrow to 0.10 deg there (values.py CMD_HYSTERESIS_*). Bypassed while steeringPressed.
+# Kill: PLAN_WIN_HALF_S = 0.0.
+PLAN_WIN_HALF_S = 0.3
+PLAN_WIN_SPEEDS_MS = (19.44, 22.22)   # 70 -> 80 km/h ramp
+PLAN_WIN_MIN_T = 0.05
+
+def get_curvature_from_plan_win(yaws, yaw_rates, t_idxs, vego, action_t, pressed=False):
+  k0 = get_curvature_from_plan(yaws, yaw_rates, t_idxs, vego, action_t)
+  if PLAN_WIN_HALF_S <= 0.0 or pressed:
+    return k0
+  w = float(np.interp(vego, PLAN_WIN_SPEEDS_MS, (0.0, 1.0)))
+  if w <= 0.0:
+    return k0
+  ts = np.maximum(action_t + np.linspace(-PLAN_WIN_HALF_S, PLAN_WIN_HALF_S, 5), PLAN_WIN_MIN_T)
+  kw = float(np.mean([curv_from_psis(np.interp(t, t_idxs, yaws), yaw_rates[0], vego, t) for t in ts]))
+  if not np.isfinite(kw):
+    return k0
+  return k0 + w * (kw - k0)

@@ -38,7 +38,7 @@ def test_no_step_at_the_old_speed_edge():
 @pytest.mark.parametrize("v,band", [(5.0, 0.50), (10.0, 0.29), (12.0, 0.15)])
 def test_backlash_band_in_front_of_the_ema_still_absorbs_small_changes(v, band):
   from phase_tests.harness import Sim
-  assert list(P.CMD_HYSTERESIS_SPEEDS_MS) == [7.0, 12.0] and list(P.CMD_HYSTERESIS_V) == [0.50, 0.15]
+  assert list(P.CMD_HYSTERESIS_SPEEDS_MS)[:2] == [7.0, 12.0] and list(P.CMD_HYSTERESIS_V)[:2] == [0.50, 0.15]  # Phase 100 adds >= 70 km/h
   s = Sim()
   for _ in range(300):
     s.step(v=v, cmd=0.0, wheel=0.0)

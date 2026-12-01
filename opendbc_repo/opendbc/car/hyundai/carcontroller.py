@@ -1697,6 +1697,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # speed is untouched.
       hyst = float(_interp(v_ego_safe, CarControllerParams.CMD_HYSTERESIS_SPEEDS_MS,
                              CarControllerParams.CMD_HYSTERESIS_V))
+      # Phase 100: the plan-window action is bypassed while pressed (drive_helpers), so the replan noise is back;
+      # keep the pre-100 high-speed band (0.15) then.
+      if bool(CS.out.steeringPressed):
+        hyst = max(hyst, CarControllerParams.CMD_HYSTERESIS_DEG)
       if CC.latActive and hyst > 0.0:
         self.cmd_hyst = float(_clip(self.cmd_hyst, desired_angle - hyst, desired_angle + hyst))
         desired_angle = self.cmd_hyst
