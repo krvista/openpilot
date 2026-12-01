@@ -65,7 +65,7 @@ class _ModelFrame:
   disengaged frame — which never reads them — pays nothing (review: eager computation made
   disengaged frames slower than before)."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "_fit24", "lane_min", "lane_max", "y_std", "lane_min_p",
-               "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit")
+               "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire")
   _UNSET = object()
 
   def __init__(self, model_v2, key):
@@ -85,6 +85,11 @@ class _ModelFrame:
     meta = getattr(model_v2, "meta", None)
     self.lane_change_state = meta.laneChangeState if meta is not None else LaneChangeState.off
     self.lane_change_dir = meta.laneChangeDirection if meta is not None else LaneChangeDirection.none
+    ds = getattr(meta, "desireState", None) if meta is not None else None   # Phase 107: turnLeft / turnRight
+    try:
+      self.turn_desire = max(float(ds[1]), float(ds[2])) if ds is not None and len(ds) >= 3 else 0.0
+    except (TypeError, ValueError):
+      self.turn_desire = 0.0
 
   def _fit(self, nn):
     """(x, polyfit-3 coefficients or None) over the first nn plan points; None when n < 5."""
@@ -286,6 +291,55 @@ ENTRY_LEAD_WASHOUT_S = 0.6
 ENTRY_LEAD_MIN_MS = 30.0 / 3.6
 ENTRY_LEAD_TAU_S = 0.05
 ENTRY_LEAD_FRAME_S = 0.075     # modeld: frame delay + half a model interval on top of the told delay
+# Phase 107: CORNER ANTICIPATION (hands-off confidence). The driver should feel op take the coming corner / straight
+# before it arrives. Once per model frame the plan's own curvature profile kp(tau) = d psi / d tau / v over the next
+# ANT_HORIZON_S is read (tau = plan time from the car).
+#   107a PRE-TURN (replaces the Phase 78 entry lead): K_up = the largest |kp| ahead, t_s = when kp has covered
+#        ANT_START_FRAC of its way from now to K_up, at least ANT_START_MIN_K (the curve starts at the car). From ANT_ENTRY_T_S[0] to [1] s before
+#        t_s a smoothstep weight w rises 0 -> 1 and w * ANT_ENTRY_GAIN * K_up (capped at
+#        ANT_ENTRY_CAP_DEG of wheel) is added. It hands over as the action takes its share of K_up: x (1 - smoothstep
+#        over ANT_ENTRY_FADE of action / K_up) - the command stays monotone (it rises at >= 1 - 1.5 G / 0.5 of the
+#        action's rate), so no step, no dip and no hesitate-then-catch-up; in a steady curve (action = K_up) it is 0.
+#   107b PRE-UNWIND: in a curve (|action| above ANT_EXIT_K) t_e = when kp has fallen ANT_EXIT_DROP (at least
+#        ANT_START_MIN_K) below its own peak so far ahead - the unwinding starts at the car; from ANT_EXIT_T_S[0]
+#        to [1] s before t_e the request gives back up to ANT_EXIT_GAIN of itself (ANT_EXIT_CAP_DEG at most). As the
+#        action unwinds the give-back shrinks with it.
+#   107c FIRM-UP: CarControlSP.cornerAhead (0..1) = the pre-turn weight while the pre-turn is in charge, held
+#        ANT_FIRM_HOLD_S; the car controller (values.py ANT_FIRM_*) raises the hands-off ACI gain toward its own
+#        error-boost ceiling with it.
+#   107d JERK SHAPING: the add goes through two first-order stages of ANT_TAU_S (S-shaped onset / offset, no 20 Hz
+#        steps); off = one stage of ENTRY_LEAD_TAU_S.
+# Only hands-off (no press, and ANT_PRESS_HOLDOFF_S after one), lines visible (ANT_LANE_PROB), no blinker / lane change /
+# dropout (usable context), no turn desire (junction / lane turn), ANT_V_MS. Outside that the add fades through the
+# stages and cornerAhead is 0. Kill: ANT_PRETURN / ANT_UNWIND / ANT_FIRM / ANT_JERK = False (all False = Phase 104).
+ANT_PRETURN = False      # 107a SHIPPED OFF (t154 follow-up): open-loop CarController replay b0-b6 vs HEAD still has 2454 strict
+                         # frames with more gain (70 pressed): the changed request moves controlsd / CarController states
+                         # (guards, hysteresis band, hold-compensated press detection) beyond the add itself. On: True.
+ANT_UNWIND = False       # 107b SHIPPED OFF (t154): in the calibrated sim the exit is not late at HEAD (it leaves the curve from
+                         # the inside); 15 % pre-unwind moved the exit's outward peak 0.3-2.4 -> 4.6-7.3 cm at 60-100 km/h
+                         # (8 % / [1.2, 0.6] s: +0.6-1.9 cm). On: True.
+ANT_FIRM = True          # 107c (controlsd side: publishes cornerAhead)
+ANT_JERK = True          # 107d
+ANT_HORIZON_S = 2.5
+ANT_START_FRAC = 0.1
+ANT_START_MIN_K = 0.1e-3
+ANT_ENTRY_GAIN = 0.25
+ANT_ENTRY_T_S = [1.4, 0.6]
+ANT_ENTRY_K = [0.4e-3, 0.7e-3]
+ANT_ENTRY_CAP_DEG = 1.0
+ANT_ENTRY_FADE = [0.0, 0.5]
+ANT_EXIT_GAIN = 0.15
+ANT_EXIT_T_S = [1.6, 0.8]
+ANT_EXIT_K = [0.5e-3, 1.0e-3]
+ANT_EXIT_DROP = 0.15
+ANT_EXIT_CAP_DEG = 1.0
+ANT_V_MS = [30.0 / 3.6, 35.0 / 3.6, 125.0 / 3.6, 130.0 / 3.6]
+ANT_LANE_PROB = [0.4, 0.6]
+ANT_PRESS_HOLDOFF_S = 1.0
+ANT_TURN_DESIRE = 0.3    # model desireState turnLeft / turnRight above this: junction / lane turn
+ANT_TAU_S = 0.12
+ANT_FIRM_HOLD_S = 1.0
+_ANT_TAU = np.arange(0.0, ANT_HORIZON_S + 1e-9, 0.05)
 # Phase 79 (report 110): the offset part is trimmed before its first drive. A closed-loop simulation fitted to both solo
 # drives (10 model variants) could not reproduce the "<= 22 %" above: the Phase 77 schedule [0, 0.5e-3, 0.8e-3] @
 # 45 / 60 / 80 km/h overshoots a 20 cm step by 21 / 24 / 27 % at 65 / 75 / 85 km/h (59-90 % with a weak heading gain)
@@ -361,6 +415,35 @@ LANE_CENTER_KE = [0.0, 0.0, 0.0, 0.0]      # 1/m per m of offset. Phase 79: [0, 
 # 75n  Minimum steer speed with hysteresis: lateral goes off LAT_MIN_SPEED_HYST_MS below CP.minSteerSpeed (4 km/h) and
 #      comes back above it (5 km/h) - it flapped for 0.1-2.2 s around 5.0 km/h. Kill: LAT_MIN_SPEED_HYST_MS = 0.0.
 LANE_CENTER_NONFINITE_GUARD = True
+# Phase 105 (report 140): no learning while a hand is on the wheel. Of the lateral states only two LEARN from where the
+# car is: the lane-centre integral (_lc_i, Phase 77) and the Phase 83 'usual spot' average (_lc_usual). Both ran on with a
+# hand resting below the EPS press threshold and learnt the driver's push as road bias / as the usual spot (b0-b6
+# replay: integral moved up to 0.11 deg of wheel per hand-on episode, usual spot up to 0.24 m), which the integral then
+# steered against after the let-go. While a hand is on - the EPS flag, or the car controller's hand flags
+# (carStateSP.handFlags HAND_ON / HAND_PRESS: driver_pressed, or hold-compensated driver torque >= HAND_ON_NM; HAND_HOD:
+# the car's capacitive HOD 1-4 while valid and fresh) - and for LEARN_FREEZE_QUIET_S after it, both are held exactly
+# (no update, no bleed); the usual spot is not started from a hand-held position either. The proportional lane parts,
+# the entry lead and the avoidance weight are not learners and run as before. HOD only ever stops learning here; it
+# never gates or scales steering. A missing / stale carStateSP reads as no hand (only the EPS flag then holds).
+# Kill: LEARN_FREEZE_HANDS = False (HOD part alone: LEARN_FREEZE_HOD = False).
+LEARN_FREEZE_HANDS = True
+LEARN_FREEZE_QUIET_S = 0.3
+LEARN_FREEZE_HOD = True     # HOD 1-4 counts as a hand (learning only). Kill of that part: False
+HAND_ON = 1        # carStateSP.handFlags bits (opendbc hyundai carcontroller.py HF_*; HAND_HOD set by card.py)
+HAND_PRESS = 2
+HAND_HOD = 4
+# Phase 106 (report 140): while the driver presses the request keeps only the model's curvature. Our additive lane terms
+# (lane centre P / integral / own-offset, lane fit, entry lead) fade out over PRESS_FADE_OUT_S when a press starts (EPS
+# flag or carStateSP.handFlags HAND_PRESS = driver_pressed) and back in over PRESS_FADE_IN_S after it (smoothstep, so the
+# Phase 104 fast return chases a request without a step). An overlay: every controlsd state runs as without the phase,
+# and the faded part is taken off only up to the wheel's curvature (toward the wheel, never past it). The request
+# without the fade stays actuators.steeringAngleDeg - every gain path of the car controller reads it as before - and the
+# difference goes out as CarControlSP.pressFadeDeg, which the car controller applies to its WIRE only (again only toward
+# the wheel): the authority is exactly the one without the phase and the force against the driver (gain x |wire - wheel|)
+# can only be smaller. Kill: PRESS_MODEL_ONLY = False.
+PRESS_MODEL_ONLY = True
+PRESS_FADE_OUT_S = 0.3
+PRESS_FADE_IN_S = 0.4
 # Phase 90: tight-curve trim. The command is MODEL_K_TRIM less curvature than the model asks
 # above MODEL_K_TRIM_K[1] (radius < 90 m), fading in from MODEL_K_TRIM_K[0] (125 m). No lane lines. Kill: MODEL_K_TRIM = 0.0.
 MODEL_K_TRIM = 0.07
@@ -533,6 +616,11 @@ class Controls(ControlsExt):
     self._lc_i = 0.0   #                             integral part
     self._lc_e = 0.0   # Phase 77: low-passed proportional part on the car's own offset
     self._lat_speed_ok = False   # Phase 75n: above the minimum steer speed on the last frame
+    self._hand_quiet = 10 ** 6   # Phase 105: frames since a hand was last on the wheel
+    self._learn_frozen = False   # Phase 105: learning states held this frame
+    self._press_g = 1.0          # Phase 106: lane-term weight (1 = in full, 0 = faded out while pressed)
+    self._press_x = 0.0          # Phase 106: the lane-term part faded out this frame (curvature)
+    self.press_fade_deg = 0.0    # Phase 106: request minus faded request (deg) -> CarControlSP.pressFadeDeg
 
     self.CI = interfaces[self.CP.carFingerprint](self.CP, self.CP_SP)
 
@@ -643,6 +731,7 @@ class Controls(ControlsExt):
     pf = getattr(self, "_lc_f", 0.0); raw_f = 0.0
     usual = getattr(self, "_lc_usual", None); wa = getattr(self, "_lc_wa", 1.0); seen = False; w_i = 0.0
     n_us = getattr(self, "_lc_usual_n", 0)
+    frozen = LEARN_FREEZE_HANDS and getattr(self, "_learn_frozen", False)   # Phase 105
     if usable_ctx and LANE_CENTER_WEIGHT > 0.0 and math.isfinite(v):
       dist = float(_clip(v * LANE_CENTER_T_S, LANE_CENTER_L_M[0], LANE_CENTER_L_M[1]))
       pv = mf.lane_preview(dist)
@@ -656,16 +745,17 @@ class Controls(ControlsExt):
             w = 0.0
           if LANE_AVOID_RELEASE and w > 0.0 and math.isfinite(k_action):          # Phase 83
             off = pd - cd_
-            if usual is None:
+            if usual is None and not frozen:   # Phase 105: never started from a hand-held position
               usual = off; n_us = 0
             # the usual spot is a plain average for the first LANE_AVOID_WARMUP_S (one frame is no 'usual'); no release yet
-            warm = n_us * DT_CTRL >= LANE_AVOID_WARMUP_S
-            dev = abs(off - usual) - LANE_AVOID_CURVE * abs(k_action) * dist ** 2 / 2.0
+            warm = usual is not None and n_us * DT_CTRL >= LANE_AVOID_WARMUP_S
+            dev = abs(off - usual) - LANE_AVOID_CURVE * abs(k_action) * dist ** 2 / 2.0 if usual is not None else 0.0
             wa_t = float(_interp(dev, LANE_AVOID_DEV_M, [1.0, 0.0])) if warm else 1.0
             wa = wa_t if wa_t < wa else wa + DT_CTRL / (LANE_AVOID_RECOVER_S + DT_CTRL) * (wa_t - wa)
-            a_us = DT_CTRL / (LANE_AVOID_USUAL_S * (1.0 if wa >= 1.0 - 1e-6 else 2.0) + DT_CTRL)
-            usual += max(a_us, 1.0 / (n_us + 1.0)) * (off - usual)
-            n_us = min(n_us + 1, 10 ** 6)
+            if not frozen:                     # Phase 105: held while a hand is on
+              a_us = DT_CTRL / (LANE_AVOID_USUAL_S * (1.0 if wa >= 1.0 - 1e-6 else 2.0) + DT_CTRL)
+              usual += max(a_us, 1.0 / (n_us + 1.0)) * (off - usual)
+              n_us = min(n_us + 1, 10 ** 6)
             seen = True
             w *= wa
             w_i = w if wa >= 0.5 else 0.0                                          # mostly released: the integral is held
@@ -687,7 +777,9 @@ class Controls(ControlsExt):
     p += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (raw - p)
     pe += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (raw_e - pe)
     pf += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (raw_f - pf)
-    if w_i > 0.0:
+    if frozen:
+      pass                                                # Phase 105: held exactly while a hand is on (no update, no bleed)
+    elif w_i > 0.0:
       if abs(k_action) < LANE_CENTER_I_MAX_K and LANE_CENTER_KI > 0.0:
         integ = float(_clip(integ + LANE_CENTER_KI * w_i * e0 * DT_CTRL, -LANE_CENTER_I_CAP, LANE_CENTER_I_CAP))
     elif not seen or wa >= 0.5:                           # released for an avoidance: held, not bled
@@ -729,6 +821,72 @@ class Controls(ControlsExt):
       el = wo = 0.0
     self._entry_lead_lp, self._entry_lead_wo = el, wo
     return el
+
+  def _ant_profile(self, mf, v):
+    """Phase 107: the plan's curvature kp(tau) on _ANT_TAU (once per model frame); None = no usable plan."""
+    key = (mf.key, id(mf))
+    if getattr(self, "_ant_pkey", None) != key:
+      kp = None
+      psi = mf.psi_plan
+      if psi is not None:
+        a = np.interp(_ANT_TAU + 0.05, _PLAN_T_IDXS, psi); b = np.interp(np.maximum(_ANT_TAU - 0.05, 0.0), _PLAN_T_IDXS, psi)
+        kp = (a - b) / ((0.05 + np.minimum(_ANT_TAU, 0.05)) * max(v, 1.0))
+        if not np.all(np.isfinite(kp)):
+          kp = None
+      self._ant_pkey, self._ant_kp = key, kp
+    return self._ant_kp
+
+  def _anticipate(self, mf, CS, k_action, usable_ctx):
+    """Phase 107: pre-turn / pre-unwind curvature and the cornerAhead firm-up weight (see ANT_*)."""
+    v = float(CS.vEgo); raw = 0.0; firm_t = 0.0
+    hold = getattr(self, "_ant_hold", 0)
+    hold = int(ANT_PRESS_HOLDOFF_S / DT_CTRL) if bool(getattr(CS, "steeringPressed", False)) else max(hold - 1, 0)
+    self._ant_hold = hold
+    ok = (usable_ctx and hold == 0 and math.isfinite(v) and math.isfinite(k_action)
+          and ANT_V_MS[0] <= v <= ANT_V_MS[3] and mf.turn_desire < ANT_TURN_DESIRE)
+    kp = self._ant_profile(mf, v) if ok else None
+    if kp is not None:
+      w = float(_interp(v, ANT_V_MS, [0.0, 1.0, 1.0, 0.0])) * float(_interp(mf.lane_min_p, ANT_LANE_PROB, [0.0, 1.0]))
+      kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(v, 1.0), 0.0)))
+      if ANT_PRETURN and w > 0.0:                                                  # 107a
+        j = int(np.argmax(np.abs(kp))); k_up = float(kp[j]); sg = 1.0 if k_up > 0.0 else -1.0
+        rel = kp[:j + 1] * sg; r0 = float(rel[0])
+        wk = float(_interp(abs(k_up), ANT_ENTRY_K, [0.0, 1.0]))
+        if wk > 0.0 and abs(k_up) > r0:
+          t_s = float(_ANT_TAU[int(np.argmax(rel >= r0 + max(ANT_START_FRAC * (abs(k_up) - r0), ANT_START_MIN_K)))])
+          x = float(_clip((ANT_ENTRY_T_S[0] - t_s) / (ANT_ENTRY_T_S[0] - ANT_ENTRY_T_S[1]), 0.0, 1.0))
+          wt = x * x * (3.0 - 2.0 * x) * wk * w
+          y = float(_clip((k_action * sg / abs(k_up) - ANT_ENTRY_FADE[0]) / (ANT_ENTRY_FADE[1] - ANT_ENTRY_FADE[0]), 0.0, 1.0))
+          fade = 1.0 - y * y * (3.0 - 2.0 * y)            # the action's share of the coming curve hands over (monotone)
+          raw = sg * min(wt * fade * ANT_ENTRY_GAIN * abs(k_up), ANT_ENTRY_CAP_DEG * kpd)
+          firm_t = wt * fade
+      if ANT_UNWIND and w > 0.0 and abs(k_action) > 0.0:                         # 107b
+        sg = 1.0 if k_action > 0.0 else -1.0
+        wk = float(_interp(abs(k_action), ANT_EXIT_K, [0.0, 1.0]))
+        rel = kp * sg; peak = np.maximum.accumulate(rel)
+        below = rel <= peak - np.maximum(ANT_EXIT_DROP * peak, ANT_START_MIN_K)
+        if wk > 0.0 and bool(np.any(below)):
+          t_e = float(_ANT_TAU[int(np.argmax(below))])
+          x = float(_clip((ANT_EXIT_T_S[0] - t_e) / (ANT_EXIT_T_S[0] - ANT_EXIT_T_S[1]), 0.0, 1.0))
+          wt = x * x * (3.0 - 2.0 * x) * wk * w
+          raw -= sg * min(wt * ANT_EXIT_GAIN * abs(k_action), ANT_EXIT_CAP_DEG * kpd)
+    if ANT_JERK:
+      a = DT_CTRL / (ANT_TAU_S + DT_CTRL)
+      l1 = getattr(self, "_ant_lp1", 0.0); l2 = getattr(self, "_ant_lp2", 0.0)
+      l1 += a * (raw - l1); l2 += a * (l1 - l2)
+    else:
+      l1 = 0.0; l2 = getattr(self, "_ant_lp2", 0.0)
+      l2 += DT_CTRL / (ENTRY_LEAD_TAU_S + DT_CTRL) * (raw - l2)
+    if not (math.isfinite(l1) and math.isfinite(l2)):
+      l1 = l2 = 0.0
+    self._ant_lp1, self._ant_lp2 = l1, l2
+    # Phase 107: the add in wheel degrees (steeringAngleDeg convention) for the car controller's head-equivalent gain path
+    ad = math.degrees(float(self.VM.get_steer_from_curvature(-l2, max(v, 1.0), 0.0))) if (l2 != 0.0 and math.isfinite(v)) else 0.0
+    self._ant_add_deg = ad if math.isfinite(ad) else 0.0
+    firm = getattr(self, "_ant_firm", 0.0)
+    firm = 0.0 if not (ok and ANT_FIRM) else max(min(firm_t, 1.0), firm - DT_CTRL / ANT_FIRM_HOLD_S, 0.0)
+    self._ant_firm = firm
+    return l2
 
   def _lookahead_curvature(self, model_v2):
     """The model's action for this frame (Phase 72 direct path; the look-ahead lead layers were removed in Phase 89),
@@ -874,6 +1032,13 @@ class Controls(ControlsExt):
     new_desired_curvature = self._lookahead_curvature(model_v2) if CC.latActive else self.curvature
     steer_flags = 0   # Phase 46
 
+    # Phase 105 / 106: a hand on the wheel (EPS flag, or the car controller's hand flags of its last step)
+    hand = int(self.get_hand_flags(self.sm)) if (LEARN_FREEZE_HANDS or PRESS_MODEL_ONLY) else 0
+    pressed_now = bool(CS.steeringPressed) or bool(hand & HAND_PRESS)
+    hand_now = pressed_now or bool(hand & HAND_ON) or (LEARN_FREEZE_HOD and bool(hand & HAND_HOD))
+    self._hand_quiet = 0 if hand_now else min(getattr(self, "_hand_quiet", 10 ** 6) + 1, 10 ** 6)
+    self._learn_frozen = LEARN_FREEZE_HANDS and self._hand_quiet < int(round(LEARN_FREEZE_QUIET_S / DT_CTRL))
+
     # Phase 73c: lane-centre term
     if CC.latActive:
       # Phase 90 (not on the held command: it would compound)
@@ -889,7 +1054,9 @@ class Controls(ControlsExt):
       else:
         k_act = new_desired_curvature
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
-        el_add = self._entry_lead(mf, CS, k_act, lc_ok)          # Phase 78
+        el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
+        if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
+          el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
         if abs(el_add) > 2e-5:
           steer_flags |= STEER_FLAG_ENTRY_LEAD
         lc_add += el_add
@@ -900,7 +1067,17 @@ class Controls(ControlsExt):
       new_desired_curvature = new_desired_curvature + lc_add
       if abs(lc_add) > 2e-5:
         steer_flags |= STEER_FLAG_LANE_CENTER
+      # Phase 106: the part of the lane terms faded out while pressed (taken off the output below, an overlay)
+      g = getattr(self, "_press_g", 1.0)
+      if PRESS_MODEL_ONLY:
+        g = max(g - DT_CTRL / PRESS_FADE_OUT_S, 0.0) if pressed_now else min(g + DT_CTRL / PRESS_FADE_IN_S, 1.0)
+      else:
+        g = 1.0
+      self._press_g = g
+      self._press_x = (1.0 - g * g * (3.0 - 2.0 * g)) * lc_add if (g < 1.0 and math.isfinite(lc_add)) else 0.0
     else:
+      self._press_g = 1.0
+      self._press_x = 0.0
       self._lc_p = 0.0
       self._lc_i = 0.0
       self._lc_e = 0.0
@@ -909,6 +1086,7 @@ class Controls(ControlsExt):
         self._lc_usual = None; self._lc_wa = 1.0; self._lc_usual_n = 0; self._lc_avoid_gap = 0
       self._entry_lead_lp = 0.0
       self._entry_lead_wo = 0.0
+      self._ant_lp1 = self._ant_lp2 = self._ant_firm = self._ant_add_deg = 0.0   # Phase 107
 
     # Model uncertainty damping: when the model is unsure about lane position
     # (e.g. lead car occluding lane lines, ambiguous lane split), blend toward
@@ -1075,6 +1253,15 @@ class Controls(ControlsExt):
     steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                      self.steer_limited_by_safety, self.desired_curvature,
                                                      self.calibrated_pose, curvature_limited, lat_delay)
+    # Phase 106: the faded request, toward the wheel's curvature only and never past it, as an angle offset for the
+    # car controller's wire (actuators keep the request without the fade)
+    self.press_fade_deg = 0.0
+    x = getattr(self, "_press_x", 0.0) if CC.latActive else 0.0
+    if x != 0.0 and math.isfinite(self.curvature) and math.isfinite(self.desired_curvature):
+      d_w = self.desired_curvature - self.curvature                    # the request's side of the wheel
+      x = float(_clip(x, min(0.0, d_w), max(0.0, d_w)))
+      fade = math.degrees(self.VM.get_steer_from_curvature(-x, CS.vEgo, 0.0))   # base - faded angle (angle = -curvature)
+      self.press_fade_deg = fade if math.isfinite(fade) else 0.0
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)

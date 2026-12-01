@@ -404,6 +404,16 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # i6n Phase 76: GPS has had a fix since openpilot started (controlsd, latched). False = not yet: with low speed that is
   # a parking-mode signature (underground car park / cold start). Default true: old logs carry no such signature.
   gpsFixSeen @9 :Bool = true;
+  # i6n Phase 107c: a corner is coming and op is pre-turning into it, hands off (controlsd, 0..1, held ~1 s). The car
+  # controller raises the hands-off ACI gain toward its own error-boost ceiling with it. 0.0 = none (old logs, replay).
+  cornerAhead @10 :Float32;
+  # i6n Phase 107: the anticipation add (pre-turn / pre-unwind) in the request, wheel degrees (steeringAngleDeg sign).
+  # The car controller runs its gain path on the request without it, so no gain comes from the add. 0.0 = none.
+  cornerAheadAddDeg @11 :Float32;
+  # i6n Phase 106: degrees the car controller may move its WIRE off the request toward the wheel while the driver presses
+  # (the request without the Phase 106 fade minus the request with it; controlsd). actuators.steeringAngleDeg stays the
+  # request without the fade, so every gain path of the car controller reads it as before. 0 (default) = no fade.
+  pressFadeDeg @12 :Float32;
 
   struct Param {
     key @0 :Text;
@@ -483,6 +493,10 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # i6n Phase 75: why the steering request is passive although lateral is on, on the previous control step
   # (opendbc hyundai carcontroller.py PR_*; 0 = it is not passive), mirrored by card.py.
   lateralPausedReason @4 :UInt8;
+  # i6n Phase 105: a hand on the wheel as the car controller saw it on the previous control step (bits: opendbc
+  # hyundai carcontroller.py HF_* - any hand, press, capacitive HOD, torque), mirrored by card.py. Read by controlsd only
+  # to hold its learning states; HOD never gates or scales steering.
+  handFlags @5 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

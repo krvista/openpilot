@@ -942,11 +942,11 @@ def test_card_mirrors_the_reason_code_into_the_message():
   root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
   lines = [ln.strip() for ln in open(os.path.join(root, "openpilot/selfdrive/car/card.py")).read().splitlines()
            if ln.strip().startswith("CS_SP.") and "getattr(self.CI.CC" in ln]
-  assert len(lines) == 4
+  assert len(lines) == 5                                                # + Phase 105 / 106 handFlags
   CS_SP = convert_to_capnp(structs.CarStateSP())
   me = types.SimpleNamespace(CI=types.SimpleNamespace(CC=sim.cc))
   for ln in lines:
-    exec(ln, {"CS_SP": CS_SP, "self": me})
+    exec(ln, {"CS_SP": CS_SP, "self": me, "_hod": -1})
   assert isinstance(CS_SP, type(custom.CarStateSP.new_message()))
   assert CS_SP.lateralControlPaused is True and CS_SP.lateralPausedReason == ccmod.PR_PARKING
   assert CS_SP.gatewayFlags & ccmod.GW_LFA_ACTIVE and CS_SP.gatewayFlags & ccmod.GW_SOLO

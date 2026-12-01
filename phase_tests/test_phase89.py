@@ -207,6 +207,8 @@ def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch)
   monkeypatch.setattr(P, "CMD_HYSTERESIS_SPEEDS_MS", np.array([7.0, 12.0]))   # Phase 100 (later) narrows the band >= 70 km/h
   monkeypatch.setattr(P, "CMD_HYSTERESIS_V", np.array([0.50, 0.15]))
   monkeypatch.setattr(P, "FAST_RETURN", False)                        # Phase 104 (later) leads the wire after a let-go
+  monkeypatch.setattr(P, "PRESS_FADE_WIRE", False)                    # Phase 106 (later) moves the wire under a press
+  monkeypatch.setattr(P, "ANT_FIRM", False)                           # Phase 107c (later) firms the gain before a corner
   digest, samples, flags = cc_trace(Sim())
   assert flags == GOLDEN_CC_FLAGS
   assert len(samples) == len(GOLDEN_CC_SAMPLES)
@@ -215,7 +217,11 @@ def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch)
   assert digest == GOLDEN_CC_DIGEST                                  # every frame: CAN units, gain, bits, flags
 
 
-def test_controlsd_trace_matches_the_commit_before_the_removal():
+def test_controlsd_trace_matches_the_commit_before_the_removal(monkeypatch):
+  monkeypatch.setattr(cd, "LEARN_FREEZE_HANDS", False)               # Phase 105 (later) holds the integral while pressed
+  monkeypatch.setattr(cd, "PRESS_MODEL_ONLY", False)                 # Phase 106 (later) fades the lane terms on the wire
+  for k in ("ANT_PRETURN", "ANT_UNWIND", "ANT_FIRM"):                 # Phase 107 (later) anticipates corners
+    monkeypatch.setattr(cd, k, False)
   digest, samples, flags = ctl_trace(H.mk_controls())
   assert flags == GOLDEN_CTL_FLAGS
   assert len(samples) == len(GOLDEN_CTL_SAMPLES)

@@ -488,6 +488,30 @@ class CarControllerParams:
   FAST_RETURN_DPS           = 50.0     # lead slew bound (deg/s)
   FAST_RETURN_DPS2          = 500.0    # lead slew acceleration bound (deg/s^2): 0 -> 50 deg/s in 0.1 s
   FAST_RETURN_GAIN_RATE     = 0.02     # sent gain rise per frame (0.08 -> 0.9 in ~0.4 s; <= the 37a rise cap 0.04)
+  # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
+  # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
+  # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above
+  # what hands-off steering uses, and never above 1.0 or under the blinker / accel-yield ceilings), and the rise is at
+  # least ANT_FIRM_RATE_UP x w per frame (under the 37a rise cap). Only with: no EPS flag, no driver_pressed, hold-
+  # compensated driver torque below the yield start (light-hand level), raw column torque below ANT_FIRM_RAW_NM,
+  # ANT_FIRM_QUIET_FRAMES since the last of those,
+  # no post-grip / Phase 104 lead / hold / aftermath, no blinker, no BSM caution, >= ANT_FIRM_MIN_KPH. Whenever it is
+  # not in use the gain is capped to the same gain path run without it (shadow), so a raised gain never carries over
+  # into a hand. Kill: ANT_FIRM = False.
+  ANT_FIRM                  = True
+  ANT_FIRM_RATE_UP          = 0.01
+  ANT_FIRM_QUIET_FRAMES     = 100
+  ANT_FIRM_MIN_KPH          = 30.0
+  ANT_FIRM_RAW_NM           = 120.0    # raw column torque at/above this is a hand (= FAST_RETURN_NM, the let-go level)
+  # Phase 107 HEAD-EQUIVALENT GAIN: the shadow gain path above runs on the steering error WITHOUT the anticipation add
+  # (CarControlSP.cornerAheadAddDeg), so whenever the firm-up is not in use the gain is never above what the request
+  # without the add would get (the add's own error boost does not carry into a press). In a hand frame (EPS flag,
+  # driver_pressed, raw >= ANT_FIRM_RAW_NM) the SENT gain is also capped to shadow x (gap - A) / gap, A = the recent
+  # peak |add| (a slew-limited wire stays within it of the wire without the add). Kill: ANT_GAIN_SHADOW = False (then
+  # the shadow runs only with ANT_FIRM, on the error as is).
+  ANT_GAIN_SHADOW           = True
+  ANT_ADD_HOLD_FRAMES       = 200      # recent peak |add| held 2 s ...
+  ANT_ADD_DECAY_DPS         = 1.0      # ... then let down at 1 deg/s
   # Phase 72 (report §96-97): the MDPS is not commanded by our LKAS_ALT but by the vehicle's ADAS controller
   # (ADAS_CMD_35_10ms, 0xCB on the ECAN). That controller relays our request 1:1 (30 ms later) only while the factory LFA
   # is NOT active (LFAHDA_CLUSTER.LFA_ICON != 2); with the factory LFA active it sends its own request and ours is
@@ -524,9 +548,18 @@ class CarControllerParams:
   # Phase 99 (t143): read the car's capacitive hands-on detection, HOD_FD_01_200ms (0x208, ECAN, 200 ms) HOD_Dir_Status
   # (0 hands off, 1 / 2 touch soft / strong, 3 / 4 grip soft / strong, 7 invalid), into CarState.hod_state (-1 = not
   # parsed / not received for HOD_STALE_NS). INPUT ONLY: nothing transmits, fakes or answers it, it never gates canValid
-  # (alive / counter ignored, checksum checked) and nothing consumes it yet. Kill: HOD_PARSE = False (no parser entry).
+  # (alive / counter ignored, checksum checked). Its one consumer: card.py mirrors HOD 1-4 into carStateSP.handFlags, which
+  # controlsd uses only to hold its learning states (Phase 105, LEARN_FREEZE_HOD). Kill: HOD_PARSE = False (no parser entry).
   HOD_PARSE = True
   HOD_STALE_NS = int(1.5e9)   # the factory receive timeout of HOD_Dir_Status (STD DB GenSigTimeoutTime 1500 ms)
+  # Phase 105 (report 140): the car controller tells controlsd that a hand is on the wheel (carStateSP.handFlags):
+  # the EPS flag or driver_pressed (HF_PRESS), or the hold-compensated driver torque at or above HAND_ON_NM (HF_TORQUE).
+  # Output only: nothing in the car controller reads it. The kill switches are in controlsd.py.
+  HAND_ON_NM = 60.0   # hands-off (HOD 0) frames at or above it: 0.08 % (bc) / 0.25 % (bf); see report 140
+  # Phase 106 (report 140): the wire may move off the request by CarControlSP.pressFadeDeg (controlsd's lane-term fade
+  # while the driver presses), toward the wheel only and within the panda governor; nothing else reads it - the gain
+  # and every other path keep the request without the fade. Kill: PRESS_FADE_WIRE = False (controlsd: PRESS_MODEL_ONLY).
+  PRESS_FADE_WIRE = True
   # Phase 73 (report §101, first solo drive a1). Both apply in the solo profile only.
   # 73a  ROAD STOP IS NOT A PARKING LOT: the lead-less creep signature (10 s under 25 km/h with a dip under 8 km/h) armed
   #      the parking latch at EVERY traffic-light stop as first car, and the latch then held the request passive until

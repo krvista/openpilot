@@ -102,6 +102,13 @@ class ControlsExt(ModelStateBase):
                    if ps.safetyModel not in IGNORED_SAFETY_MODES)
 
   @staticmethod
+  def get_hand_flags(sm: messaging.SubMaster) -> int:
+    """Phase 105: carStateSP.handFlags of the car controller's last step (HF_* bits); 0 when missing / stale."""
+    if not _fresh(sm, 'carStateSP'):
+      return 0
+    return int(getattr(sm['carStateSP'], 'handFlags', 0))
+
+  @staticmethod
   def get_request_paused(sm: messaging.SubMaster) -> bool:
     """Phase 75k: the car controller reports the request as passive, the factory LFA as steering, or the request as
     held on the wheel by the follow band while the factory LFA releases."""
@@ -169,6 +176,15 @@ class ControlsExt(ModelStateBase):
     except Exception:  # noqa: BLE001 - a missing service leaves the signature on until the latch's own exits
       pass
     CC_SP.gpsFixSeen = bool(getattr(self, '_gps_fix_seen', False))
+
+    # Phase 106: how far the car controller may move its wire off the request toward the wheel (controlsd.py PRESS_*)
+    fade = float(getattr(self, 'press_fade_deg', 0.0))
+    CC_SP.pressFadeDeg = fade if math.isfinite(fade) else 0.0
+    # Phase 107c: corner-ahead firm-up weight from controlsd's anticipation (0.0 when off / not computed)
+    ca = float(getattr(self, '_ant_firm', 0.0) or 0.0)
+    CC_SP.cornerAhead = min(max(ca, 0.0), 1.0) if math.isfinite(ca) else 0.0
+    ad = float(getattr(self, '_ant_add_deg', 0.0) or 0.0)
+    CC_SP.cornerAheadAddDeg = min(max(ad, -5.0), 5.0) if math.isfinite(ad) else 0.0
 
     return CC_SP
 

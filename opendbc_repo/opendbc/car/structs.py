@@ -149,6 +149,9 @@ class CarControlSP:
   stockLfaWithOp: bool = auto_field()            # Phase 72 profile switch; unused since Phase 89 (always False, kept in step with custom.capnp)
   latGranted: bool = True                        # Phase 75e: the panda allows lateral control (absent / default = True)
   gpsFixSeen: bool = True                        # Phase 76: GPS has had a fix since start (absent / default = True)
+  cornerAhead: float = auto_field()              # Phase 107c: corner-ahead firm-up weight 0..1 (absent / default = 0.0)
+  cornerAheadAddDeg: float = auto_field()        # Phase 107: anticipation add in the request, wheel deg (default 0.0)
+  pressFadeDeg: float = auto_field()             # Phase 106: wire may move this far off the request toward the wheel (0 = none)
 
   @auto_dataclass
   class Param:

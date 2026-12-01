@@ -230,6 +230,11 @@ class Car:
     CS_SP.gatewayFlags = int(getattr(self.CI.CC, 'gw_flags', 0)) & 0xFF
     # i6n Phase 75: why the request was passive with lateral on (PR_* code, 0 = not passive)
     CS_SP.lateralPausedReason = int(getattr(self.CI.CC, 'lat_passive_reason', 0)) & 0xFF
+    # i6n Phase 105: a hand on the wheel as the car controller saw it (HF_* bits)
+    # plus HF_HOD (1 << 2) while the capacitive hands-on state (Phase 99, input only) reads 1-4 (touch / grip): controlsd
+    # uses that bit only to hold its learning states, never to gate or scale steering
+    _hod = getattr(self.CI.CS, 'hod_state', -1)
+    CS_SP.handFlags = (int(getattr(self.CI.CC, 'hand_flags', 0)) | ((1 << 2) if 1 <= _hod <= 4 else 0)) & 0xFF
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
