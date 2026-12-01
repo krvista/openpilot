@@ -312,7 +312,7 @@ ENTRY_LEAD_FRAME_S = 0.075     # modeld: frame delay + half a model interval on 
 # Only hands-off (no press, and ANT_PRESS_HOLDOFF_S after one), lines visible (ANT_LANE_PROB), no blinker / lane change /
 # dropout (usable context), no turn desire (junction / lane turn), ANT_V_MS. Outside that the add fades through the
 # stages and cornerAhead is 0. Kill: ANT_PRETURN / ANT_UNWIND / ANT_FIRM / ANT_JERK = False (all False = Phase 104).
-ANT_PRETURN = False      # 107a SHIPPED OFF (t154 follow-up): open-loop CarController replay b0-b6 vs HEAD still has 2454 strict
+ANT_PRETURN = True       # 107a ON (owner decision 12-01; was OFF (t154 follow-up): open-loop CarController replay b0-b6 vs HEAD still has 2454 strict
                          # frames with more gain (70 pressed): the changed request moves controlsd / CarController states
                          # (guards, hysteresis band, hold-compensated press detection) beyond the add itself. On: True.
 ANT_UNWIND = False       # 107b SHIPPED OFF (t154): in the calibrated sim the exit is not late at HEAD (it leaves the curve from

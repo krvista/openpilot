@@ -97,7 +97,7 @@ def custom_ord(name):
 
 
 def test_shipped_values_and_schema():
-  assert not SHIPPED['ANT_PRETURN'] and SHIPPED['ANT_FIRM'] and SHIPPED['ANT_JERK'] and P.ANT_FIRM   # 107a shipped OFF (strict gain > head)
+  assert SHIPPED['ANT_PRETURN'] and SHIPPED['ANT_FIRM'] and SHIPPED['ANT_JERK'] and P.ANT_FIRM       # 107a ON (owner decision, report 140)
   assert not SHIPPED['ANT_UNWIND']                                                           # 107b shipped OFF (exit drifts out in the sim)
   assert cd.ANT_ENTRY_GAIN == 0.25 and cd.ANT_ENTRY_CAP_DEG == 1.0 and cd.ANT_EXIT_GAIN == 0.15 and cd.ANT_EXIT_CAP_DEG == 1.0
   assert cd.ANT_V_MS[0] == pytest.approx(30 * KPH) and cd.ANT_V_MS[3] == pytest.approx(130 * KPH)
