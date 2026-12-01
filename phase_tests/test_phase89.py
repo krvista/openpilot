@@ -209,6 +209,7 @@ def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch)
   monkeypatch.setattr(P, "FAST_RETURN", False)                        # Phase 104 (later) leads the wire after a let-go
   monkeypatch.setattr(P, "PRESS_FADE_WIRE", False)                    # Phase 106 (later) moves the wire under a press
   monkeypatch.setattr(P, "ANT_FIRM", False)                           # Phase 107c (later) firms the gain before a corner
+  monkeypatch.setattr(P, "MATCH_HANDOVER", False)                     # Phase 108 (later) hands over fast at a matched let-go
   digest, samples, flags = cc_trace(Sim())
   assert flags == GOLDEN_CC_FLAGS
   assert len(samples) == len(GOLDEN_CC_SAMPLES)

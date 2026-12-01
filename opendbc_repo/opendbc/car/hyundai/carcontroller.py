@@ -647,6 +647,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.fr_hold = False          # after a lead ended early: the wire holds the lead's angle until the normal request
                                   # reaches it or pins to the wheel (no step back toward a request the lead had left)
     self.aci_gain_sent = 0.0      # the gain on the wire (= aci_gain_last unless the lead raised it)
+    # Phase 108: matched handover (values.py MATCH_HANDOVER_*) - an overlay on the message gain only
+    self.mh_armed = False         # a press happened and no handover has been started for it yet
+    self.mh_on = False            # the handover gain is on the message
+    self.mh_gain = 0.0            # handover gain (before the torque map)
+    self.mh_wheel = 0.0           # the wheel in the last frame that was not a let-go
+    self.mh_gain_last = 0.0       # the gain on the message last frame (0 when the wire was passive)
     self.wire_sent_last = 0.0     # Phase 106: the angle really on the wire last frame (= tx_angle_last unless pressFadeDeg)
     self.wire_fade_on = False     # Phase 106: the last frame's wire was off the normal wire
     self.aci_gain_wire = 0.0      # Phase 106: the gain on the message (= aci_gain_sent unless the shifted wire lags)
@@ -1227,6 +1233,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if fr_grip:
       self.fr_episode = bool(CarControllerParams.FAST_RETURN and solo)
       self.fr_restarts = 0
+      self.mh_armed = bool(CarControllerParams.MATCH_HANDOVER and solo)
     self.fr_quiet = min(self.fr_quiet + 1, 10**6) if fr_clean else 0
     if not fr_clean and self.fr_on:
       # re-grab: the lead ends in this frame - the normal gain at once, the wire holds (see fr_hold) or follows the
@@ -1240,6 +1247,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self.fr_restarts += 1
     fr_target = None    # the request the lead chases (set with the request below)
     fr_ceiling = None   # the hands-off gain level the lead gain rises to (set with the gain below)
+    mh_target = None    # Phase 108: the hands-off level the handover gain rises to
+    mh_hold0 = False    # Phase 108: the normal path holds the gain at 0 (nobody receives it)
+    mh_req = None       # Phase 108: op's request this frame (before the Phase 104 lead smooths its own copy)
     # Phase 28 (0x41 yank fix, see values.py): override-episode memory used
     # by the release re-anchor. NOTE the arm level (100) is hands-off-
     # reachable by design necessity (hands-off driver_tq p75 = 111). The
@@ -2443,6 +2453,14 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # Phase 104: the level the normal ramp is heading for this frame (the target itself: from above, one full step)
         fr_ceiling = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, 2.0, steering_error,
                                                    rate_dn_floor=2.0, **dict(gain_kw, firm=0.0))
+      if CarControllerParams.MATCH_HANDOVER and fr_clean and (self.mh_on or self.mh_armed):
+        # Phase 108: the same level (the hands-off target, no firm-up)
+        mh_target = fr_ceiling if fr_ceiling is not None else compute_torque_reduction_gain(
+          driver_tq_yield, v_kph_aci, effective_lat_active, 2.0, steering_error, rate_dn_floor=2.0, **dict(gain_kw, firm=0.0))
+        mh_req = fr_target
+        mh_hold0 = bool(solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
+                        and (lfa_state == 2 or self.lat_ungranted
+                             or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run))
       fast_floor = real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))
       for on, bit in ((real_grip, SF_DRIVER_PRESSED), (fast_floor, SF_FAST_FLOOR),
                       (not fast_floor and driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM, SF_TQ_ARM_FLOOR),
@@ -2787,6 +2805,45 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       gain_tx = min(gain_tx, _up)
     self.wire_gain_cap = gain_tx if (gain_tx is not None and effective_aci_gain is not None
                                      and gain_tx < effective_aci_gain - 1e-6) else None
+    # Phase 108: matched handover (values.py MATCH_HANDOVER_*). Only in let-go frames; on the message gain only.
+    if CarControllerParams.MATCH_HANDOVER:
+      _mh_ok = (fr_clean and ccnc_lka_alt and effective_lat_active and bool(CC.latActive) and wire_active and not blinker_on
+                and not self.gw_band_prev and not bool(getattr(CS, "tx_rejected", False)) and not mh_hold0
+                and mh_target is not None and gain_tx is not None and mh_req is not None
+                and math.isfinite(steer_angle_safe)
+                and v_ego_safe * CV.MS_TO_KPH >= CarControllerParams.MATCH_HANDOVER_MIN_KPH)
+      if not fr_clean:
+        self.mh_wheel = steer_angle_safe   # the wheel where the hand holds it (the last hand frame before a let-go)
+      if not _mh_ok:
+        self.mh_on = False
+      elif not self.mh_on and self.mh_armed and self.fr_quiet >= CarControllerParams.FAST_RETURN_FRAMES:
+        # decided once, at the let-go (the frame Phase 104 would start its lead): matched now, or not at all
+        self.mh_armed = False
+        _band = float(_interp(v_ego_safe * CV.MS_TO_KPH, CarControllerParams.MATCH_HANDOVER_SPEEDS_KPH,
+                              CarControllerParams.MATCH_HANDOVER_DEG_V))
+        # the angle the driver was steering (the wheel in the last hand frame) on op's request; the wheel now within
+        # twice that, and the wire on the wheel (no force against it)
+        if (abs(mh_req) >= CarControllerParams.MATCH_HANDOVER_MIN_DEG and gain_tx < mh_target - 0.02
+            and abs(mh_req - self.mh_wheel) <= _band and abs(mh_req - steer_angle_safe) <= 2.0 * _band
+            and abs(wire_tx - steer_angle_safe) <= _band):
+          # from the gain on the message last frame (no step)
+          self.mh_on, self.mh_gain = True, self.mh_gain_last
+      if self.mh_on:
+        _rise = min(CarControllerParams.MATCH_HANDOVER_RATE, max(0.004, (mh_target - self.mh_gain) / 3.0))
+        # up toward the target easing in; when the target drops (the error boost fading, a light hand) down at the 37a
+        # step (0.04 / frame, 4-10x the normal path's hands-off descent), not in one frame
+        self.mh_gain = min(math.floor((self.mh_gain + _rise) / 0.004 + 1e-6) * 0.004,
+                           max(mh_target, self.mh_gain - CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]))
+        if gain_tx >= self.mh_gain - 1e-6:
+          self.mh_on = False          # the normal gain has caught up
+        else:
+          _w = float(_interp(abs(steer_torque_safe), [CarControllerParams.FAST_RETURN_NM, CarControllerParams.FAST_RETURN_TOP_NM],
+                             [1.0, 0.0]))
+          _g = min(gain_tx + _w * (self.mh_gain - gain_tx), self.mh_gain_last + CarControllerParams.MATCH_HANDOVER_RATE)
+          gain_tx = max(gain_tx, math.floor(_g / 0.004 + 1e-6) * 0.004)   # (never more than RATE above last frame's)
+    else:
+      self.mh_on = self.mh_armed = False
+    self.mh_gain_last = gain_tx if (gain_tx is not None and wire_active) else 0.0
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))

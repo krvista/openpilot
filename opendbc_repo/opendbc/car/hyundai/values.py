@@ -488,6 +488,29 @@ class CarControllerParams:
   FAST_RETURN_DPS           = 50.0     # lead slew bound (deg/s)
   FAST_RETURN_DPS2          = 500.0    # lead slew acceleration bound (deg/s^2): 0 -> 50 deg/s in 0.1 s
   FAST_RETURN_GAIN_RATE     = 0.02     # sent gain rise per frame (0.08 -> 0.9 in ~0.4 s; <= the 37a rise cap 0.04)
+  # Phase 108 (report t155): MATCHED HANDOVER at a let-go in a corner. When the driver lets go (Phase 104 let-go frames:
+  # no EPS flag, no driver_pressed, no blinker, raw |torque| < FAST_RETURN_NM or falling below FAST_RETURN_TOP_NM, for
+  # FAST_RETURN_FRAMES frames) holding the wheel where op's request is (|request - wheel| and |wire - wheel| within
+  # MATCH_HANDOVER_DEG_V by speed) in a real corner (|request| >= MATCH_HANDOVER_MIN_DEG), the gain on the message rises
+  # to the hands-off level (the level the normal ramp is heading for, the Phase 104 ceiling) at up to
+  # MATCH_HANDOVER_RATE per frame, easing in (a third of the remaining gap per frame), instead of the normal ramp that
+  # rises at 0.004 / frame while the error is under 0.5 deg (so it only firmed up once the wheel had unwound). The wire
+  # sits on the wheel, so the force against the hands-off wheel is ~0 and there is nothing to jolt. Overlay on the
+  # message gain only (no state of the normal path changes): any frame that is not a let-go (flag, driver_pressed,
+  # torque >= FAST_RETURN_NM not falling, blinker), lateral / wire passive, factory LFA band or a rejected echo ends it
+  # in that frame (the normal gain at once); it ends by itself once the normal gain has caught up. Torque map as
+  # Phase 104 (full below FAST_RETURN_NM, the normal gain at FAST_RETURN_TOP_NM). One handover per press (EPS flag or
+  # driver_pressed); a torque-only end does not re-arm it. The match uses the wheel in the last hand frame (the angle the
+  # driver was steering), the wheel now within twice the band. If the target drops the gain follows at 0.04 / frame.
+  # Open-loop replay b0-bf (t155 v3): 582496 strict frames, 0 with more gain or gain * |wire - wheel| than HEAD (the
+  # +-0.1 deg request null: 23892 / 28270), wire identical in every frame; 142 handovers, gain >= 0.6 p50 0.175 -> 0.04 s.
+  # Needs FAST_RETURN (its let-go detector). Kill: MATCH_HANDOVER = False.
+  MATCH_HANDOVER            = True
+  MATCH_HANDOVER_SPEEDS_KPH = [40.0, 100.0]
+  MATCH_HANDOVER_DEG_V      = [2.5, 1.5]   # |request - wheel| and |wire - wheel| at the let-go
+  MATCH_HANDOVER_MIN_DEG    = 3.0          # |request|: a real corner, not near straight
+  MATCH_HANDOVER_MIN_KPH    = 15.0
+  MATCH_HANDOVER_RATE       = 0.12         # message gain rise per frame (vs the 37a cap 0.04 ... 0.012)
   # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
   # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
   # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above
