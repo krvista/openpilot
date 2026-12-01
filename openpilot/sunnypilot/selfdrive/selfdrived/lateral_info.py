@@ -51,6 +51,7 @@ PAUSED_PROMPT_DWELL_PARKING_S = 1.5   # longer than the car controller's cruise 
 # then (the car controller's engagement release takes 0.3 s on a marked road). Kill: PAUSED_PROMPT_ON_ENGAGE = False.
 PAUSED_PROMPT_ON_ENGAGE = True
 PAUSED_PROMPT_ENGAGE_DWELL_S = 1.0
+PAUSED_PROMPT_ENGAGE_PRE_S = 10.0   # Phase 103: a latch arming this soon after an engagement prompts the same way (bf order)
 # Phase 102: a silent one-line status for as long as the request stays passive (the prompt above chimes once). Every
 # reason except the driver-made ones (angle-passive 5, low-speed grip 6, wheel-outrun 10); shown after
 # PAUSED_STATUS_ON_S (the low-speed gate 7 only while moving at PAUSED_STATUS_LOWSPEED_MIN_KPH or more, after
@@ -77,6 +78,8 @@ class LateralInfo:
     self.gave_up_prev = False
     self.engage_prev = False        # Phase 101c: cruise or MADS enabled on the previous frame
     self.engage_pending = -1.0      # Phase 101c: s since an engagement under the parking latch (-1 = none)
+    self.since_engage = 1e6         # Phase 103: s since the last engagement edge
+    self.parked_prev = False
     self.status_on_time = 0.0       # Phase 102: s the status condition has held
     self.status_off_time = 1e6      # Phase 102: s since the status condition last held
     self.status_shown = False
@@ -120,11 +123,16 @@ class LateralInfo:
     # --- Phase 101c: engagement under the parking latch
     engage = bool(CS.cruiseState.enabled) or bool(mads_enabled)
     parked = paused and reason == PR_PARKING
-    if engage and not self.engage_prev and parked:
+    edge = engage and not self.engage_prev
+    self.since_engage = 0.0 if edge else min(self.since_engage + dt, 1e6)
+    if edge and parked:
       self.engage_pending = 0.0
+    elif parked and not self.parked_prev and self.since_engage <= PAUSED_PROMPT_ENGAGE_PRE_S:
+      self.engage_pending = 0.0                                   # Phase 103: engaged first, latch armed after
     elif self.engage_pending >= 0.0:
       self.engage_pending = self.engage_pending + dt if parked else -1.0
     self.engage_prev = engage
+    self.parked_prev = parked
     if (PAUSED_PROMPT and PAUSED_PROMPT_ON_ENGAGE and self.engage_pending >= PAUSED_PROMPT_ENGAGE_DWELL_S - 1e-6):
       self.engage_pending = -1.0
       if not self.episode_prompted:

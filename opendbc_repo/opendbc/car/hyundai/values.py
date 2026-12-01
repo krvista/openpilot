@@ -603,6 +603,16 @@ class CarControllerParams:
   PARKING_V2_GPS_SIG_MAX_M         = 300.0
   PARKING_V2_ENGAGE_WINDOW_FRAMES  = 1000   # 10 s
   PARKING_V2_ENGAGE_ROAD_FRAMES    = 30     # 0.3 s
+  # Phase 103 (routes bc/bf 12-01, owner video: bc 07:38-07:44 was a queued junction and a rail crossing with no lane
+  # lines - 363 s passive after the driver's engagement): a latch the driver has engaged on (cruise or MADS switched on
+  # while latched, or up to PARKING_V2_ENGAGE_PRE_FRAMES before it armed) is released by a faint-lane road: lane
+  # >= PARKING_V2_ENGAGED_LANE_PROB at PARKING_V2_ENGAGED_MIN_MS-30 km/h, |wheel| < 30 deg, request within 10 deg, for
+  # PARKING_V2_ENGAGED_FRAMES. Log emulation: bc 536.7 -> 453 s, bf garage ramp held (lane <= 0.08 at >= 10 km/h),
+  # released 211.9 s at the exit (was 214). Kill: PARKING_V2_ENGAGED_FRAMES = 0.
+  PARKING_V2_ENGAGED_LANE_PROB     = 0.3
+  PARKING_V2_ENGAGED_MIN_MS        = 10.0 / 3.6
+  PARKING_V2_ENGAGED_FRAMES        = 100    # 1 s
+  PARKING_V2_ENGAGE_PRE_FRAMES     = 1000   # 10 s
   FIRST_FRAME_ANCHOR             = True
   ACI_HOLD_ZERO_UNRELAYED        = True
   ACI_HOLD_ZERO_REJECT_FRAMES    = 3                    # consecutive rejected frames before the gain is zeroed
