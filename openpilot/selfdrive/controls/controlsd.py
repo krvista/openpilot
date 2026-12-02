@@ -585,6 +585,42 @@ LOWCONF_CURVE_K = [1.5e-3, 3.0e-3]   # 1/m: |model action| at which the low-conf
 # SHIPPED OFF (0.0): open decisions in CHANGELOG Phase 93. On: LANE_DROPOUT_UNWIND_MAX_MS = 60.0 / 3.6. Kill: 0.0.
 LANE_DROPOUT_UNWIND_MAX_MS = 0.0
 LANE_DROPOUT_UNWIND_S = 1.0
+# Phase 115 (report 145, c0 07:53:57): a hand held against op while the lane lines fade. In a 45 km/h left curve the
+# driver steered the car right (press, wheel -25 deg); the model's plan follows the car, and when the press eased off it
+# swung back to the lane (request -25 -> +22 deg, lines 0.06-0.5) while the driver kept holding -200..-320 Nm (under the
+# 350 press threshold) for 2.5 s: gain 0.1 <-> 0.8 against the hand, the wire 6 deg from the wheel (Phase 58 cap), a
+# Lane Lines Lost alert and a cruise cancel. Nothing in the lane-loss chain is built for it: the 6g blend and the Phase 41
+# cap trust the plan in a curve (Phase 57), the dropout latch is off in a turn exit (56a) and a counter-torque ends a hold
+# at once (56c, which then hands over to the same plan), and Phase 111 yields on ACC straights only. Logs b0-c3: 166
+# such episodes (lane < 0.5 in a curve, the request moving >= 5 deg away from the wheel within 1 s against an opposing
+# hand of >= 120 Nm), 84 % the model plan itself.
+# While the lines are faded (lane_min < HAND_LANE_GAP_LM now or within HAND_LANE_GAP_LM_HOLD_S) and a hand holds the wheel
+# AGAINST op's side of it in the hand band (the car controller's HAND_ON flag - hold-compensated torque - with the raw
+# torque >= HAND_LANE_GAP_TQ opposing the request's side of the wheel, no press; started at >= HAND_LANE_GAP_MIN_MS), the
+# request may move toward the wheel freely but away from it only HAND_LANE_GAP_AWAY_DPS faster than the gap it had, and
+# the allowed gap narrows at HAND_LANE_GAP_DOWN_DPS down to HAND_LANE_GAP_MIN_DEG. Once the hand has stayed under
+# HAND_LANE_GAP_OFF_TQ for HAND_LANE_GAP_QUIET_S, the lines are back, a press starts (the press yield's) or the speed falls
+# below MIN_MS - HYST_MS, the allowed gap widens at HAND_LANE_GAP_UP_DPS until it no longer binds.
+# Wire only, as Phase 106: actuators and every controlsd state keep the request; the part beyond the allowed gap goes out
+# in CarControlSP.pressFadeDeg (the larger of the two overlays), which the car controller applies to its wire only, toward
+# the wheel, never past it, with the gain lowered where the governor cannot follow - gain and gain x |wire - wheel| never
+# above HEAD. HOD never counts. Replay b0-b6 + c0: 0 frames with more gain or more force (strict or not); c0 fight
+# (1251.5-1255.5) force mean 1.92 -> 0.08, peak 6.66 -> 1.20 gain-deg. The closed-loop sim has no driver: C1-C6 identical.
+# Kill: HAND_LANE_GAP = False.
+HAND_LANE_GAP = True
+HAND_LANE_GAP_LM = 0.5
+HAND_LANE_GAP_LM_HOLD_S = 1.0
+HAND_LANE_GAP_TQ = 120.0          # raw |carState.steeringTorque| (driver press threshold 350 untouched)
+HAND_LANE_GAP_OFF_TQ = 80.0
+HAND_LANE_GAP_QUIET_S = 0.3
+HAND_LANE_GAP_MIN_DEG = 2.0
+HAND_LANE_GAP_AWAY_DPS = 0.0
+HAND_LANE_GAP_DOWN_DPS = 10.0
+HAND_LANE_GAP_UP_DPS = 10.0
+HAND_LANE_GAP_RELEASE_DEG = 30.0
+HAND_LANE_GAP_MIN_MS = 30.0 / 3.6    # starts at or above (junction turns by hand stay the press yield's / Phase 106's)
+HAND_LANE_GAP_PRESS = False          # a press (EPS flag / driver_pressed) neither starts it nor keeps it
+HAND_LANE_GAP_HYST_MS = 5.0 / 3.6    # and it ends below MIN_MS - HYST_MS
 
 # Non-finite model action handling. A NaN/inf model_v2.action.desiredCurvature
 # reaches the recursive state below: self.desired_curvature (via np.clip in
@@ -654,6 +690,10 @@ class Controls(ControlsExt):
     self.predicted_lat_accel_ratio = 0.0
     self._model_nonfinite_frames = 0  # consecutive non-finite model actions
     self.lowconf_cap = LowConfRateCap(DT_CTRL)   # Phase 41: low-lane-confidence steering-rate cap
+    self._hlg_cap = None        # Phase 115: allowed |request - wheel| (curvature), None = not binding
+    self._hlg_on = False        # Phase 115: a hand is held against op with the lines faded
+    self._hlg_low = 10 ** 6     # Phase 115: frames since lane_min was below HAND_LANE_GAP_LM
+    self._hlg_quiet = 0         # Phase 115: frames with the hand under HAND_LANE_GAP_OFF_TQ
     self.steer_flags = 0                         # Phase 46: STEER_FLAG_* of the last frame
 
     self.pose_calibrator = PoseCalibrator()
@@ -935,6 +975,49 @@ class Controls(ControlsExt):
     a_lat_pred = v_ego * v_ego * abs(curv_pred)
     return float(a_lat_pred / LAT_ACCEL_ENVELOPE)
 
+  def _hand_lane_gap_reset(self):
+    self._hlg_cap = None; self._hlg_on = False; self._hlg_quiet = 0
+    return 0.0
+
+  def _hand_lane_gap(self, CS, lane_min, hand, pressed_now):
+    """Phase 115: while the lane lines are faded and a hand holds the wheel against op's side of it, the request (on the
+    wire) may move toward the wheel freely and away from it at most HAND_LANE_GAP_AWAY_DPS faster than the gap it had;
+    the allowed gap narrows to HAND_LANE_GAP_MIN_DEG and widens again at HAND_LANE_GAP_UP_DPS once the hand is gone.
+    Returns the part of self.desired_curvature beyond the allowed gap (curvature, the request's side of the wheel's
+    self.curvature, 0.0 when not binding) for the wire-only overlay; the request itself and every state are untouched."""
+    k = self.desired_curvature
+    if not HAND_LANE_GAP or not math.isfinite(k) or not math.isfinite(self.curvature):
+      return self._hand_lane_gap_reset()
+    if not hasattr(self, "_hlg_low"):   # (instances built without __init__, e.g. test harnesses)
+      self._hlg_cap, self._hlg_on, self._hlg_low, self._hlg_quiet = None, False, 10 ** 6, 0
+    self._hlg_low = 0 if lane_min < HAND_LANE_GAP_LM else min(self._hlg_low + 1, 10 ** 6)
+    faded = self._hlg_low <= int(HAND_LANE_GAP_LM_HOLD_S / DT_CTRL)
+    d = k - self.curvature                           # the request's side of the wheel (curvature; angle = -curvature)
+    tq = float(CS.steeringTorque)
+    # the hand band (under the press threshold) only; a press ends it (the allowed gap then widens at UP_DPS)
+    against = (HAND_LANE_GAP_PRESS or not pressed_now) and bool(hand & HAND_ON) and abs(tq) >= HAND_LANE_GAP_TQ and tq * d > 0.0
+    if self._hlg_on:
+      self._hlg_quiet = self._hlg_quiet + 1 if (abs(tq) < HAND_LANE_GAP_OFF_TQ and not pressed_now) else 0
+      if (not faded or self._hlg_quiet >= int(HAND_LANE_GAP_QUIET_S / DT_CTRL) or (pressed_now and not HAND_LANE_GAP_PRESS)
+          or CS.vEgo < HAND_LANE_GAP_MIN_MS - HAND_LANE_GAP_HYST_MS):
+        self._hlg_on = False                         # (a press is the press yield's: the allowed gap widens again)
+    elif faded and against and CS.vEgo >= HAND_LANE_GAP_MIN_MS:
+      self._hlg_on = True; self._hlg_quiet = 0
+    kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0)))   # curvature per deg
+    if self._hlg_on:
+      g_min = HAND_LANE_GAP_MIN_DEG * kpd
+      if self._hlg_cap is None:
+        self._hlg_cap = max(abs(d), g_min)
+      cap = min(max(abs(d), g_min), self._hlg_cap + HAND_LANE_GAP_AWAY_DPS * kpd * DT_CTRL)   # in freely, out slowly
+      self._hlg_cap = max(g_min, cap - HAND_LANE_GAP_DOWN_DPS * kpd * DT_CTRL)
+    elif self._hlg_cap is not None:
+      self._hlg_cap += HAND_LANE_GAP_UP_DPS * kpd * DT_CTRL
+      if self._hlg_cap >= HAND_LANE_GAP_RELEASE_DEG * kpd or abs(d) <= self._hlg_cap:
+        self._hlg_cap = None
+    if self._hlg_cap is None or abs(d) <= self._hlg_cap:
+      return 0.0
+    return d - math.copysign(self._hlg_cap, d)
+
   def state_control(self):
     CS = self.sm['carState']
 
@@ -1032,8 +1115,8 @@ class Controls(ControlsExt):
     new_desired_curvature = self._lookahead_curvature(model_v2) if CC.latActive else self.curvature
     steer_flags = 0   # Phase 46
 
-    # Phase 105 / 106: a hand on the wheel (EPS flag, or the car controller's hand flags of its last step)
-    hand = int(self.get_hand_flags(self.sm)) if (LEARN_FREEZE_HANDS or PRESS_MODEL_ONLY) else 0
+    # Phase 105 / 106 / 115: a hand on the wheel (EPS flag, or the car controller's hand flags of its last step)
+    hand = int(self.get_hand_flags(self.sm)) if (LEARN_FREEZE_HANDS or PRESS_MODEL_ONLY or HAND_LANE_GAP) else 0
     pressed_now = bool(CS.steeringPressed) or bool(hand & HAND_PRESS)
     hand_now = pressed_now or bool(hand & HAND_ON) or (LEARN_FREEZE_HOD and bool(hand & HAND_HOD))
     self._hand_quiet = 0 if hand_now else min(getattr(self, "_hand_quiet", 10 ** 6) + 1, 10 ** 6)
@@ -1257,9 +1340,15 @@ class Controls(ControlsExt):
     # car controller's wire (actuators keep the request without the fade)
     self.press_fade_deg = 0.0
     x = getattr(self, "_press_x", 0.0) if CC.latActive else 0.0
-    if x != 0.0 and math.isfinite(self.curvature) and math.isfinite(self.desired_curvature):
+    # Phase 115: with the lines faded and a hand held against op, the part of the request beyond the allowed gap to the
+    # wheel goes out the same way (wire only, toward the wheel; the larger of the two overlays)
+    x115 = self._hand_lane_gap(CS, mf.lane_min, hand, pressed_now) if (
+      CC.latActive and self.CP.steerControlType == car.CarParams.SteerControlType.angle) else self._hand_lane_gap_reset()
+    if (x != 0.0 or x115 != 0.0) and math.isfinite(self.curvature) and math.isfinite(self.desired_curvature):
       d_w = self.desired_curvature - self.curvature                    # the request's side of the wheel
       x = float(_clip(x, min(0.0, d_w), max(0.0, d_w)))
+      if abs(x115) > abs(x):
+        x = float(_clip(x115, min(0.0, d_w), max(0.0, d_w)))
       fade = math.degrees(self.VM.get_steer_from_curvature(-x, CS.vEgo, 0.0))   # base - faded angle (angle = -curvature)
       self.press_fade_deg = fade if math.isfinite(fade) else 0.0
     actuators.torque = float(steer)
