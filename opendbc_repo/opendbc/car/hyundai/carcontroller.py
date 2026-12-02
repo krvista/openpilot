@@ -778,6 +778,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.parking_engaged = False     # Phase 103: the driver engaged on this latch
     self.parking_engage_age = 10**9  # Phase 103: frames since the last engagement edge
     self.parking_engaged_frames = 0  # Phase 103: consecutive faint-lane road frames while engaged
+    self.parking_road_armed = False  # Phase 116: the latch armed after the car had been on the road
+    self.parking_quiet_frames = 0    # Phase 116: frames since |wheel| >= PARKING_V2_STALE_QUIET_DEG
+    self.parking_stale_frames = 0    # Phase 116: consecutive straight road-speed frames on a road latch
     # Phase 14-4 S1b: cold-start-at-low-speed departure signature (decided once).
     self.boot_parking_pending = True
 
@@ -1788,6 +1791,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # Phase 103: an engagement just before the latch armed counts as engaging on it
         self.parking_engaged = park_v2 and self.parking_engage_age <= CarControllerParams.PARKING_V2_ENGAGE_PRE_FRAMES
         self.parking_engaged_frames = 0
+        self.parking_road_armed = park_v2 and self.road_context     # Phase 116
+        self.parking_stale_frames = 0
       self.parking_mode_active = True
     if self.parking_signature_seen:
       self.parking_gps_only = False
@@ -1867,6 +1872,23 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_engaged_frames = 0
     if eng_n > 0 and self.parking_engaged_frames >= eng_n:
       self.parking_engaged_frames = 0
+      self.parking_road_frames = PARKING_RELEASE_FRAMES      # released below through the marked-road path
+    # Phase 116: a road latch whose wheel has been quiet for a long time is released by a straight road-speed drive
+    stale_n = CarControllerParams.PARKING_V2_STALE_FRAMES
+    if abs(steer_angle_safe) >= CarControllerParams.PARKING_V2_STALE_QUIET_DEG:
+      self.parking_quiet_frames = 0
+    else:
+      self.parking_quiet_frames = min(self.parking_quiet_frames + 1, 10**9)
+    if (park_v2 and stale_n > 0 and self.parking_mode_active and self.parking_road_armed
+        and v_ego_safe >= CarControllerParams.PARKING_V2_STALE_MIN_MS
+        and math.isfinite(CS.out.steeringAngleDeg) and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
+        and math.isfinite(op_curv_raw) and abs(op_curv_raw - steer_angle_safe) < PARKING_RELEASE_CMD_GAP_DEG):
+      self.parking_stale_frames += 1
+    else:
+      self.parking_stale_frames = 0
+    if (stale_n > 0 and self.parking_stale_frames >= stale_n
+        and self.parking_quiet_frames >= CarControllerParams.PARKING_V2_STALE_QUIET_FRAMES):
+      self.parking_stale_frames = 0
       self.parking_road_frames = PARKING_RELEASE_FRAMES      # released below through the marked-road path
     road_need = PARKING_RELEASE_FRAMES
     if self.parking_engage_window > 0 and CarControllerParams.PARKING_V2_ENGAGE_ROAD_FRAMES > 0:

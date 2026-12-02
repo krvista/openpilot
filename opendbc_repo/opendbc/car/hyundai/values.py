@@ -758,6 +758,18 @@ class CarControllerParams:
   PARKING_V2_ENGAGED_MIN_MS        = 10.0 / 3.6
   PARKING_V2_ENGAGED_FRAMES        = 100    # 1 s
   PARKING_V2_ENGAGE_PRE_FRAMES     = 1000   # 10 s
+  # Phase 116 (route c0 12-02, report t167): a stale road latch is released by a straight drive at road speed. A latch
+  # armed after the car had been on the road (mid-route / arrival, not a departure) whose wheel has stayed below
+  # PARKING_V2_STALE_QUIET_DEG for PARKING_V2_STALE_QUIET_FRAMES is released by PARKING_V2_STALE_FRAMES at
+  # >= PARKING_V2_STALE_MIN_MS with |wheel| < 30 deg and the request within 10 deg - no lane condition. c0: a 330 deg
+  # turn in a queue (lead 2-5 m) at 07:36:59 armed it with MADS already on; after 6 min stopped the car drove an
+  # unmarked road (lane <= 0.38, 20-28 km/h) and steering stayed paused 12.8 s + 5.5 s. Log emulation (b0-bf, c0, c3):
+  # c0 released 617.1 s (07:43:24, was 678.9), b2 2544.5 (was 2545.0), no other latch changed; the longest quiet before
+  # a 3 s straight >= 20 km/h inside any car park was 19 s. Kill: PARKING_V2_STALE_FRAMES = 0.
+  PARKING_V2_STALE_FRAMES          = 300    # 3 s
+  PARKING_V2_STALE_MIN_MS          = 20.0 / 3.6
+  PARKING_V2_STALE_QUIET_DEG       = 90.0
+  PARKING_V2_STALE_QUIET_FRAMES    = 6000   # 60 s
   FIRST_FRAME_ANCHOR             = True
   ACI_HOLD_ZERO_UNRELAYED        = True
   ACI_HOLD_ZERO_REJECT_FRAMES    = 3                    # consecutive rejected frames before the gain is zeroed
