@@ -511,6 +511,15 @@ class CarControllerParams:
   MATCH_HANDOVER_MIN_DEG    = 3.0          # |request|: a real corner, not near straight
   MATCH_HANDOVER_MIN_KPH    = 15.0
   MATCH_HANDOVER_RATE       = 0.12         # message gain rise per frame (vs the 37a cap 0.04 ... 0.012)
+  # Phase 109: MDPS angle-interface fault. Upstream (opendbc 498a75e2 carstate.py:261) ORs MDPS_ADAS_AciFltSig_Lv2 != 0
+  # (MDPS 0xEA bits 148-150, "MDPS fault status for the LV2 angle control function") into steerFaultTemporary on CCNC
+  # angle-steering cars; the i6n port only read LKA_FAULT (MDPS_LkaFailSta, the torque interface). Read here only while
+  # moving (not standstill, wheel speed >= ACI_FAULT_MIN_MS) and only after ACI_FAULT_FRAMES consecutive MDPS frames, so
+  # boot, parking and standstill never raise it. Logs: 0 nonzero frames in every segment checked (t158 / t160).
+  # A real fault raises the existing steerTempUnavailable alert (soft disable), as upstream. Kill: ACI_FAULT_READ = False.
+  ACI_FAULT_READ            = True
+  ACI_FAULT_FRAMES          = 5            # consecutive 100 Hz carState frames (50 ms)
+  ACI_FAULT_MIN_MS          = 1.0          # wheel speed (vEgoRaw, m/s)
   # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
   # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
   # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above

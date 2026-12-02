@@ -15,6 +15,10 @@ previous press are merged), hands-off share (HOD 0 where the route has 'hod', el
 torque, op's own hold torque included, so it under-reads hands-off; HOD and torque are both printed where HOD exists),
 |tq_s| median, gas and brake share; press onsets per minute by speed band and on left / right curves / straights;
 junction corrections (press onsets within JCT_S of a turn desire > 0.3 or below 40 km/h with lane probability < 0.3).
+Lane-change windows (t158 / t159 c9 method, Phase C t160): a blinker rising edge -LC_PRE_S .. +LC_POST_S, and LC_CAM_PRE_S
+before a factory-camera lane-line crossing (both FR_CMR_03_50ms line positions jump > LC_CAM_JUMP_M in one frame). The
+'>= 30 km/h curves / straights' table is printed again with onsets AND minutes inside these windows removed: in nudge mode
+every op lane change needs a steeringPressed nudge, so the plain straight-onset rate mostly counts lane changes.
 Steering time = lat and lat_reason == 0 (not passive: parking latch, low-speed grip, ... are not steering) and v >= 5.
 Owner's analysis rule: frames within EXCL_S of |a_ego| > 2.5 m/s^2 (hard acceleration / braking, aggressive overtakes)
 or of an ESA / FCW event are excluded. Segment joins: a route is concatenated from its segments - lateral edges within 5
@@ -35,6 +39,26 @@ REGRAB_S = 2.0
 BANDS = [(5, 30), (30, 50), (50, 70), (70, 90), (90, 200)]
 K_CURVE = 1.5e-3     # |measured curvature| (1/m) at or above: curve (R <= 670 m)
 K_STRAIGHT = 0.5e-3  # below: straight
+LC_PRE_S = 3.0       # lane-change window around a blinker rising edge: -3 .. +6 s
+LC_POST_S = 6.0
+LC_CAM_PRE_S = 8.0   # and the 8 s before a factory-camera line crossing
+LC_CAM_JUMP_M = 1.2
+
+
+def lc_windows(fs, blinker, fcam_l=None, fcam_r=None):
+  """Lane-change windows: -LC_PRE_S .. +LC_POST_S around each blinker rising edge, and LC_CAM_PRE_S before each frame
+  where both factory-camera line positions jump by more than LC_CAM_JUMP_M (the car crossed a line)."""
+  n = len(blinker)
+  bw = np.zeros(n, bool)
+  for e in np.where(blinker[1:] & ~blinker[:-1])[0] + 1:
+    bw[max(e - int(LC_PRE_S * fs), 0):e + int(LC_POST_S * fs)] = True
+  if fcam_l is not None and fcam_r is not None:
+    jump = np.zeros(n, bool)
+    with np.errstate(invalid='ignore'):
+      jump[1:] = (np.abs(np.diff(fcam_l)) > LC_CAM_JUMP_M) & (np.abs(np.diff(fcam_r)) > LC_CAM_JUMP_M)
+    for j in np.where(jump)[0]:
+      bw[max(j - int(LC_CAM_PRE_S * fs), 0):j + 1] = True
+  return bw
 
 
 def arr(d, k, n, default=0.0):
@@ -119,6 +143,9 @@ def route_split(path):
   left_sign = 1.0 if np.nanmean(np.sign(k_meas[steer & (np.abs(ang) > 5)]) * np.sign(ang[steer & (np.abs(ang) > 5)])) >= 0 else -1.0
   kl = k_meas * left_sign      # + = left curve
   jct = dilate((des_turn > 0.3) | ((v < 40) & (lane_min < 0.3)), int(round(JCT_S * fs)))
+  blinker = arr(d, 'lb', n, False).astype(bool) | arr(d, 'rb', n, False).astype(bool)
+  has_fcam = 'fcam_l' in d.files and np.ndim(d['fcam_l']) and len(d['fcam_l']) == n
+  lcw = lc_windows(fs, blinker, d['fcam_l'] if has_fcam else None, d['fcam_r'] if has_fcam else None)
 
   out = {'route': os.path.basename(path).replace('.npz', ''), 'commit': str(d['commit']) if 'commit' in d.files else '',
          'min_total': float(T[-1] - T[0]) / 60.0, 'min_excluded_steer': float((lat & (reason == 0) & excl).sum() / fs / 60.0),
@@ -150,6 +177,11 @@ def route_split(path):
       mc = m & cm & (v >= 30)
       curv[cname] = [mc.sum() / fs / 60.0, int(mc[o].sum()) if len(o) else 0]
     r['curves_ge30'] = curv
+    curv_nolc = {}
+    for cname, cm in (('left', kl >= K_CURVE), ('right', kl <= -K_CURVE), ('straight', np.abs(kl) < K_STRAIGHT)):
+      mc = m & cm & (v >= 30) & ~lcw
+      curv_nolc[cname] = [mc.sum() / fs / 60.0, int(mc[o].sum()) if len(o) else 0]
+    r['curves_ge30_nolc'] = curv_nolc
     # re-press: a new onset within REGRAB_S of the end of the previous press (EPS flag falling edge)
     ends = np.where(pressed[:-1] & ~pressed[1:])[0] + 1
     rg = 0
@@ -209,6 +241,24 @@ def show(res):
         ct[c][k][0] += x[0]; ct[c][k][1] += x[1]
     print(s)
   print('ALL      ' + ''.join('%-8s %s/%s [%4.0f/%4.0f]  ' % (c, rate(*ct[c]['ACC']), rate(*ct[c]['MADS']), ct[c]['ACC'][0], ct[c]['MADS'][0]) for c in ct))
+  print('\nthe same without lane-change windows (blinker edge -%.0f..+%.0f s, %.0f s before a factory-camera line crossing),'
+        ' ACC / MADS-only' % (LC_PRE_S, LC_POST_S, LC_CAM_PRE_S))
+  cn = {c: {'ACC': [0, 0], 'MADS': [0, 0]} for c in ('left', 'right', 'straight')}
+  for r in res:
+    s = r['route'] + ' '
+    for c in cn:
+      a = r['ACC']['curves_ge30_nolc'][c]; m = r['MADS']['curves_ge30_nolc'][c]
+      s += '%-8s %s/%s [%4.1f/%4.1f]  ' % (c, rate(*a), rate(*m), a[0], m[0])
+      for k, x in (('ACC', a), ('MADS', m)):
+        cn[c][k][0] += x[0]; cn[c][k][1] += x[1]
+    print(s)
+  print('ALL      ' + ''.join('%-8s %s/%s [%4.0f/%4.0f]  ' % (c, rate(*cn[c]['ACC']), rate(*cn[c]['MADS']), cn[c]['ACC'][0], cn[c]['MADS'][0]) for c in cn))
+  st = {kind: [0.0, 0] for kind in ('op', 'stock')}
+  for r in res:
+    a = r['ACC']['curves_ge30_nolc']['straight']
+    st['stock' if r.get('stock') else 'op'][0] += a[0]; st['stock' if r.get('stock') else 'op'][1] += a[1]
+  print('KEY ACC straight >= 30 km/h without lane changes: ' + '   '.join(
+    '%s %d / %.1f min = %s/min' % (k, x[1], x[0], rate(*x).strip()) for k, x in st.items() if x[0] > 0))
   print('\njunction corrections (press onsets near a turn desire or a lane loss below 40 km/h): count (per junction-minute)')
   ja = [0, 0]; jm = [0, 0]
   for r in res:

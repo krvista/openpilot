@@ -48,6 +48,39 @@ class MadsSafetyTestBase(unittest.TestCase):
         self.assertEqual(self.safety.get_controls_allowed_lateral(), boolean,
                          f"Expected controls_allowed_lateral to be [{boolean}] but got [{self.safety.get_controls_allowed_lateral()}]")
 
+  def test_heartbeat_engaged_mads_reset_on_request(self):
+    """Phase 109 (upstream 878f2a6f): a (re)engage request starts a fresh heartbeat mismatch count"""
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_controls_allowed(False)
+    self._rx(self._speed_msg(0))
+    self.safety.set_controls_allowed_lateral(True)
+    self.safety.set_heartbeat_engaged_mads(False)
+
+    for _ in range(2):
+      self.safety.mads_heartbeat_engaged_check()
+
+    self.safety.set_controls_allowed(True)
+    self._rx(self._speed_msg(0))
+
+    for _ in range(2):
+      self.safety.mads_heartbeat_engaged_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral(),
+                    "Counter should have reset; 2 mismatches after a request should not disengage")
+
+    # without a new request the count keeps running and the third mismatch still disengages
+    self.safety.mads_heartbeat_engaged_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_mads_state_updates_on_non_relay_rx(self):
+    """Phase 109 (upstream 3b4d6af8): MADS state is updated once per RX frame (any whitelisted message)"""
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_controls_allowed(False)
+    self._rx(self._speed_msg(0))
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.safety.set_controls_allowed(True)
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
   def test_enable_control_allowed_with_mads_button(self):
     """Toggle MADS with MADS button"""
     try:

@@ -40,6 +40,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     CarStateExt.__init__(self, CP, CP_SP)
     self._mdps2_last_sample = None   # Phase 38-3: last MDPS.STEERING_ANGLE_2 CAN sample of the previous frame
     self.mdps_angle_2_step_can = 0   # Phase 38-3: largest sample-to-sample step this frame, CAN units (0.1 deg)
+    self.aci_fault_cnt = 0           # Phase 109: consecutive frames with MDPS_ADAS_AciFltSig_Lv2 != 0 while moving
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
     self.cruise_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
@@ -303,6 +304,14 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       steer_threshold *= 0.8
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > steer_threshold, 5)
     ret.steerFaultTemporary = cp.vl["MDPS"]["LKA_FAULT"] != 0
+    # Phase 109: MDPS angle-interface fault (upstream carstate.py:261), debounced and only while moving
+    if (self.CP.flags & HyundaiFlags.CCNC) and (self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT) and \
+       CarControllerParams.ACI_FAULT_READ:
+      aci_fault = cp.vl["MDPS"]["MDPS_ADAS_AciFltSig_Lv2"] != 0 and not ret.standstill and \
+                  ret.vEgoRaw >= CarControllerParams.ACI_FAULT_MIN_MS
+      self.aci_fault_cnt = self.aci_fault_cnt + 1 if aci_fault else 0
+      if self.aci_fault_cnt >= CarControllerParams.ACI_FAULT_FRAMES:
+        ret.steerFaultTemporary = True
 
     alt = ""
     if self.CP.flags & HyundaiFlags.CCNC:
