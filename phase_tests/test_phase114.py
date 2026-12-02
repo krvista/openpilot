@@ -1,0 +1,143 @@
+"""Phase 114 (report t165; t164 c3 19:14:39): the Phase 112 lane-change hold does not arm on a junction turn
+(values.py LC_HOLD_TURN_*).
+
+The hold arms only if the blinker came on at >= 30 km/h (A) and |wheel| stayed below 30 deg for the 3 s before the arm
+(B). In strict frames (EPS flag / driver_pressed / raw |torque| >= 120 Nm not falling) the message gain is capped at the
+ungated Phase 112 machine's cap, so under a hand it is never above HEAD; out of them that cap rises at the 37a rise cap.
+Kill: LC_HOLD_TURN_GATE = False (= Phase 112 as before, HEAD 0f1d254)."""
+import hashlib
+
+import numpy as np
+import pytest
+
+from phase_tests.harness import Sim
+from opendbc.car.hyundai.values import CarControllerParams as P
+
+KPH = 1 / 3.6
+# HEAD 0f1d254 (Phase 112 without the gate), the four scenarios below, every frame (tx, gain, lc_on)
+HEAD_DIGEST = "19dc3fd69df977f3844ca7dfb89a24bca10dd06e94e1969c415990209913d4e0"
+
+
+def _ramp(i, a, b, va, vb):
+  return va + (vb - va) * min(max((i - a) / max(b - a, 1), 0.0), 1.0)
+
+
+def lane_change(i):
+  """80 km/h: push 420 Nm 3.0-3.4 s, hand guides at 150 Nm to 7 s, blinker 3.3-6.1 s, wheel within 4 deg."""
+  tq = 420.0 if 300 <= i < 340 else (150.0 if 340 <= i < 700 else 0.0)
+  return {"v": 80.0, "tq": tq, "wheel": _ramp(i, 300, 700, 0.0, 4.0) if i < 700 else 0.0, "blinker": 330 <= i < 610}
+
+
+def junction_turn(i):
+  """c3 19:14:39 shape: blinker on at 24 km/h, wheel to 128 deg, still pressing (400 Nm) while passing 30 km/h; then a
+  bend at 40 km/h with a light hand."""
+  v = _ramp(i, 300, 900, 24.0, 40.0)
+  wheel = _ramp(i, 320, 500, 0.0, 128.0) if i < 650 else _ramp(i, 650, 800, 128.0, 0.0)
+  tq = 400.0 if 340 <= i < 760 else (90.0 if 760 <= i < 1200 else 0.0)
+  return {"v": v, "tq": tq, "wheel": wheel, "blinker": 300 <= i < 900}
+
+
+def wheel_before_arm(i):
+  """40 km/h throughout (A passes): a 60 deg turn to 4.5 s, blinker on at 4.6 s and a push 4.7-5.1 s (B blocks)."""
+  return {"v": 40.0, "tq": 420.0 if 470 <= i < 510 else (150.0 if 510 <= i < 700 else 0.0),
+              "wheel": 60.0 if 100 <= i < 450 else 0.0, "blinker": 460 <= i < 680}
+
+
+def blinker_below_30(i):
+  """A blinker that comes on at 26 km/h and a push once the car is above 30 km/h (B passes: wheel small)."""
+  v = _ramp(i, 300, 500, 26.0, 36.0)
+  return {"v": v, "tq": 420.0 if 450 <= i < 490 else (150.0 if 490 <= i < 700 else 0.0), "wheel": 2.0, "blinker": 300 <= i < 680}
+
+
+SCEN = (lane_change, junction_turn, wheel_before_arm, blinker_below_30)
+
+
+def run(scen, gate=None, n=1500, lc=True):
+  """Open loop through the real CarController. gate None leaves LC_HOLD_TURN_GATE as it is (HEAD has none)."""
+  keep = {k: getattr(P, k) for k in ('EARLY_YIELD', 'LC_HOLD', 'LC_HOLD_TURN_GATE') if hasattr(P, k)}
+  P.EARLY_YIELD, P.LC_HOLD = False, lc
+  if gate is not None:
+    P.LC_HOLD_TURN_GATE = gate
+  try:
+    s = Sim()
+    out = []
+    for i in range(n):
+      x = scen(i)
+      s.step(v=x['v'] * KPH, tq=x['tq'], wheel=x['wheel'], cmd=0.0, cruise_enabled=True, lfa_state=0, blinker=x['blinker'],
+             pressed=x['tq'] >= 300.0)
+      m = s.lkas_alt()
+      cc = s.cc
+      strict = x['tq'] >= 300.0 or bool(cc.driver_pressed) or (x['tq'] >= 120.0 and not bool(getattr(cc, 'fr_falling', False)))
+      out.append({"tx": m['ADAS_StrAnglReqVal'], "g": m['ADAS_ACIAnglTqRedcGainVal'], "on": bool(cc.lc_on), "strict": strict})
+    return out
+  finally:
+    for k, v in keep.items():
+      setattr(P, k, v)
+
+
+def digest(gate=None):
+  h = hashlib.sha256()
+  for sc in SCEN:
+    for r in run(sc, gate):
+      h.update(f"{r['tx']:.6f} {r['g']:.6f} {int(r['on'])}|".encode())
+  return h.hexdigest()
+
+
+def _arms(out):
+  return sum(1 for a, b in zip(out, out[1:], strict=False) if b['on'] and not a['on'])
+
+
+def test_shipped_values():
+  assert P.LC_HOLD is True and P.LC_HOLD_TURN_GATE is True          # owner instruction: ship ON if it passes (t165)
+  assert P.LC_HOLD_TURN_EDGE_KPH == 30.0 and P.LC_HOLD_TURN_DEG == 30.0 and P.LC_HOLD_TURN_FRAMES == 300
+  assert P.LC_HOLD_TURN_STRICT_NM == 120.0
+  assert P.LC_HOLD_MIN_KPH == 30.0 and P.LC_HOLD_PRE_FRAMES == 200 and P.LC_HOLD_LETGO_FRAMES == 50   # Phase 112 untouched
+  assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0                            # press thresholds
+
+
+def test_kill_switch_identical_to_head():
+  assert digest(gate=False) == HEAD_DIGEST
+
+
+def test_lc_hold_off_unaffected():
+  for sc in SCEN:
+    a, b = run(sc, gate=True, lc=False), run(sc, gate=False, lc=False)
+    assert [(r['tx'], r['g']) for r in a] == [(r['tx'], r['g']) for r in b]
+
+
+def test_turn_with_blinker_below_30_does_not_arm():
+  on, off = run(junction_turn, gate=True), run(junction_turn, gate=False)
+  assert _arms(off) == 1                                               # HEAD armed on this turn (c3 19:14:39)
+  assert _arms(on) == 0
+  on, off = run(blinker_below_30, gate=True), run(blinker_below_30, gate=False)
+  assert _arms(off) == 1 and _arms(on) == 0
+
+
+def test_big_wheel_before_arming_does_not_arm():
+  on, off = run(wheel_before_arm, gate=True), run(wheel_before_arm, gate=False)
+  assert _arms(off) == 1 and _arms(on) == 0
+
+
+def test_lane_change_arms_as_before():
+  on, off = run(lane_change, gate=True), run(lane_change, gate=False)
+  assert _arms(on) == 1
+  assert [(r['tx'], r['g'], r['on']) for r in on] == [(r['tx'], r['g'], r['on']) for r in off]
+  assert max(r['g'] for r in on[360:610]) <= 0.02                     # held ~0 through the blinker
+
+
+@pytest.mark.parametrize("scen", SCEN)
+def test_never_above_head_while_pressed(scen):
+  on, off = run(scen, gate=True), run(scen, gate=False)
+  assert [r['tx'] for r in on] == [r['tx'] for r in off]               # message gain only
+  for a, b in zip(on, off, strict=False):
+    if b['strict']:
+      assert a['g'] <= b['g'] + 1e-9
+
+
+def test_turn_gives_back_the_gain_off_the_hand():
+  # c3 19:14:39: with HEAD the gain stayed low into the following bend; with the gate it comes back once the hand is light,
+  # at no more than the 37a rise cap per frame
+  on, off = run(junction_turn, gate=True), run(junction_turn, gate=False)
+  g, g0 = np.array([r['g'] for r in on]), np.array([r['g'] for r in off])
+  assert g[800:1100].mean() > g0[800:1100].mean() + 0.2
+  assert np.diff(g[300:1200]).max() <= max(P.ACIGAIN_RATE_UP_CAP_V) + 0.004 + 1e-9

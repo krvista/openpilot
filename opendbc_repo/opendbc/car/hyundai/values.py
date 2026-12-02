@@ -561,6 +561,17 @@ class CarControllerParams:
   LC_HOLD_LETGO_NM          = 60.0            # raw |steeringTorque| (stock lane changes: < 60 for 0.5 s in 5 / 56 before the
   LC_HOLD_LETGO_FRAMES      = 50              # blinker ends, < 80 for 0.2 s in 31 / 56 - the counter-steer zero crossing)
   LC_HOLD_MIN_KPH           = 30.0
+  # Phase 114 (report t165; t164 c3 19:14:39): NO HOLD ON A JUNCTION TURN. 41 / 237 Phase 112 arms were turns (blinker
+  # on at junction speed, wheel 100+ deg); the hold then kept the gain ~0.1-0.5 into the next bend. The hold arms only if
+  # the blinker came on at >= LC_HOLD_TURN_EDGE_KPH and |wheel| stayed below LC_HOLD_TURN_DEG for LC_HOLD_TURN_FRAMES.
+  # In strict frames (EPS flag / driver_pressed / raw |torque| >= 120 Nm not falling) the gain is capped at the ungated
+  # (Phase 112 as before) machine's cap, so under a hand it is never above HEAD; out of them that cap rises at the 37a
+  # rise cap. Kill: LC_HOLD_TURN_GATE = False (= Phase 112 as before).
+  LC_HOLD_TURN_GATE         = True
+  LC_HOLD_TURN_EDGE_KPH     = 30.0
+  LC_HOLD_TURN_DEG          = 30.0
+  LC_HOLD_TURN_FRAMES       = 300             # 3 s
+  LC_HOLD_TURN_STRICT_NM    = 120.0           # strict frame: raw |torque| at/above this, not falling (Phase 104 fr_falling)
   # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
   # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
   # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above
