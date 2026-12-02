@@ -657,6 +657,18 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.wire_fade_on = False     # Phase 106: the last frame's wire was off the normal wire
     self.aci_gain_wire = 0.0      # Phase 106: the gain on the message (= aci_gain_sent unless the shifted wire lags)
     self.wire_gain_cap = None     # Phase 106: the lowered gain of the last frame, while below the normal gain
+    # Phase 111 / 112: caps on the message gain (values.py EARLY_YIELD_* / LC_HOLD_*), min with the normal gain
+    self.ey_cap = 1.0             # Phase 111: early-yield cap
+    self.ey_hold = 0              # Phase 111: frames the target has been above the cap
+    self.ey_quiet = 0             # Phase 111: frames with raw |torque| below the start
+    self.ey_post = False          # Phase 111: a press in this hand episode (the release is Phase 104 / 108's)
+    self.lc_cap = 1.0             # Phase 112: lane-change hold cap
+    self.lc_on = False            # Phase 112: holding (blinker on after a push)
+    self.lc_fast = False          # Phase 112: after the hold, the cap rises at the 37a rise cap (let-go) - else gently
+    self.lc_pending = False       # Phase 112: a push not yet used to arm a hold
+    self.lc_push_age = 10**6      # Phase 112: frames since the last push frame
+    self.lc_frames = 0            # Phase 112: frames since the hold was armed
+    self.lc_letgo = 0             # Phase 112: frames with raw |torque| below LC_HOLD_LETGO_NM
     self.ant_firm = 0.0           # Phase 107c: corner-ahead firm-up weight in use this frame (0 = none)
     self.ant_quiet = 0            # Phase 107c: frames since the last hand evidence
     self.ant_sh_last = 0.0        # Phase 107c: the gain without the firm-up / the add (last value / Phase 97 reference)
@@ -857,6 +869,80 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     pulse = self._lfa_hold_pulse()
     self.lfa_handoff_tries += pulse
     return pulse
+
+  def _gain_caps(self, CS, lat_on: bool, gain, active: bool, tq_raw: float, v_kph: float, blinker_on: bool, k_req: float):
+    """Phase 111 (early yield) and Phase 112 (lane-change hold), values.py EARLY_YIELD_* / LC_HOLD_*. Both are caps on the
+    message gain: the result is min(gain, caps) on the 0.004 grid, never above the gain passed in. Nothing of the normal
+    path is read back from them. Lateral off resets both; a passive frame leaves them as they are."""
+    P = CarControllerParams
+    if not lat_on:
+      self.ey_cap, self.ey_hold, self.ey_quiet, self.ey_post = 1.0, 0, 0, False
+      self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames, self.lc_letgo = \
+        1.0, False, False, False, 10**6, 0, 0
+      return gain
+    a = abs(tq_raw) if math.isfinite(tq_raw) else 0.0
+    press = bool(CS.out.steeringPressed) or self.driver_pressed
+    q = 0.004
+    # Phase 112: lane-change hold
+    if P.LC_HOLD:
+      self.lc_letgo = self.lc_letgo + 1 if a < P.LC_HOLD_LETGO_NM else 0
+      letgo = self.lc_letgo >= P.LC_HOLD_LETGO_FRAMES
+      if press:
+        self.lc_push_age = 0
+        self.lc_pending = not self.lc_on   # a push during a hold belongs to that hold (no re-arm after its time limit)
+      else:
+        self.lc_push_age = min(self.lc_push_age + 1, 10**6)
+        if self.lc_push_age > P.LC_HOLD_PRE_FRAMES and not blinker_on:
+          self.lc_pending = False
+      if not self.lc_on and self.lc_pending and blinker_on and v_kph >= P.LC_HOLD_MIN_KPH:
+        self.lc_on, self.lc_pending, self.lc_frames, self.lc_fast = True, False, 0, False
+        if gain is not None and active:
+          self.lc_cap = min(self.lc_cap, gain)   # from the gain on the message now (no step)
+      if self.lc_on:
+        self.lc_frames += 1
+        if letgo:
+          self.lc_on, self.lc_fast = False, True
+        elif not blinker_on or self.lc_frames > P.LC_HOLD_MAX_FRAMES:
+          self.lc_on, self.lc_fast = False, False
+      if self.lc_on:
+        self.lc_cap = max(P.LC_HOLD_GAIN, self.lc_cap - P.LC_HOLD_RATE_DN)
+      elif self.lc_cap < 1.0:
+        self.lc_fast = self.lc_fast or letgo
+        self.lc_cap = min(1.0, self.lc_cap + (P.ACIGAIN_RATE_UP_CAP_V[0] if self.lc_fast else P.LC_HOLD_RATE_UP))
+    else:
+      self.lc_cap, self.lc_on = 1.0, False
+    # Phase 111: early yield
+    if P.EARLY_YIELD:
+      self.ey_quiet = min(self.ey_quiet + 1, 10**6) if a < P.EARLY_YIELD_NM[0] else 0
+      if press:
+        self.ey_post = True
+      elif self.ey_quiet >= P.EARLY_YIELD_QUIET_FRAMES:
+        self.ey_post = False
+      gate = (bool(CS.out.cruiseState.enabled) and v_kph >= P.EARLY_YIELD_MIN_KPH and not blinker_on and not self.lc_on
+              and math.isfinite(k_req) and abs(k_req) <= P.EARLY_YIELD_STRAIGHT_K)
+      # after a press, a let-go (Phase 104's: raw below FAST_RETURN_NM or falling) is Phase 104 / 108's release: the cap
+      # gets out of the way at the 37a rise cap. A hand that stays heavy after the press keeps the normal tracking (a
+      # fast rise there pumps against a hand hovering at the flag).
+      letgo_post = self.ey_post and not press and (a < P.FAST_RETURN_NM or bool(getattr(self, 'fr_falling', False)))
+      if self.ey_quiet >= P.EARLY_YIELD_QUIET_FRAMES or letgo_post:
+        self.ey_hold = 0                       # the hand is gone / letting go after a press
+        self.ey_cap = min(1.0, self.ey_cap + P.EARLY_YIELD_RATE_FAST)
+      else:
+        tgt = 1.0
+        if gate:
+          tgt = math.floor(float(_interp(a, P.EARLY_YIELD_NM, P.EARLY_YIELD_GAIN)) / q + 1e-6) * q
+        if tgt < self.ey_cap:
+          self.ey_cap, self.ey_hold = max(tgt, self.ey_cap - P.EARLY_YIELD_RATE_DN), 0
+        else:                                  # peak hold, then the slow rise (also out of the gate: no gate-edge pumping)
+          self.ey_hold += 1
+          if self.ey_hold >= P.EARLY_YIELD_HOLD_FRAMES:
+            self.ey_cap = min(tgt, self.ey_cap + P.EARLY_YIELD_RATE_UP)
+    else:
+      self.ey_cap, self.ey_post = 1.0, False
+    if gain is None or not active:
+      return gain
+    cap = math.floor(min(self.ey_cap, self.lc_cap) / q + 1e-6) * q   # the caps run unquantised (a 0.0025 rise must not freeze)
+    return min(gain, cap) if cap < gain else gain
 
   def _gw_relayed(self, CS) -> bool:
     """Phase 72: True while the vehicle's ADAS controller hands OUR request to the MDPS - its request (ADAS_CMD_35_10ms)
@@ -2844,6 +2930,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     else:
       self.mh_on = self.mh_armed = False
     self.mh_gain_last = gain_tx if (gain_tx is not None and wire_active) else 0.0
+    # Phase 111 / 112: the early-yield and lane-change-hold caps (values.py), on the message gain only
+    _k_req = math.tan(math.radians(op_curv_safe / max(self.CP.steerRatio, 1.0))) / max(self.CP.wheelbase, 1.0)
+    gain_tx = self._gain_caps(CS, bool(CC.latActive), gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active),
+                              steer_torque_safe, v_ego_safe * CV.MS_TO_KPH, blinker_on, _k_req)
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))

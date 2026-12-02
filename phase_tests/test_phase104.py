@@ -132,7 +132,9 @@ def test_shipped_values():
   assert P.FAST_RETURN_GAIN_RATE <= max(P.ACIGAIN_RATE_UP_CAP_V)
 
 
-def test_kill_switch_identical_to_head():
+def test_kill_switch_identical_to_head(monkeypatch):
+  monkeypatch.setattr(P, "EARLY_YIELD", False)   # Phase 111 (later) caps the message gain under a hand on straights
+  monkeypatch.setattr(P, "LC_HOLD", False)       # Phase 112 (later) holds the gain low through a blinker lane change
   assert scenario_trace() == HEAD_DIGEST
 
 

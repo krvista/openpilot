@@ -520,6 +520,47 @@ class CarControllerParams:
   ACI_FAULT_READ            = True
   ACI_FAULT_FRAMES          = 5            # consecutive 100 Hz carState frames (50 ms)
   ACI_FAULT_MIN_MS          = 1.0          # wheel speed (vEgoRaw, m/s)
+  # Phase 111 (report t161; t159 c8 / c11b): STOCK-LIKE EARLY YIELD in the hand band. Stock LFA yields from ~80 Nm raw on
+  # straights (gain 0.91 / 0.75 / 0.71 / 0.65 / 0.63 at 80-120 / -160 / -200 / -250 / -300 Nm, 0.12 at the EPS flag); op
+  # stayed at 0.98 to ~250 Nm and dropped only at the flag (0.73 there). A cap on the MESSAGE gain only (min with the
+  # normal gain: never more authority than without it; no state of the normal path changes). Target
+  # interp(raw |torque|, EARLY_YIELD_NM, EARLY_YIELD_GAIN); the cap falls toward it at EARLY_YIELD_RATE_DN per frame and,
+  # while the hand is in the band, rises at EARLY_YIELD_RATE_UP only after EARLY_YIELD_HOLD_FRAMES with the target above
+  # it (peak hold: a resting hand with road torque sits on its low envelope instead of pumping). Raw torque, not the
+  # Phase 31 driver domain: on ACC straights a hands-off column reads p99 79 Nm (HOD 0, b4 / b7 / ba / bb) and the 62-102 Nm
+  # baseline would move the start to 140-180 raw. Gates: ACC on, >= EARLY_YIELD_MIN_KPH, no blinker, op's request near
+  # straight (|curvature| <= EARLY_YIELD_STRAIGHT_K; stock holds to ~160 Nm in curves). After EARLY_YIELD_QUIET_FRAMES
+  # below the start (hand gone), or at a let-go after an EPS flag / driver_pressed (raw < FAST_RETURN_NM or falling: the
+  # release stays Phase 104 / 108's), the cap rises at EARLY_YIELD_RATE_FAST; otherwise (a hand staying heavy after a
+  # press, or out of the gate with the hand still on) at the slow rise (no pumping against a hand hovering at the flag).
+  # Kill: EARLY_YIELD = False.
+  EARLY_YIELD               = True
+  EARLY_YIELD_NM            = [80.0, 400.0]   # raw |steeringTorque|
+  EARLY_YIELD_GAIN          = [1.0, 0.2]
+  EARLY_YIELD_RATE_DN       = 0.014           # per frame (stock / commaai ev6-2025 fit)
+  EARLY_YIELD_RATE_UP       = 0.004           # per frame, hand in the band
+  EARLY_YIELD_HOLD_FRAMES   = 70              # target above the cap this long before it rises (> a 1.5 Hz road cycle)
+  EARLY_YIELD_QUIET_FRAMES  = 20              # raw torque below the start this long: the hand is gone
+  EARLY_YIELD_RATE_FAST     = 0.04            # per frame: out of the gate / hand gone / after a press (37a rise cap)
+  EARLY_YIELD_MIN_KPH       = 30.0
+  EARLY_YIELD_STRAIGHT_K    = 0.8e-3          # 1/m, op's request (straights: p99 0.7-1.1e-3; ~2 deg at the wheel)
+  # Phase 112 (report t161; t159 c6): HOLD THE YIELD THROUGH A BLINKER LANE CHANGE. Stock keeps the gain ~0 for the whole
+  # driver lane change (~4.5 s) and then rises ~0.25 / s; op was back at 0.6-0.9 1.5-2 s after the push, before the
+  # crossing. Armed by a push (EPS flag or driver_pressed) while a blinker is on or up to LC_HOLD_PRE_FRAMES before it
+  # comes on (the push leads the blinker by 0.24-1.0 s, p90 1.5 s), at >= LC_HOLD_MIN_KPH. While armed and the blinker is
+  # on, a cap on the message gain falls to LC_HOLD_GAIN at LC_HOLD_RATE_DN per frame; when the blinker goes off (or after
+  # LC_HOLD_MAX_FRAMES) it rises at LC_HOLD_RATE_UP. A let-go (raw |torque| < LC_HOLD_LETGO_NM for LC_HOLD_LETGO_FRAMES,
+  # the Phase 80c case) ends the hold and the cap rises at the 37a rise cap, so op finishes / settles the change. Message
+  # gain only, min with the normal gain (Phase 104 / 108 run underneath as before). Kill: LC_HOLD = False.
+  LC_HOLD                   = True
+  LC_HOLD_GAIN              = 0.0
+  LC_HOLD_RATE_DN           = 0.05            # per frame
+  LC_HOLD_RATE_UP           = 0.0025          # per frame (0.25 / s, stock)
+  LC_HOLD_PRE_FRAMES        = 200             # push up to 2 s before the blinker
+  LC_HOLD_MAX_FRAMES        = 600             # hold at most 6 s from the arm
+  LC_HOLD_LETGO_NM          = 60.0            # raw |steeringTorque| (stock lane changes: < 60 for 0.5 s in 5 / 56 before the
+  LC_HOLD_LETGO_FRAMES      = 50              # blinker ends, < 80 for 0.2 s in 31 / 56 - the counter-steer zero crossing)
+  LC_HOLD_MIN_KPH           = 30.0
   # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
   # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
   # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above
