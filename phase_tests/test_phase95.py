@@ -31,7 +31,7 @@ def test_event_is_gated_at_the_alert_only():
   src = open(os.path.join(ROOT, "openpilot/selfdrive/selfdrived/selfdrived.py")).read()
   assert "hand_hold = self.hand_hold.update(CS.steeringTorque)" in src
   assert "if lac.active and not recent_steer_pressed and not self.CP.notCar:" in src   # the 2 s press guard is unchanged
-  assert "if undershooting and turning and lac.saturated and not lc_push and not hand_hold:" in src
+  assert "if undershooting and turning and lac.saturated and not lc_push and not hand_hold" in src   # (+ Phase 118)
   assert src.count("hand_hold") == 4 and src.count("self.hand_hold") == 2   # nothing else reads it
   lat = open(os.path.join(ROOT, "openpilot/selfdrive/controls/lib/latcontrol.py")).read()
   assert "and not steer_limited_by_safety and not CS.steeringPressed:" in lat and "HAND_HOLD" not in lat

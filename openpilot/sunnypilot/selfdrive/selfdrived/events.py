@@ -302,6 +302,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.WARNING: lateral_paused_status_alert,
   },
 
+  # i6n Phase 117: the drive mode moved the ESC off normal (N2) - the factory cruise cancels, lateral goes off with it
+  EventNameSP.escModeOff: {
+    ET.USER_DISABLE: Alert(
+      "Steering Off",
+      "Drive Mode ESC Setting",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.disengage, 3.),
+    ET.NO_ENTRY: NoEntryAlert("Drive Mode ESC Setting"),
+  },
+
   EventNameSP.factoryLfaActive: {
     ET.WARNING: Alert(
       "Factory LFA Active",

@@ -359,6 +359,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     factoryLfaActive @27;     # the factory LFA is steering instead of openpilot
     lfaHoldOffPaused @28;     # the factory LFA is no longer being switched off (hold-off paused)
     lateralPausedStatus @29;  # i6n Phase 102: persistent status line while the request stays passive
+    escModeOff @30;           # i6n Phase 117: drive mode set the ESC off normal (N2): lateral off and blocked
   }
 }
 
@@ -497,6 +498,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # hyundai carcontroller.py HF_* - any hand, press, capacitive HOD, torque), mirrored by card.py. Read by controlsd only
   # to hold its learning states; HOD never gates or scales steering.
   handFlags @5 :UInt8;
+  # i6n Phase 117: the drive-mode controller's ESC mode (ICSC_02.DMIC_EscModSta: 2 normal, 5 in N2; -1 unknown), mirrored
+  # by card.py from CarState.esc_mode. Read by MADS only: the factory SCC cancels the cruise when it leaves normal.
+  escModeSta @6 :Int8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

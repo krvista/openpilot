@@ -4,7 +4,7 @@
 세부 근거·수치는 `CHANGELOG.md`(Phase 별)와 `tools/i6nv3_bench/ROUTE8_REPORT.md`(§ 별)에 있다.
 **조향 동작이 바뀌면 CHANGELOG.md 와 함께 이 문서도 같은 커밋에서 갱신한다.**
 
-기준 빌드: Phase 116 (+115)
+기준 빌드: Phase 118 (+117)
 
 ## 1. 조향 원칙
 
@@ -155,6 +155,9 @@
 | 저속 조건 | 5 km/h 이상에서 2 초 넘게 이어질 때만 | 1 회 |
 | 운전자가 잡음·강하게 잡음 | 표시 안 함 | 없음 |
 | MDPS 각도 제어 고장 (AciFltSig_Lv2, 주행 중 50 ms 이상, Phase 109) | 차량 기본 'Steering Assist Temporarily Unavailable' (조향 해제) | 기존 경고 그대로 |
+| 주행 모드가 ESC 설정을 바꿈 (N2 등 — 순정 크루즈가 바로 해제되는 경우, Phase 117) | 'Steering Off / Drive Mode ESC Setting' 과 함께 MADS 꺼짐. 그 모드인 동안 LFA 버튼을 누르면 'Drive Mode ESC Setting' 으로 켜지지 않음. 일반 모드로 돌아온 뒤 크루즈를 켜거나 LFA 버튼을 누르면 다시 켜짐. N1(ESC 그대로)은 변화 없음 | 꺼질 때 해제음 1 회 |
+
+'take control / turn exceeds limit' (조향 한계 경고): 모델 요청이 op 상한(횡가속 3 m/s², 횡저크 5 m/s³)에 걸리거나 차 쪽 출력이 요청과 2.5° 넘게 벌어진 상태가 0.4 초 쌓이고, 요청 횡가속이 1 m/s² 넘고 실제 곡률이 요청보다 20 % 넘게 모자랄 때 뜬다(최근 2 초 안 누름 판정이 있으면 안 뜸). 운전자가 이미 핸들을 쥐고 있는 경우는 띄우지 않는다: 깜빡이 쪽으로 밀기(Phase 86), 150 Nm 이상으로 쥐기(95), 손 얹음 간격 제한(Phase 58, 손이 얹혀 있으면 요청을 핸들 각도 6° 안으로 묶음)이 묶은 경우(Phase 118 — 요청 2.9 m/s² 미만일 때만, op 상한에 걸린 요청은 손이 있어도 띄움).
 
 공통: 대기가 1 초 이어지면 문구가 뜨고 풀린 뒤 0.5 초면 사라진다. 우선순위가 가장 낮아 다른 경고가 있으면 그쪽이 먼저 보인다. 화면 표시만 하며 차량 경고·운전자 주의 기능에는 관여하지 않는다.
 
@@ -179,5 +182,7 @@
 | 차선 흐림 + 반대로 잡은 손 간격 좁히기 | `HAND_LANE_GAP = False` | controlsd.py |
 | 위 유지의 교차로 회전 제외 | `LC_HOLD_TURN_GATE = False` | values.py |
 | 와이퍼 모드 (비·눈) | `RAIN_WIPER_ON_FRAMES = 10**9` | values.py |
+| 주행 모드 ESC 설정 시 MADS 끄기 | `ESC_MODE_MADS_OFF = False` (신호 읽기: `ESC_MODE_PARSE = False`) | mads.py / values.py |
+| 손 얹음 간격 제한 중 조향 한계 경고 제외 | `HAND_GAP_SAT_EXEMPT = False` | selfdrived.py |
 | 주차 모드 (전체) | `PARKING_V2 = False` | values.py |
 | 도로에서 다시 걸린 주차 모드 해제 | `PARKING_V2_STALE_FRAMES = 0` | values.py |

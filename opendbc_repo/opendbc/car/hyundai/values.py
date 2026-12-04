@@ -636,6 +636,15 @@ class CarControllerParams:
   # controlsd uses only to hold its learning states (Phase 105, LEARN_FREEZE_HOD). Kill: HOD_PARSE = False (no parser entry).
   HOD_PARSE = True
   HOD_STALE_NS = int(1.5e9)   # the factory receive timeout of HOD_Dir_Status (STD DB GenSigTimeoutTime 1500 ms)
+  # Phase 117 (route c7, 12-05 00:16:00 / 00:16:49): the drive-mode controller's state, ICSC_02 (0x205, ECAN, 100 ms).
+  # N1 sets DMIC_DrvModSta 2 -> 0 (MDPS / ECS / VCU modes change, ESC stays 2) and the cruise stays on; N2 also sets
+  # DMIC_EscModSta 2 -> 5 and the factory SCC cancels the cruise in the same 10 ms (main stays on, espDisabled stays 0).
+  # CarState.esc_mode = DMIC_EscModSta (-1 = not parsed / not received for ESC_MODE_STALE_NS). INPUT ONLY: nothing
+  # transmits or answers it, it never gates canValid (alive / counter ignored; its 12-bit CRC is not the CAN-FD one).
+  # Consumer: MADS turns lateral off and blocks it while the ESC mode is not normal (sunnypilot/mads/mads.py).
+  # Kill: ESC_MODE_PARSE = False (no parser entry, esc_mode always -1).
+  ESC_MODE_PARSE = True
+  ESC_MODE_STALE_NS = int(1.0e9)
   # Phase 105 (report 140): the car controller tells controlsd that a hand is on the wheel (carStateSP.handFlags):
   # the EPS flag or driver_pressed (HF_PRESS), or the hold-compensated driver torque at or above HAND_ON_NM (HF_TORQUE).
   # Output only: nothing in the car controller reads it. The kill switches are in controlsd.py.

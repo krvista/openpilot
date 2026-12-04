@@ -33,7 +33,7 @@ def test_event_is_gated_at_the_alert_only():
   assert "lc_push = self.lc_push.update(CS.leftBlinker, CS.rightBlinker, CS.steeringTorque," in src
   assert "self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange)" in src
   assert "if lac.active and not recent_steer_pressed and not self.CP.notCar:" in src   # the 2 s press guard is unchanged
-  assert "if undershooting and turning and lac.saturated and not lc_push and not hand_hold:" in src   # + Phase 95
+  assert "if undershooting and turning and lac.saturated and not lc_push and not hand_hold" in src   # + Phase 95 (+ 118)
   assert src.count("lc_push") == 4 and src.count("self.lc_push") == 2   # nothing else reads it
   lat = open(os.path.join(ROOT, "openpilot/selfdrive/controls/lib/latcontrol.py")).read()
   assert "and not steer_limited_by_safety and not CS.steeringPressed:" in lat and "LC_PUSH" not in lat

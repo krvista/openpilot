@@ -235,6 +235,8 @@ class Car:
     # uses that bit only to hold its learning states, never to gate or scale steering
     _hod = getattr(self.CI.CS, 'hod_state', -1)
     CS_SP.handFlags = (int(getattr(self.CI.CC, 'hand_flags', 0)) | ((1 << 2) if 1 <= _hod <= 4 else 0)) & 0xFF
+    # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), read by MADS
+    CS_SP.escModeSta = max(-1, min(15, int(getattr(self.CI.CS, 'esc_mode', -1))))
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

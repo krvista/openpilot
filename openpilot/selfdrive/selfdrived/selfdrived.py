@@ -77,6 +77,19 @@ LC_PUSH_HOLD_S = 1.5
 # Either direction, no blinker needed. Only the event: steering, steeringPressed and lac.saturated are untouched, and
 # with hands off the alert fires as before. Kill: False.
 HAND_HOLD_SAT_EXEMPT = True
+# Phase 118 (routes c3 / c9, all logs: 28 of 32 'take control / turn exceeds limit' alerts): on this platform the
+# saturation input is "the car controller's output differs from op's request by > 2.5 deg". With a hand resting on the
+# wheel (hold-compensated torque >= 60 Nm) the Phase 58 hand-on gap cap keeps the request within 6 deg of the wheel ON
+# PURPOSE (SF_HAND_GAP in carStateSP.steerFlags), so the gap grows whenever the model turns in further while the hand
+# holds - c9 155.5 s: 37 km/h, model 1.77 m/s2, wheel held at -28 deg, request -41, output -35; c3 403.0 s the same at
+# 27 km/h. That is op holding back for the hand, not a steering limit, and the driver already has the wheel. No
+# steerSaturated while SF_HAND_GAP bound within the last HAND_GAP_SAT_HOLD_S AND the model's lateral acceleration is
+# below HAND_GAP_SAT_MAX_ACCEL: a request at op's own 3 m/s2 cap (c5 106 km/h 3.2 m/s2, c7 44 km/h 3.6 m/s2) still
+# alerts, hand or not. Only the event: steering and lac.saturated are untouched. Kill: False.
+HAND_GAP_SAT_EXEMPT = True
+HAND_GAP_SAT_HOLD_S = 0.5
+HAND_GAP_SAT_MAX_ACCEL = 2.9     # m/s2, below MAX_LATERAL_ACCEL_NO_ROLL (3.0, drive_helpers)
+SF_HAND_GAP = 1 << 29            # opendbc hyundai carcontroller.py SF_HAND_GAP (carStateSP.steerFlags)
 
 
 class HandHold:
@@ -124,6 +137,22 @@ class BlinkerPush:
     elif self.age >= 0:
       self.age += 1
     return 0 <= self.age * DT_CTRL < LC_PUSH_HOLD_S
+
+
+class HandGapRecent:
+  """Phase 118: the car controller's hand-on gap cap bound the request within the last HAND_GAP_SAT_HOLD_S."""
+  def __init__(self):
+    self.age = -1       # frames since the flag was last seen (-1 = none)
+
+  def update(self, steer_flags: int) -> bool:
+    if not HAND_GAP_SAT_EXEMPT:
+      self.age = -1
+      return False
+    if int(steer_flags) & SF_HAND_GAP:
+      self.age = 0
+    elif self.age >= 0:
+      self.age += 1
+    return 0 <= self.age * DT_CTRL < HAND_GAP_SAT_HOLD_S
 
 
 def unused_lateral_services(CP) -> list[str]:
@@ -250,6 +279,7 @@ class SelfdriveD(CruiseHelper):
     self.last_steering_pressed_frame = 0
     self.lc_push = BlinkerPush()   # Phase 86
     self.hand_hold = HandHold()    # Phase 95
+    self.hand_gap = HandGapRecent()   # Phase 118
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
     self.events_prev = []
@@ -629,6 +659,8 @@ class SelfdriveD(CruiseHelper):
     lc_push = self.lc_push.update(CS.leftBlinker, CS.rightBlinker, CS.steeringTorque,
                                   self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange)
     hand_hold = self.hand_hold.update(CS.steeringTorque)   # Phase 95
+    _cs_sp = self.sm['carStateSP'] if (self.sm.alive['carStateSP'] and self.sm.seen['carStateSP']) else None
+    hand_gap = self.hand_gap.update(int(getattr(_cs_sp, 'steerFlags', 0)) if _cs_sp is not None else 0)   # Phase 118
     if lac.active and not recent_steer_pressed and not self.CP.notCar:
       clipped_speed = max(CS.vEgo, 0.3)
       actual_lateral_accel = controlstate.curvature * (clipped_speed**2)
@@ -636,7 +668,8 @@ class SelfdriveD(CruiseHelper):
       undershooting = abs(desired_lateral_accel) / abs(1e-3 + actual_lateral_accel) > 1.2
       turning = abs(desired_lateral_accel) > 1.0
       # TODO: lac.saturated includes speed and other checks, should be pulled out
-      if undershooting and turning and lac.saturated and not lc_push and not hand_hold:
+      held_for_hand = hand_gap and abs(desired_lateral_accel) < HAND_GAP_SAT_MAX_ACCEL   # Phase 118
+      if undershooting and turning and lac.saturated and not lc_push and not hand_hold and not held_for_hand:
         self.events.add(EventName.steerSaturated)
 
     # Check for FCW

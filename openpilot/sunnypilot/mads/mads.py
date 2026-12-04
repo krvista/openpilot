@@ -43,6 +43,15 @@ IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 LKAS_BUTTON_NEEDS_MAIN = True
 CRUISE_EDGE_ENABLE = True
 LATERAL_MISMATCH_DECAY_FRAMES = 5
+# i6n Phase 117 (route c7, 12-05 00:16:00 / 00:16:49): entering N2 sets the ESC mode off normal (ICSC_02.DMIC_EscModSta
+# 2 -> 5) and the factory SCC cancels the cruise in the same 10 ms, but the SCC main stays on, so MADS kept steering. While
+# carStateSP.escModeSta is known and not ESC_MODE_NORMAL, escModeOff is raised every frame: USER_DISABLE switches MADS
+# off (disengage chime) and NO_ENTRY keeps it off - the LFA button shows the reason; the silent boot / resume retries are
+# dropped instead of flashing it. Back in a normal mode nothing re-enables by itself: the next cruise engagement
+# (Phase 75m) or the LFA button does. N1 (ESC stays 2) is untouched; an unknown state (-1, stale / not parsed) never acts.
+# Kill: ESC_MODE_MADS_OFF = False.
+ESC_MODE_MADS_OFF = True
+ESC_MODE_NORMAL = 2
 
 
 class ModularAssistiveDrivingSystem:
@@ -160,6 +169,19 @@ class ModularAssistiveDrivingSystem:
   def main_off_blocks_enable(self, CS: structs.CarState) -> bool:
     """Phase 75m: on the main-gated platform lateral cannot be granted while SCC main is off."""
     return bool(LKAS_BUTTON_NEEDS_MAIN and self.main_gated and not CS.cruiseState.available)
+
+  def esc_mode_off(self) -> bool:
+    """Phase 117: the drive mode has the ESC off normal (N2), as last reported by carStateSP (unknown never counts)."""
+    if not ESC_MODE_MADS_OFF:
+      return False
+    sm = self.selfdrive.sm
+    try:
+      if not (sm.alive['carStateSP'] and sm.seen['carStateSP']):
+        return False
+      esc = int(getattr(sm['carStateSP'], 'escModeSta', -1))
+    except (AttributeError, KeyError, TypeError):
+      return False
+    return esc >= 0 and esc != ESC_MODE_NORMAL
 
   def cruise_edge_enable(self, CS: structs.CarState) -> bool:
     """Phase 75m: the driver engaged cruise with MADS off (main on) on a car whose cruise buttons cannot be read."""
@@ -281,6 +303,10 @@ class ModularAssistiveDrivingSystem:
     if self.should_silent_lkas_enable(CS):
       if self.state_machine.state == State.paused and not self.main_off_blocks_enable(CS):   # Phase 75m
         self.events_sp.add(EventNameSP.silentLkasEnable)
+
+    if self.esc_mode_off():   # Phase 117
+      self.events_sp.add(EventNameSP.escModeOff)
+      self.events_sp.remove(EventNameSP.silentLkasEnable)
 
     if CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available:
       self.cruise_edge_blocked = False   # Phase 75m: the main edge re-arms the panda

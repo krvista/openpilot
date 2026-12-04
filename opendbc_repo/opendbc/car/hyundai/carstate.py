@@ -91,6 +91,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.hda_icon = 0
     # Phase 99: capacitive hands-on state (HOD_Dir_Status 0-7), -1 = unknown (switch off / never / stale). Input only.
     self.hod_state = -1
+    # Phase 117: drive-mode ESC state (ICSC_02.DMIC_EscModSta; 2 = normal, 5 = N2), -1 = unknown. Input only.
+    self.esc_mode = -1
     self.gw_req_valid = False
     self.gw_req_angle = 0.0
     self.gw_req_lvl2 = 0
@@ -442,6 +444,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       self.gw_req_lvl2 = int(cp.vl["ADAS_CMD_35_10ms"]["ADAS_ActvACILvl2Sta"])
       self.gw_req_gain = float(cp.vl["ADAS_CMD_35_10ms"]["ADAS_ACIAnglTqRedcGainVal"])
       self.hod_state = self.read_hod_state(cp, _ts_ref)   # Phase 99 (input only)
+      self.esc_mode = self.read_esc_mode(cp, _ts_ref)     # Phase 117 (input only)
 
     MadsCarState.update_mads_canfd(self, ret, can_parsers)
 
@@ -475,6 +478,17 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       return -1
     return int(cp.vl["HOD_FD_01_200ms"]["HOD_Dir_Status"])
 
+  @staticmethod
+  def read_esc_mode(cp, ts_ref: int) -> int:
+    """Phase 117: ICSC_02.DMIC_EscModSta (2 normal, 5 in N2), -1 when the switch is off, the message is not parsed /
+    never received, or older than ESC_MODE_STALE_NS against ts_ref (the 100 Hz MDPS timestamp)."""
+    if not CarControllerParams.ESC_MODE_PARSE or 0x205 not in cp.message_states:
+      return -1
+    ts = cp.ts_nanos["ICSC_02"]["DMIC_EscModSta"]
+    if ts == 0 or ts_ref - ts > CarControllerParams.ESC_MODE_STALE_NS:
+      return -1
+    return int(cp.vl["ICSC_02"]["DMIC_EscModSta"])
+
   def get_can_parsers_canfd(self, CP):
     msgs = []
     if not (CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS):
@@ -494,6 +508,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         msgs += [("LFAHDA_CLUSTER", 20), ("ADAS_CMD_35_10ms", 100)]   # Phase 72 (alive / counter ignored below)
         if CarControllerParams.HOD_PARSE:
           msgs += [("HOD_FD_01_200ms", 5)]   # Phase 99 (alive / counter ignored below, checksum checked)
+        if CarControllerParams.ESC_MODE_PARSE:
+          msgs += [("ICSC_02", 10)]          # Phase 117 (alive / counter ignored below, no CAN-FD checksum)
 
     parsers = {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
@@ -520,6 +536,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         skip_addrs.append(0x35c)  # CCNC_WIPER (Phase 37a; never gates canValid)
         skip_addrs += [0x1E0, 0xCB]  # LFAHDA_CLUSTER, ADAS_CMD_35_10ms (Phase 72; never gate canValid)
         skip_addrs.append(0x208)  # HOD_FD_01_200ms (Phase 99; counter steps by 2; never gates canValid)
+        skip_addrs.append(0x205)  # ICSC_02 (Phase 117; never gates canValid)
       for addr in skip_addrs:
         if addr in parsers[Bus.pt].message_states:
           parsers[Bus.pt].message_states[addr].ignore_counter = True
