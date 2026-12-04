@@ -12,6 +12,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
   NoEntryAlert, ImmediateDisableAlert, EngagementAlert, NormalPermanentAlert, AlertCallbackType, wrong_car_mode_alert
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.common.hardware import HARDWARE
+from openpilot.sunnypilot.selfdrive.selfdrived import lateral_info
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -105,6 +106,7 @@ def lateral_paused_status_alert(CP: car.CarParams, CS: car.CarState, sm: messagi
     reason = int(sm['carStateSP'].lateralPausedReason)
   except Exception:  # noqa: BLE001 - a missing service must not take the alert down
     reason = 0
+  reason = lateral_info.status_text_reason(reason)   # Phase 119: the pause's own text in the 0.5 s tail; PR8 under a press
   text = LATERAL_PAUSED_REASON_TEXT.get(reason, "Steer Manually")
   if reason == 9:
     text = "Not Granted"

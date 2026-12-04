@@ -64,6 +64,33 @@ PAUSED_STATUS_OFF_S = 0.5
 PAUSED_STATUS_LOWSPEED_REASON = 7
 PAUSED_STATUS_LOWSPEED_MIN_KPH = 5.0
 PAUSED_STATUS_LOWSPEED_ON_S = 2.0
+# Phase 119a (c4-c9: 29 'Steering Paused: Steer Manually' flashes, lateralPausedReason 0 at all 29, e.g. c4 07:39:10): the
+# status line stays PAUSED_STATUS_OFF_S after the pause has ended, and the alert read the reason of the current frame (0 =
+# not passive), so every tail showed the generic text. The tail now keeps the text of the reason that last held the line
+# (the line itself is unchanged: same on/off timing). Kill: PAUSED_STATUS_REASON_LATCH = False.
+PAUSED_STATUS_REASON_LATCH = True
+# Phase 119b (c4-c9: 14 PR8 episodes at 69-97 km/h, the driver pressing in the 2 s before each, |tq| up to 991 Nm, e.g. c4
+# 07:56:53, c5 21:24:58): a request outside the envelope (PR8) while the driver pushes the wheel (lane change, overtake) is
+# driver-made, yet the line said 'Turn Too Sharp'. With a press (CarState.steeringPressed or the car controller's
+# SF_DRIVER_PRESSED / SF_EPS_PRESSED in carStateSP.steerFlags) within PAUSED_PR8_PRESS_S the line reads 'Driver Steering'
+# (the reason 5 text) and the chime prompt is skipped like the other driver-made reasons. A PR8 that outlasts the press
+# by PAUSED_PR8_PRESS_S reads 'Turn Too Sharp' again. Display only. Kill: PAUSED_PR8_PRESS_TEXT = False.
+PAUSED_PR8_PRESS_TEXT = True
+PAUSED_PR8_PRESS_S = 2.0
+PR_ANGLE = 5                    # carStateSP.lateralPausedReason: angle-passive ('Driver Steering' text)
+PR_VM_REJECT = 8                # request outside the lateral envelope ('Turn Too Sharp' text)
+SF_DRIVER_PRESSED = 1 << 8      # carStateSP.steerFlags bits (opendbc hyundai carcontroller.py SF_*)
+SF_EPS_PRESSED = 1 << 9
+
+# Phase 119: the reason whose text the status alert shows this frame when it differs from carStateSP.lateralPausedReason
+# (None = use that reason). Written by LateralInfo.update, read by events.lateral_paused_status_alert in the same process.
+_status_text = {'reason': None}
+
+
+def status_text_reason(reason: int) -> int:
+  """Phase 119: the reason the status line's text is taken from (carStateSP.lateralPausedReason unless overridden)."""
+  r = _status_text['reason']
+  return reason if r is None else r
 
 
 class LateralInfo:
@@ -83,6 +110,9 @@ class LateralInfo:
     self.status_on_time = 0.0       # Phase 102: s the status condition has held
     self.status_off_time = 1e6      # Phase 102: s since the status condition last held
     self.status_shown = False
+    self.status_reason = 0          # Phase 119a: the reason that last held the status line
+    self.since_any_press = 1e6      # Phase 119b: s since steeringPressed or a car-controller press flag
+    _status_text['reason'] = None
 
   def update(self, CS, cs_sp, lat_active: bool, mads_enabled: bool = False) -> list[int]:
     """cs_sp: carStateSP, or None when it is not fresh. Returns the events of this frame."""
@@ -93,6 +123,10 @@ class LateralInfo:
 
     paused = bool(cs_sp is not None and cs_sp.lateralControlPaused)
     gw = int(cs_sp.gatewayFlags) if cs_sp is not None else 0
+    sf = int(getattr(cs_sp, 'steerFlags', 0)) if cs_sp is not None else 0
+    any_press = bool(CS.steeringPressed) or bool(sf & (SF_DRIVER_PRESSED | SF_EPS_PRESSED))
+    self.since_any_press = 0.0 if any_press else min(self.since_any_press + dt, 1e6)
+    pr8_pressed = PAUSED_PR8_PRESS_TEXT and self.since_any_press < PAUSED_PR8_PRESS_S - 1e-6   # Phase 119b
 
     # --- request passive
     if paused:
@@ -108,6 +142,8 @@ class LateralInfo:
     cond = paused and CS.vEgo * CV.MS_TO_KPH > min_kph and not CS.steeringPressed
     if reason in PAUSED_PROMPT_SKIP_REASONS or (reason == PR_PARKING and PAUSED_PROMPT_PARKING_NEEDS_CRUISE
                                                 and not CS.cruiseState.enabled):
+      cond = False
+    if reason == PR_VM_REJECT and pr8_pressed:                    # Phase 119b: driver-made, no chime
       cond = False
     self.cond_time = self.cond_time + dt if cond else 0.0
     dwell = PAUSED_PROMPT_DWELL_CRUISE_S if CS.cruiseState.enabled else PAUSED_PROMPT_DWELL_S
@@ -158,6 +194,13 @@ class LateralInfo:
       self.status_shown = False
     if PAUSED_STATUS and self.status_shown:
       events.append(EventNameSP.lateralPausedStatus)
+    # Phase 119: which reason's text the line shows (a: the tail keeps the last one; b: PR8 under a press is the driver)
+    if st_cond:
+      self.status_reason = reason
+    text_reason = self.status_reason if (PAUSED_STATUS_REASON_LATCH and self.status_shown and not st_cond) else reason
+    if text_reason == PR_VM_REJECT and pr8_pressed:
+      text_reason = PR_ANGLE
+    _status_text['reason'] = text_reason if text_reason != reason else None
 
     # --- factory LFA steering / hold-off paused
     lfa_active = bool(gw & GW_LFA_ACTIVE) and bool(gw & GW_SOLO) and bool(lat_active)

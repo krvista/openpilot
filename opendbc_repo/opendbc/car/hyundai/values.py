@@ -511,6 +511,37 @@ class CarControllerParams:
   MATCH_HANDOVER_MIN_DEG    = 3.0          # |request|: a real corner, not near straight
   MATCH_HANDOVER_MIN_KPH    = 15.0
   MATCH_HANDOVER_RATE       = 0.12         # message gain rise per frame (vs the 37a cap 0.04 ... 0.012)
+  # Phase 121 (report t169; c6 22:30:36 / 22:32:26, c8 01:45:54): END THE ANGLE-PASSIVE LATCH EARLY ON A CLEAN CORNER
+  # LET-GO. The Phase 6d / 14-1 latch (entered at |wheel| >= 40 deg with driver_pressed, or a <= 30 km/h opposing push)
+  # exits only after ANGLE_PASSIVE_EXIT_FRAMES with no driver_pressed and < 260 Nm, so for >= 0.5 s after a clean let-go
+  # the gain was 0 and the wheel free-unwound in the corner, away from op's request (c6 22:30:36 +33 -> +2 deg in 0.5 s,
+  # re-grab 639 Nm, lane prob 0.11; c8 01:45:54 drift 42 cm outward); Phase 104 / 108 could not act while passive.
+  # While the latch is held, at >= ANGLE_PASSIVE_EARLY_MIN_KPH, once the Phase 104 let-go frames have passed (no EPS flag,
+  # no driver_pressed, no blinker, raw |torque| < FAST_RETURN_NM or falling, for FAST_RETURN_FRAMES) its passivity is
+  # lifted when (a) the wheel unwinds AWAY from op's request: it moved >= ANGLE_PASSIVE_EARLY_AWAY_DEG from where the hand
+  # left it, in the direction away from the request (request more than the Phase 108 band and at most
+  # ANGLE_PASSIVE_EARLY_AWAY_MAX_DEG from that wheel: further off, the driver was steering another path), or (b) the
+  # hand left the wheel on op's request (Phase 108 match: within MATCH_HANDOVER_DEG_V, |request| >=
+  # MATCH_HANDOVER_MIN_DEG, the wheel now within twice the band). Phase 104 / 108 then take over (their gain rises only
+  # in let-go frames). The latch and its 50-frame exit run on unchanged underneath: any frame that is not a let-go puts
+  # op passive again in that frame (gain 0, the HEAD state). A wheel unwinding TOWARD the request (self-centring), low
+  # speed (junction / parking turns, 14-20 km/h, 40-260 deg; the floor holds every frame, not only at the early end), a
+  # request beyond the vehicle-model limit (Phase 5e rejection) and every other case keep the 50-frame exit.
+  # Aftermath: the early end leaves the gain ramp / Phase 104 lead / wire ahead of HEAD's (which left the latch only at the
+  # 50-frame exit), so from the early end until ANGLE_PASSIVE_EARLY_AFTER_FRAMES after the latch has ended a hand frame
+  # (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM not falling) carries gain 0 on the message, then the gain
+  # climbs back at the 37a rise cap: never more than HEAD under a hand whatever HEAD's state (a 1 s window, or closing it
+  # after 1 s of let-go frames, left 10-120 frames above HEAD on c4 / c8 and in the scripted drives).
+  # Open-loop replay (t169) b4-b6 / bc / bf / c0 / c3 / c4-c9: 613310 strict frames, 0 with more gain or gain x |wire -
+  # wheel| than HEAD; 63 early ends in 388 latch episodes (51 matched, 12 away; none below 30 km/h, none toward the
+  # request), t(gain 0.6) after the let-go p50 0.85 -> 0.31 s, passive after the let-go p50 0.47 -> 0.17 s. Cost: the
+  # aftermath gives 39 s of hand frames less gain than HEAD (12.6 gain-s). c6 22:30:36 (28 km/h) stays as before.
+  # Kill: ANGLE_PASSIVE_EARLY = False. Needs FAST_RETURN (its let-go detector).
+  ANGLE_PASSIVE_EARLY          = True
+  ANGLE_PASSIVE_EARLY_MIN_KPH  = 30.0
+  ANGLE_PASSIVE_EARLY_AWAY_DEG = 2.0       # wheel travel away from the request since the hand left it
+  ANGLE_PASSIVE_EARLY_AWAY_MAX_DEG = 20.0  # |request - wheel| where the hand left it: beyond, the driver steered another path
+  ANGLE_PASSIVE_EARLY_AFTER_FRAMES = 300   # hand frames carry gain 0 from the early end until 3 s after the latch ends
   # Phase 109: MDPS angle-interface fault. Upstream (opendbc 498a75e2 carstate.py:261) ORs MDPS_ADAS_AciFltSig_Lv2 != 0
   # (MDPS 0xEA bits 148-150, "MDPS fault status for the LV2 angle control function") into steerFaultTemporary on CCNC
   # angle-steering cars; the i6n port only read LKA_FAULT (MDPS_LkaFailSta, the torque interface). Read here only while
@@ -572,6 +603,21 @@ class CarControllerParams:
   LC_HOLD_TURN_DEG          = 30.0
   LC_HOLD_TURN_FRAMES       = 300             # 3 s
   LC_HOLD_TURN_STRICT_NM    = 120.0           # strict frame: raw |torque| at/above this, not falling (Phase 104 fr_falling)
+  # Phase 122 (report §149, t169; owner request, c4-c9 / t168 lanechange): THE LANE-CHANGE HOLD LETS GO QUICKLY.
+  # (B) When the Phase 112 hold ends at blinker off, the cap rises linearly from the hold gain to 1.0 in LC_HOLD_RETURN_S
+  # (0 -> 1 in 0.8 s, never above the 37a rise cap), not at 0.25 / s; strict frames keep the Phase 112 cap, so a hand
+  # still pressing gets no more than HEAD. (D1) A blinker gap shorter than LC_HOLD_GAP_DEBOUNCE_FRAMES does not end the
+  # hold: the return runs from blinker off, and the same side coming back inside the gap resumes the hold (with its own
+  # LC_HOLD_MAX_FRAMES) - the stalk passes through off in a double change (c4 08:08:50; c7 00:14:21, 00:59:18, 01:02:19;
+  # c8 01:45:15, 01:55:48). (D2) A hold ended by LC_HOLD_MAX_FRAMES takes the same return when LC_HOLD_TIMEOUT_RAMP (c8
+  # 02:18:35: the 0.25 / s rise bound the gain ~1.9 s with no press). (A) LC_HOLD_FLOOR_FRAC would hold that fraction of
+  # the gain before the push instead of LC_HOLD_GAIN during the hold (an exception to "no more authority while
+  # pressing"); the owner chose to keep the hold at 0, so it ships at 0.0. Kill: LC_HOLD_RETURN_S = 0.0 (0.25 / s return,
+  # D2 off too), LC_HOLD_GAP_DEBOUNCE_FRAMES = 0, LC_HOLD_TIMEOUT_RAMP = False; all off (with the floor 0) = Phase 114.
+  LC_HOLD_FLOOR_FRAC        = 0.0             # owner: keep the hold at LC_HOLD_GAIN (0)
+  LC_HOLD_RETURN_S          = 0.8
+  LC_HOLD_GAP_DEBOUNCE_FRAMES = 50            # 0.5 s (gaps seen 0.03-0.46 s)
+  LC_HOLD_TIMEOUT_RAMP      = True
   # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
   # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
   # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above

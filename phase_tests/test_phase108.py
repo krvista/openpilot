@@ -175,9 +175,11 @@ def test_blinker_unchanged():
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
-def test_nothing_in_strict_frames(seed):
+def test_nothing_in_strict_frames(seed, monkeypatch):
   """Flag, driver_pressed, or |torque| >= FAST_RETURN_NM not falling: the message is HEAD's (gain and wire), so gain and
   gain x |wire - wheel| are never above HEAD. The wire is HEAD's in every frame."""
+  # Phase 122 (later): the lane-change hold floor is 10 % of the gain before the push, which the handover changes
+  monkeypatch.setattr(P, "LC_HOLD_FLOOR_FRAC", 0.0)
   on, off = open_loop(True, seed), open_loop(False, seed)
   assert any(r['mh'] for r in on), "the scripted drive must exercise the handover"
   n = 0
