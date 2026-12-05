@@ -534,6 +534,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.low_speed_scen_ok = True
     self.lowv_scen_dwell = 0
     self.lowv_release_frames = 0
+    self.lsg_regrab_left = 0         # Phase 124: frames left in the re-grab window after a let-go release
+    self.lsg_regrab_run = 0          # Phase 124: consecutive re-grab frames
+    self.lsg_head_release = 0        # Phase 124: the release count HEAD's rule would have (no hold)
+    self.lsg_after_armed = False     # Phase 124: the latch now differs from HEAD's (hold past HEAD's release / re-grab)
+    self.lsg_after_left = 0          # Phase 124: frames left of the aftermath window after the latch ended
+    self.lsg_after_cap = None        # Phase 124: aftermath cap on the message gain
     # Phase 14-2: stateful blinker anchor.
     self.blinker_anchor_on = False
     self.blinker_anchor_fire = 0
@@ -1683,20 +1689,51 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # latch was designed to mirror (13a), leaving a 350-370 dead band where
     # EPS says pressed but the shake-fix latch would not enter. EPS-350 is
     # itself hand-validated grip evidence at these speeds.
+    # Phase 124 (values.py LOW_SPEED_GRIP_HOLD / _REGRAB_*): (a) while latched, a release frame must also be a let-go
+    # frame (raw |torque| < FAST_RETURN_NM or falling, the Phase 104 detector): a hand resting at 120-260 Nm, steady or
+    # rising, no longer counts down to a release; (b) for LOW_SPEED_GRIP_REGRAB_FRAMES after a let-go release, raw
+    # |torque| >= LOW_SPEED_GRIP_RELEASE_NM not falling for LOW_SPEED_GRIP_REGRAB_ON_FRAMES re-enters the latch (the
+    # hand pushing back below the 350 flag). Both only make the latch passive longer.
+    lsg_hold = CarControllerParams.LOW_SPEED_GRIP_HOLD and solo
+    lsg_regrab = (CarControllerParams.LOW_SPEED_GRIP_REGRAB_FRAMES > 0 and solo and self.lsg_regrab_left > 0
+                  and abs(steer_torque_safe) >= CarControllerParams.LOW_SPEED_GRIP_RELEASE_NM and not self.fr_falling)
+    self.lsg_regrab_run = self.lsg_regrab_run + 1 if lsg_regrab else 0
+    self.lsg_regrab_left = max(0, self.lsg_regrab_left - 1)
+    lsg_regrab_enter = self.lsg_regrab_run >= max(1, CarControllerParams.LOW_SPEED_GRIP_REGRAB_ON_FRAMES)
     if v_ego_safe < LOW_SPEED_PASSTHROUGH_ENTER_MS and (self.driver_pressed
-                                                        or bool(CS.out.steeringPressed)):
+                                                        or bool(CS.out.steeringPressed)
+                                                        or lsg_regrab_enter):
+      if lsg_regrab_enter and not (self.driver_pressed or bool(CS.out.steeringPressed)):
+        self.lsg_after_armed = True                    # a re-entry HEAD would not make: the state may differ from here
       self.low_speed_cam_latched = True
       self.lowv_release_frames = 0
+      self.lsg_head_release = 0
+      self.lsg_regrab_left = 0
+      self.lsg_regrab_run = 0
     elif self.low_speed_cam_latched:
-      if (not self.driver_pressed) and \
-         driver_tq < CarControllerParams.LOW_SPEED_GRIP_RELEASE_NM:
+      _head_rel = (not self.driver_pressed) and driver_tq < CarControllerParams.LOW_SPEED_GRIP_RELEASE_NM
+      self.lsg_head_release = self.lsg_head_release + 1 if _head_rel else 0       # the release count without the hold
+      if _head_rel and (not lsg_hold or abs(steer_torque_safe) < CarControllerParams.FAST_RETURN_NM or self.fr_falling):
         self.lowv_release_frames += 1
       else:
         self.lowv_release_frames = 0
-      if (v_ego_safe > LOW_SPEED_PASSTHROUGH_EXIT_MS
-          or self.lowv_release_frames >= CarControllerParams.LOW_SPEED_GRIP_RELEASE_FRAMES):
+      if self.lsg_head_release >= CarControllerParams.LOW_SPEED_GRIP_RELEASE_FRAMES and \
+         self.lowv_release_frames < CarControllerParams.LOW_SPEED_GRIP_RELEASE_FRAMES and \
+         v_ego_safe <= LOW_SPEED_PASSTHROUGH_EXIT_MS:
+        self.lsg_after_armed = True                    # HEAD would have released by now: the hold made a difference
+      if v_ego_safe > LOW_SPEED_PASSTHROUGH_EXIT_MS:
         self.low_speed_cam_latched = False
         self.lowv_release_frames = 0
+      elif self.lowv_release_frames >= CarControllerParams.LOW_SPEED_GRIP_RELEASE_FRAMES:
+        self.low_speed_cam_latched = False
+        self.lowv_release_frames = 0
+        self.lsg_regrab_left = CarControllerParams.LOW_SPEED_GRIP_REGRAB_FRAMES
+    # Phase 124 aftermath window: from the first frame that differs from HEAD's latch until LOW_SPEED_GRIP_AFTER_FRAMES
+    # after the latch has ended (see the message-gain cap below)
+    if self.lsg_after_armed and not self.low_speed_cam_latched:
+      self.lsg_after_armed, self.lsg_after_left = False, CarControllerParams.LOW_SPEED_GRIP_AFTER_FRAMES
+    elif self.lsg_after_left > 0 and not self.lsg_after_armed:
+      self.lsg_after_left -= 1
     # Speed-zone latch for the scenario gate (same 20/22 km/h hysteresis).
     if v_ego_safe < LOW_SPEED_PASSTHROUGH_ENTER_MS:
       self.in_low_speed_zone = True
@@ -3163,6 +3200,22 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         if gain_tx <= self.ap_after_cap + 1e-9:
           self.ap_after_cap = None if not (self.ap_after_armed or self.ap_after_left > 0) else self.ap_after_cap
         gain_tx = min(gain_tx, self.ap_after_cap) if self.ap_after_cap is not None else gain_tx
+    # Phase 124 aftermath (values.py LOW_SPEED_GRIP_AFTER_FRAMES): once the grip latch has been held past HEAD's
+    # release or re-entered by the re-grab, the gain ramp / Phase 104 lead / wire may differ from HEAD's. From that frame
+    # until LOW_SPEED_GRIP_AFTER_FRAMES after the latch has ended, a hand frame (EPS flag, driver_pressed, raw |torque|
+    # >= FAST_RETURN_NM not falling) carries gain 0 on the message (never above HEAD's whatever HEAD's state), and the
+    # gain climbs back at the 37a rise cap. Message gain only (as Phase 121).
+    if gain_tx is not None and (self.lsg_after_armed or self.lsg_after_left > 0 or self.lsg_after_cap is not None):
+      if (self.lsg_after_armed or self.lsg_after_left > 0) and \
+         (fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)):
+        self.lsg_after_cap = 0.0
+      elif self.lsg_after_cap is not None:
+        self.lsg_after_cap = min(1.0, math.floor((self.lsg_after_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004
+                                                 + 1e-6) * 0.004)
+      if self.lsg_after_cap is not None:
+        if gain_tx <= self.lsg_after_cap + 1e-9:
+          self.lsg_after_cap = None if not (self.lsg_after_armed or self.lsg_after_left > 0) else self.lsg_after_cap
+        gain_tx = min(gain_tx, self.lsg_after_cap) if self.lsg_after_cap is not None else gain_tx
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))

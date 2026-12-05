@@ -287,6 +287,35 @@ class CarControllerParams:
   # bar friction/caster load is NOT the parked ~0 Nm).
   LOW_SPEED_GRIP_RELEASE_NM        = 260.0
   LOW_SPEED_GRIP_RELEASE_FRAMES    = 50     # 0.5 s sustained let-go to resume
+  # Phase 124 (report t172; c5 21:18:15-35, 6-13 km/h, lead 3-13 m): THE GRIP LATCH NO LONGER CHATTERS UNDER A RESTING
+  # HAND. The release above counts 0.5 s below 260 Nm, so a hand holding 120-260 Nm steady released the latch and op took
+  # the wheel back against it (c5 +12.6..+14.1 s: 256-329 Nm, gain 0.15-0.20, |wire - wheel| 12-16 deg) until the next
+  # 350 Nm press re-entered it, about once a second. Logs (HEAD): of 44 PR_LOWSPEED_GRIP -> 0 releases below 20 km/h on
+  # c0 / c3 / c4-c9 / bc / bf, 19 had the hand >= 120 Nm with gain on for >= 0.3 s in the next 1 s and 16 re-entered
+  # within 2 s (b0-bb: 18 / 70, 22 / 70). (a) LOW_SPEED_GRIP_HOLD: a release frame must also be a Phase 104 let-go frame
+  # (raw |torque| < FAST_RETURN_NM, or falling below FAST_RETURN_TOP_NM), so a hand at 120-260 Nm steady or rising keeps
+  # the latch and a let-go still releases 0.5 s after the torque is gone (hands-off |torque| below 20 km/h: p90 28-44 Nm
+  # with HOD 0, 98-100 % under 120). (b) LOW_SPEED_GRIP_REGRAB_*: for REGRAB_FRAMES after a let-go release, raw |torque|
+  # >= LOW_SPEED_GRIP_RELEASE_NM not falling for REGRAB_ON_FRAMES re-enters the latch (a hand pushing back below the
+  # 350 flag). Both only keep op passive longer. (c) Aftermath: from the first frame the latch differs from HEAD's (held
+  # past HEAD's release, or re-entered by (b)) until LOW_SPEED_GRIP_AFTER_FRAMES after it ends, a hand frame (EPS flag,
+  # driver_pressed, raw >= FAST_RETURN_NM not falling) carries gain 0 on the message and the gain climbs back at the 37a
+  # rise cap (as Phase 121), so under a hand the force is never above HEAD's whatever HEAD's state.
+  # Open-loop replay c0 / c3 / c4-c9 / bc / bf (t172, the real CarController; off = HEAD, latch identity 98.7-99.9 %):
+  # latch releases below 25 km/h 411 -> 240, re-entries within 2 s 243 -> 119, releases with the hand >= 120 Nm steady /
+  # rising over the last 0.3 s 112 -> 0, frames below 20 km/h with >= 200 Nm, gain > 0.05 and |wire - wheel| >= 5 deg
+  # 2833 -> 1609, gain x |wire - wheel| under >= 120 Nm 216 -> 152 deg-s; c5 21:18:15-35 latch edges 12 -> 3, 12.6 ->
+  # 1.2 deg-s. 464181 strict frames: 0 with more gain or more gain x |wire - wheel| than HEAD; 624 non-strict frames
+  # above HEAD (let-go frames, |torque| < 120 but one falling 149 Nm frame, gain <= +0.24). Release after the last hand
+  # frame (real let-gos) p50 0.25 -> 0.49 s, p90 0.49 -> 0.49 s (HEAD's faster median is the release under the hand).
+  # Above 30 km/h only the aftermath tail after the 25 km/h exit differs (852 frames, gain lower, wire within 0.3 deg).
+  # Cost: op passive 316 s longer over 10 routes (2286 -> 2602 s) where the hand stays at >= 120 Nm.
+  # Kill: LOW_SPEED_GRIP_HOLD = False and LOW_SPEED_GRIP_REGRAB_FRAMES = 0 (both: HEAD bit for bit, the aftermath never
+  # arms).
+  LOW_SPEED_GRIP_HOLD              = True
+  LOW_SPEED_GRIP_REGRAB_FRAMES     = 200    # re-grab window after a let-go release (2 s)
+  LOW_SPEED_GRIP_REGRAB_ON_FRAMES  = 10     # raw >= LOW_SPEED_GRIP_RELEASE_NM not falling this long re-enters
+  LOW_SPEED_GRIP_AFTER_FRAMES      = 300    # aftermath: hand frames gain 0 until 3 s after the latch ends
   # Phase 14-3: single 40° boundary -> 45/35 hysteresis pair (lane-keep scale;
   # intersection turns are 100°+). ~10% of residual low-speed flips on
   # 0x2e-0x2f clustered at the old single threshold.
