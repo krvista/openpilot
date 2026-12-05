@@ -5,7 +5,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.chrysler.values import CAR as CHRYSLER
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.car.car_specific import CarSpecificEvents, BELOW_STEER_SPEED_ALERT_DELAY, BELOW_STEER_SPEED_ALERT_SECONDS, \
-                                                BELOW_STEER_SPEED_CHIME_COOLDOWN
+                                                BELOW_STEER_SPEED_CHIME_COOLDOWN, BELOW_STEER_SPEED_CHIME_SECONDS
 from openpilot.selfdrive.controls.lib import low_speed_reengage as lsr_mod
 
 EventName = log.OnroadEvent.EventName
@@ -35,12 +35,15 @@ def drop(ev, frames):
   return step(ev, 47 / 3.6, False, frames)
 
 
+CHIME = int(BELOW_STEER_SPEED_CHIME_SECONDS / DT_CTRL)
+
+
 class TestChryslerLowSpeedAlert:
   def test_waits_then_shows_once_per_episode(self):
     ev = make()
     delay, window = int(BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL), int(BELOW_STEER_SPEED_ALERT_SECONDS / DT_CTRL)
     assert drop(ev, delay) == (0, 0)                      # not before the delay
-    assert step(ev, 47 / 3.6, False, window + 300) == (window, 0)
+    assert step(ev, 47 / 3.6, False, window + 300) == (CHIME, window - CHIME)  # chime only at the start
     # a short drop (back on within the delay) shows nothing
     ev = make()
     assert drop(ev, delay - 1) == (0, 0)
@@ -49,17 +52,23 @@ class TestChryslerLowSpeedAlert:
   def test_chime_cooldown(self):
     ev = make()
     delay, window = int(BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL), int(BELOW_STEER_SPEED_ALERT_SECONDS / DT_CTRL)
-    assert drop(ev, delay + window) == (window, 0)       # first one chimes
+    assert drop(ev, delay + window) == (CHIME, window - CHIME)   # first one chimes
     assert drop(ev, delay + window) == (0, window)       # again within the cooldown: silent, still shown
     step(ev, 17.6, True, int(BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL))
-    assert drop(ev, delay + window) == (window, 0)       # after the cooldown it chimes again
+    assert drop(ev, delay + window) == (CHIME, window - CHIME)   # after the cooldown it chimes again
+
+  def test_no_chime_without_a_real_drop(self):
+    # MADS on in city traffic below the floor, lateral never active: shown, silent
+    ev = make()
+    delay, window = int(BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL), int(BELOW_STEER_SPEED_ALERT_SECONDS / DT_CTRL)
+    assert step(ev, 20 / 3.6, False, delay + window) == (0, window)
 
   def test_standstill_does_not_count(self):
     ev = make()
     step(ev, 17.6, True, 10)
     assert step(ev, 0., False, 500, standstill=True) == (0, 0)
-    loud, _ = step(ev, 30 / 3.6, False, int(BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL) + 10)
-    assert loud == 10
+    loud, quiet = step(ev, 30 / 3.6, False, int(BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL) + 10)
+    assert loud + quiet == 10
 
 
 def test_alert_text_names_the_resume_speed(tmp_path):

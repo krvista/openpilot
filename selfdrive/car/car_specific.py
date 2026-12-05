@@ -22,6 +22,12 @@ BELOW_STEER_SPEED_ALERT_SECONDS = 5.
 # spent at 40-65 km/h; a 120 s cooldown from the last chime silences ~45% of them. The text names the resume speed.
 BELOW_STEER_SPEED_ALERT_DELAY = 1.
 BELOW_STEER_SPEED_CHIME_COOLDOWN = 120.
+# The chime is only in the first BELOW_STEER_SPEED_CHIME_SECONDS of an episode, and only when lateral was active within
+# BELOW_STEER_SPEED_DROP_SECONDS before it (a real drop out of steering; not e.g. city driving with MADS on). The rest
+# of the window is silent: drivelog a4 (d2ed7f5c5) at 20 km/h, every steering input hid the alert (MADS overriding)
+# and its return replayed the chime, 3 chimes in 5 s.
+BELOW_STEER_SPEED_CHIME_SECONDS = 0.5
+BELOW_STEER_SPEED_DROP_SECONDS = 3.
 
 
 class CarSpecificEvents:
@@ -35,6 +41,7 @@ class CarSpecificEvents:
     self.below_steer_speed_audible = True
     self.below_steer_speed_silent = False   # selfdrived adds EventNameSP.belowSteerSpeedSilent when set
     self.frames_since_chime = int(BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL)
+    self.frames_since_lat = 10 ** 6
     self.no_steer_warning = False
     self.silent_steer_warning = True
 
@@ -56,6 +63,7 @@ class CarSpecificEvents:
       # when main cruise comes on (MADS engages with it) so a low-speed engage is still explained.
       main_on = CS.cruiseState.available and not CS_prev.cruiseState.available
       self.frames_since_chime += 1
+      self.frames_since_lat = 0 if CC.latActive else self.frames_since_lat + 1
       self.below_steer_speed_silent = False
       if not self.low_speed_alert or CC.latActive or main_on:
         self.below_steer_speed_alert_frames = 0
@@ -66,11 +74,13 @@ class CarSpecificEvents:
         self.below_steer_speed_wait_frames += 1
       elif self.below_steer_speed_alert_frames < BELOW_STEER_SPEED_ALERT_SECONDS / DT_CTRL:
         if self.below_steer_speed_alert_frames == 0:
-          self.below_steer_speed_audible = self.frames_since_chime >= BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL
+          dropped = self.frames_since_lat <= BELOW_STEER_SPEED_DROP_SECONDS / DT_CTRL
+          self.below_steer_speed_audible = dropped and self.frames_since_chime >= BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL
           if self.below_steer_speed_audible:
             self.frames_since_chime = 0
+        chime = self.below_steer_speed_audible and self.below_steer_speed_alert_frames < BELOW_STEER_SPEED_CHIME_SECONDS / DT_CTRL
         self.below_steer_speed_alert_frames += 1
-        if self.below_steer_speed_audible:
+        if chime:
           events.add(EventName.belowSteerSpeed)
         else:
           self.below_steer_speed_silent = True
