@@ -11,6 +11,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
   NoEntryAlert, ImmediateDisableAlert, EngagementAlert, NormalPermanentAlert, AlertCallbackType, wrong_car_mode_alert
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.system.hardware import HARDWARE
+from openpilot.selfdrive.controls.lib.low_speed_reengage import low_speed_alert_text
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -24,6 +25,12 @@ EventNameSP = custom.OnroadEventSP.EventName
 EVENT_NAME_SP = {v: k for k, v in EventNameSP.schema.enumerants.items()}
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
+
+
+def below_steer_speed_silent_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # belowSteerSpeed without the chime, for repeats within the chime cooldown (selfdrive/car/car_specific.py)
+  text = low_speed_alert_text(CP, metric) or "Steer Assist Paused (Low Speed)"
+  return Alert(text, "", AlertStatus.userPrompt, AlertSize.small, Priority.LOWEST, VisualAlert.none, AudibleAlert.none, 0.4)
 
 
 def speed_limit_adjust_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -103,6 +110,18 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Manual Steering Required",
       AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.disengage, 1.),
+  },
+
+  EventNameSP.belowSteerSpeedSilent: {
+    ET.WARNING: below_steer_speed_silent_alert,
+  },
+
+  EventNameSP.controlsMismatchBootGrace: {
+    ET.WARNING: Alert(
+      "Steering assist initializing",
+      "Waiting for panda controls handshake",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
   },
 
   EventNameSP.manualLongitudinalRequired: {

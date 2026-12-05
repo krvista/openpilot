@@ -8,6 +8,7 @@ from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.locationd.calibrationd import MIN_SPEED_FILTER
+from openpilot.selfdrive.controls.lib.low_speed_reengage import low_speed_alert_text
 from openpilot.system.micd import SAMPLE_RATE, SAMPLE_BUFFER
 from openpilot.selfdrive.ui.feedback.feedbackd import FEEDBACK_MAX_DURATION
 from openpilot.system.hardware import HARDWARE
@@ -80,6 +81,10 @@ def below_engage_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.
 
 
 def below_steer_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # Chrysler with the low-speed search: name the speed lateral really comes back at (selfdrive/controls/lib/low_speed_reengage.py)
+  text = low_speed_alert_text(CP, metric)
+  if text is not None:
+    return Alert(text, "", AlertStatus.userPrompt, AlertSize.small, Priority.LOWEST, VisualAlert.none, AudibleAlert.prompt, 0.4)
   return Alert(
     f"Steer Assist Unavailable Below {get_display_speed(CP.minSteerSpeed, metric)}",
     "",

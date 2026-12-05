@@ -11,6 +11,18 @@ GearShifter = structs.CarState.GearShifter
 EventName = log.OnroadEvent.EventName
 NetworkLocation = structs.CarParams.NetworkLocation
 
+# Chrysler belowSteerSpeed is shown (with its prompt chime) for this long per low-speed episode.
+# Any other alert that preempts it (lane-turn desire, standstill) re-displays it and replays the
+# chime: WK2 drivelog 5df4f4a, 219 belowSteerSpeed chimes in 2.6 h onroad, 64 of them in 43 min
+# of city driving that never reached 63 km/h.
+BELOW_STEER_SPEED_ALERT_SECONDS = 5.
+# Shown only once the condition has lasted this long, and with the chime only if the last chime was at least
+# BELOW_STEER_SPEED_CHIME_COOLDOWN ago (otherwise silent, belowSteerSpeedSilent). WK2 drivelog 8f-9b: every lateral drop at
+# the low-speed floor (~48 km/h) raised it, mostly in stop-and-go: 16 chimes per hour of driving overall, 56-60 per hour
+# spent at 40-65 km/h; a 120 s cooldown from the last chime silences ~45% of them. The text names the resume speed.
+BELOW_STEER_SPEED_ALERT_DELAY = 1.
+BELOW_STEER_SPEED_CHIME_COOLDOWN = 120.
+
 
 class CarSpecificEvents:
   def __init__(self, CP: structs.CarParams):
@@ -18,6 +30,11 @@ class CarSpecificEvents:
 
     self.steering_unpressed = 0
     self.low_speed_alert = False
+    self.below_steer_speed_alert_frames = 0
+    self.below_steer_speed_wait_frames = 0
+    self.below_steer_speed_audible = True
+    self.below_steer_speed_silent = False   # selfdrived adds EventNameSP.belowSteerSpeedSilent when set
+    self.frames_since_chime = int(BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL)
     self.no_steer_warning = False
     self.silent_steer_warning = True
 
@@ -33,8 +50,30 @@ class CarSpecificEvents:
         self.low_speed_alert = True
       elif CS.vEgo > (self.CP.minSteerSpeed + 1.):
         self.low_speed_alert = False
-      if self.low_speed_alert:
-        events.add(EventName.belowSteerSpeed)
+      # Steering is available while lateral is active: controlsd holds it below minSteerSpeed once
+      # engaged (WK2: 36,445 assisted frames in [52, 63) km/h alongside "Steer Assist Unavailable
+      # Below 63 km/h"). Re-arm while active so the alert fires when the hold actually ends, and
+      # when main cruise comes on (MADS engages with it) so a low-speed engage is still explained.
+      main_on = CS.cruiseState.available and not CS_prev.cruiseState.available
+      self.frames_since_chime += 1
+      self.below_steer_speed_silent = False
+      if not self.low_speed_alert or CC.latActive or main_on:
+        self.below_steer_speed_alert_frames = 0
+        self.below_steer_speed_wait_frames = 0
+      elif CS.standstill:
+        pass  # not displayed at standstill (drivelog), and that time neither counts as waiting nor uses up the window
+      elif self.below_steer_speed_wait_frames < BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL:
+        self.below_steer_speed_wait_frames += 1
+      elif self.below_steer_speed_alert_frames < BELOW_STEER_SPEED_ALERT_SECONDS / DT_CTRL:
+        if self.below_steer_speed_alert_frames == 0:
+          self.below_steer_speed_audible = self.frames_since_chime >= BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL
+          if self.below_steer_speed_audible:
+            self.frames_since_chime = 0
+        self.below_steer_speed_alert_frames += 1
+        if self.below_steer_speed_audible:
+          events.add(EventName.belowSteerSpeed)
+        else:
+          self.below_steer_speed_silent = True
 
     elif self.CP.brand == 'honda':
       if self.CP.pcmCruise and CS.vEgo < self.CP.minEnableSpeed:
