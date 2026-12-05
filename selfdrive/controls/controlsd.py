@@ -130,7 +130,7 @@ class Controls(ControlsExt):
     # >= minSteerSpeed), and 89 ramp-band frames in [-3.0, -2.5) with corr 0.93 / gain
     # 100%; the only steer faults coincided with driver override, not low-speed torque.
     # Since then LowSpeedReengage owns both speeds and searches for the lowest the EPS accepts (see low_speed_reengage.py).
-    min_lat_speed = self.low_speed_reengage.min_lat_speed(CS.vEgo)
+    min_lat_speed = self.low_speed_reengage.min_lat_speed(CS.vEgo, CS.aEgo, self.sm['carOutput'].actuatorsOutput.torque)
     standstill = abs(CS.vEgo) <= min_lat_speed or CS.standstill
 
     # Get which state to use for active lateral control

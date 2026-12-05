@@ -10,6 +10,22 @@ from opendbc.sunnypilot.car.chrysler.icbm import IntelligentCruiseButtonManageme
 from opendbc.sunnypilot.car.chrysler.mads import MadsCarController
 from opendbc.sunnypilot.car.chrysler.values_ext import ChryslerFlagsSP
 
+# HIGHER_MIN_STEERING_SPEED EPS (WK2): torque left on below this speed is cut at once instead of wound down. The EPS
+# sets a PERMANENT LKAS fault after ~0.7 s of torque below ~47.4 km/h (drivelog 95-97); on a4 (d2ed7f5c5) a full-torque
+# curve under hard braking (-1.5..-2 m/s^2) dropped lateral at the 47.9 km/h floor with 261 units on, and 0.96 s into
+# the 1.74 s wind-down, at 41.8 km/h with 114 units left, the EPS faulted (lateral lost for 14.6 min). Panda allows a
+# cut to 0 (it only limits moving away from 0), as a driver override already does.
+LOW_SPEED_TORQUE_CUT = 47.6 / 3.6  # m/s
+
+
+def wind_down(apply_torque_last: int, delta_down: int, v_ego: float, cut_speed: float) -> int:
+  """One step of the no-override wind-down toward 0, or 0 at once below cut_speed."""
+  if v_ego < cut_speed:
+    return 0
+  if apply_torque_last > 0:
+    return max(apply_torque_last - delta_down, 0)
+  return min(apply_torque_last + delta_down, 0)
+
 
 class CarController(CarControllerBase, MadsCarController, CarControllerExt, IntelligentCruiseButtonManagementInterface):
   def __init__(self, dbc_names, CP, CP_SP):
@@ -99,10 +115,8 @@ class CarController(CarControllerBase, MadsCarController, CarControllerExt, Inte
           # min-steer-speed hold window mid-corner): wind torque down at STEER_DELTA_DOWN
           # instead of cutting to zero in a single step. Driver override still cuts
           # immediately, and once the LKAS control bit is down the EPS ignores torque anyway.
-          if self.apply_torque_last > 0:
-            apply_torque = max(self.apply_torque_last - self.params.STEER_DELTA_DOWN, 0)
-          else:
-            apply_torque = min(self.apply_torque_last + self.params.STEER_DELTA_DOWN, 0)
+          cut_speed = LOW_SPEED_TORQUE_CUT if self.CP.flags & ChryslerFlags.HIGHER_MIN_STEERING_SPEED else 0.
+          apply_torque = wind_down(self.apply_torque_last, self.params.STEER_DELTA_DOWN, CS.out.vEgo, cut_speed)
         else:
           apply_torque = 0
       self.apply_torque_last = apply_torque

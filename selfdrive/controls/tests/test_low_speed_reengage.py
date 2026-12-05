@@ -232,6 +232,27 @@ class TestLowSpeedReengage:
         dip(lsr, HOLD0 - STEP + 0.05, frames=60, drv=drv)
       assert abs(lsr.hold - HOLD0) < 1e-6
 
+  def test_braking_with_torque_ends_lateral_early_enough_to_wind_down(self):
+    from openpilot.selfdrive.controls.lib.low_speed_reengage import WIND_DOWN_RATE, WIND_DOWN_DONE_SPEED
+    from opendbc.car.chrysler.carcontroller import wind_down, LOW_SPEED_TORQUE_CUT
+    assert abs(WIND_DOWN_DONE_SPEED - LOW_SPEED_TORQUE_CUT) < 1e-9
+    lsr = LowSpeedReengage(WK2)
+    run(lsr, 17.6)
+    floor = lsr.hold_floor()
+    # coasting, or no torque on: the plain hold floor
+    assert lsr.min_lat_speed(15., 0., 1.) == floor and lsr.min_lat_speed(15., -2., 0.) == floor
+    # drivelog a4: full torque at -1.5 m/s^2 needs 1.74 s to wind down -> lateral ends at 47.6 + 1.5 * 1.74 m/s
+    f = lsr.min_lat_speed(15., -1.5, -1.)
+    assert abs(f - (WIND_DOWN_DONE_SPEED + 1.5 / WIND_DOWN_RATE)) < 1e-6 and f > floor
+    assert lsr.min_lat_speed(15., -20., 1.) == 17.5      # never above minSteerSpeed
+    # entry is unaffected
+    lsr2 = LowSpeedReengage(WK2)
+    assert lsr2.min_lat_speed(15., -2., 1.) == lsr2.entry_floor()
+    # carcontroller: wind down at the rate, but cut what is left below the cut speed
+    assert wind_down(-261, 3, 14., LOW_SPEED_TORQUE_CUT) == -258 and wind_down(100, 3, 14., LOW_SPEED_TORQUE_CUT) == 97
+    assert wind_down(-114, 3, 41.8 / 3.6, LOW_SPEED_TORQUE_CUT) == 0
+    assert wind_down(-114, 3, 5., 0.) == -111            # other cars: cut speed 0, plain wind-down
+
   def test_never_below_abs_floor(self):
     lsr = LowSpeedReengage(WK2)
     lsr.hold = ABS_FLOOR

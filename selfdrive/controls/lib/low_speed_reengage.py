@@ -64,6 +64,11 @@ ENTRY_LOCKOUT_WAIT = 2.5
 # 0.39 of full scale (p90 0.76) within 0.5 s of the entry and the car moved 0.12 m in 2 s, usually with the driver
 # still holding the wheel from steering by hand (pressed within 2 s on 76%).
 RAMP_SECONDS = 1.0
+# Braking with torque on: the carcontroller winds torque down at 3 units / 20 ms (150 units/s of 261) once lateral
+# ends and cuts what is left below WIND_DOWN_DONE_SPEED. While holding below minSteerSpeed, lateral ends early enough
+# for the wind-down to finish above that speed at the current deceleration (drivelog a4: 261 units on, -1.5..-2 m/s^2).
+WIND_DOWN_RATE = 150. / 261.        # full scale per second
+WIND_DOWN_DONE_SPEED = 47.6 / 3.6   # m/s, the carcontroller's LOW_SPEED_TORQUE_CUT
 EPS_ = 1e-3
 
 
@@ -196,13 +201,18 @@ class LowSpeedReengage:
       return self.entry - STEP
     return self.entry
 
-  def min_lat_speed(self, v_ego: float) -> float:
+  def min_lat_speed(self, v_ego: float, a_ego: float = 0., applied_torque: float = 0.) -> float:
     """Lowest speed at which lateral may be active this frame."""
     if not self.applies:
       return max(self.min_steer_speed, 0.3)
     if not self.enabled:
       return max(self.min_steer_speed - OFF_HOLD_MARGIN if self.lat_active_prev else self.min_steer_speed, 0.3)
-    return max(self.hold_floor() if self.lat_active_prev else self.entry_floor(), 0.3)
+    if not self.lat_active_prev:
+      return max(self.entry_floor(), 0.3)
+    # holding: also leave room to wind the applied torque down before WIND_DOWN_DONE_SPEED at this deceleration
+    wind_down_s = abs(applied_torque) / WIND_DOWN_RATE
+    braking_floor = min(WIND_DOWN_DONE_SPEED + max(-a_ego, 0.) * wind_down_s, self.min_steer_speed)
+    return max(self.hold_floor(), braking_floor, 0.3)
 
   # ---- outcomes
 
