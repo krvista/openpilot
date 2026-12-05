@@ -329,8 +329,9 @@ def test_gain_function_firm_never_exceeds_full_boost():
 def add_run(add, n=500, shadow=True, wheel=None, t_end=200):
   """the request carries `add` deg of anticipation (pulse from 1 s, fading over 0.3 s after t_end), a press from frame
   190; the wheel either follows the wire hands-off or replays `wheel` (as the open-loop replay: same wheel for both)"""
-  keep = P.ANT_GAIN_SHADOW
+  keep = P.ANT_GAIN_SHADOW, P.ANT_WIRE_SHADOW
   P.ANT_GAIN_SHADOW = shadow
+  P.ANT_WIRE_SHADOW = False      # Phase 107's own gain cap (Phase 120 moves it to the wire: test_phase120.py)
   try:
     s = Sim(); w = 0.0; rows = []
     for i in range(n):
@@ -346,7 +347,7 @@ def add_run(add, n=500, shadow=True, wheel=None, t_end=200):
         w += 0.05 * (tx - w)
     return np.array(rows, dtype=float)
   finally:
-    P.ANT_GAIN_SHADOW = keep
+    P.ANT_GAIN_SHADOW, P.ANT_WIRE_SHADOW = keep
 
 
 def test_no_gain_from_the_add_carries_into_a_press():

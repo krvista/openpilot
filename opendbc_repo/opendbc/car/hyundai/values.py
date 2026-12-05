@@ -642,6 +642,27 @@ class CarControllerParams:
   ANT_GAIN_SHADOW           = True
   ANT_ADD_HOLD_FRAMES       = 200      # recent peak |add| held 2 s ...
   ANT_ADD_DECAY_DPS         = 1.0      # ... then let down at 1 deg/s
+  # Phase 120 (report t169; t168 c6 22:27:46.39 gain 1.000 -> 0.496 on one -146 Nm frame): THE HAND-FRAME GUARANTEE ON
+  # THE WIRE. The Phase 107 cap shadow x (gap - A) / gap collapses the sent gain in one frame wherever the wire-wheel
+  # gap is small next to the held peak A (c4-c9 287 one-frame drops >= 0.2 / h, 98 % on raw |torque| >= 120, which in a
+  # curve is often op's own hold torque; the MDPS receives them). Now in a hand frame (EPS flag, driver_pressed, raw >=
+  # ANT_FIRM_RAW_NM) the anticipation add itself is taken out of the WIRE (Phase 106 path: toward the wheel only, never
+  # past it, within the panda governor from the angle sent last; with a press fade, never less of a shift than the fade
+  # alone). In a real press (EPS flag or driver_pressed) the sent gain also stays <= the Phase 107 gain chain, run
+  # alongside with its own climb back (= the kill-switch gain), so there gain and gain x |wire - wheel| are <= HEAD. In
+  # raw-only frames (raw >= ANT_FIRM_RAW_NM, no flag, no driver_pressed) the gain stays at the shadow (no-add) gain:
+  # gain <= shadow and gain x |wire - wheel| <= shadow x (|wire without the add - wheel| + ANT_WIRE_TOL_DEG). Where the
+  # governor keeps the wire from getting there in one frame the message gain is lowered to that force, and not below the
+  # Phase 107 cap only while the wire lies between the normal wire and the wheel (climbs back at the 37a rise cap).
+  # OWNER-APPROVED EXCEPTION TO THE STRICT-FRAME RULE (12-05, report §149): in
+  # raw-only frames the gain, and the force within the no-add reference + 0.1 deg, are above HEAD (Phase 107) - that
+  # is the drop being removed (replay c0, c3-c9: one-frame drops 1466 -> 433, no-add floor 373). After the hand
+  # the add returns to the wire over ANT_WIRE_RELEASE_FRAMES: in that 0.5 s window hands-off frames differ from HEAD
+  # (part of the add off the wire; also after op's own >= 120 Nm hold torque in a curve). Without a usable governor /
+  # wheel angle the Phase 107 gain cap applies as before. Kill: ANT_WIRE_SHADOW = False (= Phase 107 gain cap).
+  ANT_WIRE_SHADOW           = True
+  ANT_WIRE_RELEASE_FRAMES   = 50       # 0.5 s
+  ANT_WIRE_TOL_DEG          = 0.1      # the force reference's slack: one CAN unit of the wire (its own resolution)
   # Phase 72 (report §96-97): the MDPS is not commanded by our LKAS_ALT but by the vehicle's ADAS controller
   # (ADAS_CMD_35_10ms, 0xCB on the ECAN). That controller relays our request 1:1 (30 ms later) only while the factory LFA
   # is NOT active (LFAHDA_CLUSTER.LFA_ICON != 2); with the factory LFA active it sends its own request and ours is

@@ -690,6 +690,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ant_add_peak = 0.0       # Phase 107: recent peak |add| (deg) and its hold counter
     self.ant_add_hold = 0
     self.ant_capped = False       # Phase 107: the sent gain was capped on the last frame (ramps back at the rise cap)
+    self.ant_hand = False         # Phase 120: hand frame with the add taken off the wire (not the gain) this frame
+    self.ant_wire_w = 0.0         # Phase 120: share of the add taken off the wire (1 in a hand frame, then down)
+    self.ant_g107 = 0.0           # Phase 120: the gain the Phase 107 cap alone would send (the kill-switch gain chain)
+    self.ant_g107_capped = False  # Phase 120: ... and whether that chain was capped on the last frame
     self.ant_rate_cap = 0.04
     self.ant_sh_ref = 0.0
     self.rain_active = False
@@ -2952,20 +2956,42 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self.ant_add_hold -= 1
       else:
         self.ant_add_peak = max(self.ant_add_peak - CarControllerParams.ANT_ADD_DECAY_DPS * DT_CTRL, _a)
+      _press = bool(CS.out.steeringPressed) or self.driver_pressed
+      _hand = _press or abs(steer_torque_safe) >= CarControllerParams.ANT_FIRM_RAW_NM
+      # Phase 120: the add comes off the wire instead (Phase 106 path below) where that path can run this frame
+      _wire_ok = (CarControllerParams.ANT_WIRE_SHADOW and _gov_can is not None and wire_active and effective_lat_active
+                  and CarControllerParams.TX_GOVERNOR and math.isfinite(steer_angle_safe))
+      self.ant_hand = _hand and _wire_ok
       if effective_aci_gain is not None:
         _norm = effective_aci_gain
-        if (self.ant_add_peak > 0.0
-            and (bool(CS.out.steeringPressed) or self.driver_pressed or abs(steer_torque_safe) >= CarControllerParams.ANT_FIRM_RAW_NM)):
-          _gap = abs(tx_angle - steer_angle_safe); _A = self.ant_add_peak + 0.01
+        _cap107 = _norm
+        if self.ant_add_peak > 0.0 and _hand:
           _cap = min(self.ant_sh_last, effective_aci_gain)
+          _gap = abs(tx_angle - steer_angle_safe); _A = self.ant_add_peak + 0.01
           if _gap > 0.0:
-            _cap = math.floor(_cap * max(_gap - _A, 0.0) / _gap / 0.004 + 1e-6) * 0.004
-          effective_aci_gain = min(effective_aci_gain, _cap)
+            _cap107 = math.floor(_cap * max(_gap - _A, 0.0) / _gap / 0.004 + 1e-6) * 0.004
+          else:
+            _cap107 = _cap
+          # Phase 107: no wire path - the gain carries the add's share of the gap (Phase 120: the wire carries it)
+          effective_aci_gain = min(effective_aci_gain, _cap if _wire_ok else _cap107)
         if self.ant_capped:   # back up from a cap at the 37a rise cap only (never a jump in authority)
           effective_aci_gain = min(effective_aci_gain, math.floor((self.aci_gain_sent + self.ant_rate_cap) / 0.004 + 1e-6) * 0.004)
+        if CarControllerParams.ANT_WIRE_SHADOW:
+          # Phase 120: the Phase 107 gain chain run alongside (its cap, its own climb back); in a real press (EPS flag,
+          # driver_pressed) the sent gain is not above it - the shadow gain only in raw-only (>= ANT_FIRM_RAW_NM) frames
+          _g = min(_norm, _cap107)
+          if self.ant_g107_capped:
+            _g = min(_g, math.floor((self.ant_g107 + self.ant_rate_cap) / 0.004 + 1e-6) * 0.004)
+          self.ant_g107_capped = _g < _norm - 1e-9
+          self.ant_g107 = _g
+          if _press:
+            effective_aci_gain = min(effective_aci_gain, _g)
         self.ant_capped = effective_aci_gain < _norm - 1e-9
       else:
         self.ant_capped = False
+        self.ant_g107, self.ant_g107_capped = 0.0, False
+    else:
+      self.ant_hand = False
     self.aci_gain_sent = effective_aci_gain if effective_aci_gain is not None else 0.0
     for on, bit in ((effective_lat_active, SF_EFF_ACTIVE), (wire_active, SF_WIRE_ACTIVE), (in_passthrough, SF_PASSTHROUGH),
                     (self.low_speed_cam_latched, SF_LOWSPEED_LATCH),
@@ -3011,6 +3037,16 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _fade = float(getattr(self._cc_sp, 'pressFadeDeg', 0.0) or 0.0) if CarControllerParams.PRESS_FADE_WIRE else 0.0
     if not math.isfinite(_fade):
       _fade = 0.0
+    # Phase 120 (values.py ANT_WIRE_SHADOW): in a hand frame the anticipation add comes off the wire as well (all of it,
+    # this frame), and after the hand it returns over ANT_WIRE_RELEASE_FRAMES; the same path, the same limits.
+    if self.ant_hand:
+      self.ant_wire_w = 1.0
+    else:
+      self.ant_wire_w = max(self.ant_wire_w - 1.0 / max(CarControllerParams.ANT_WIRE_RELEASE_FRAMES, 1), 0.0)
+    _ant_off = self.ant_wire_w * self.ant_add_deg if CarControllerParams.ANT_WIRE_SHADOW else 0.0
+    _ant_ref = None                 # Phase 120: the wire without the add (CAN units, as that wire would be) in a hand frame
+    _press_fade = _fade != 0.0
+    _fade += _ant_off
     if ((_fade != 0.0 or self.wire_fade_on) and wire_active and effective_lat_active and CarControllerParams.TX_GOVERNOR
         and _gov_can is not None and math.isfinite(steer_angle_safe)):
       _d_c, _a_c, _ref_c = _gov_can
@@ -3019,7 +3055,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       _wh_c = math.ceil(steer_angle_safe * 10.0 - 1e-9) if _tx_c > steer_angle_safe * 10.0 else math.floor(steer_angle_safe * 10.0 + 1e-9)
       _lo, _hi = min(_tx_c, _wh_c), max(_tx_c, _wh_c)          # between the wire above and the wheel
       _dw = tx_angle - steer_angle_safe
-      _want_c = int(round((tx_angle - float(_clip(_fade, min(0.0, _dw), max(0.0, _dw)))) * 10.0))
+      _sh = float(_clip(_fade, min(0.0, _dw), max(0.0, _dw)))
+      if _press_fade and _ant_off != 0.0:   # Phase 120: never less of a shift toward the wheel than the press fade alone
+        _sh_p = float(_clip(_fade - _ant_off, min(0.0, _dw), max(0.0, _dw)))
+        _sh = _sh if abs(_sh) >= abs(_sh_p) else _sh_p
+      _want_c = int(round((tx_angle - _sh) * 10.0))
+      if self.ant_hand and _ant_off != 0.0:
+        _ant_ref = int(round((tx_angle - _ant_off) * 10.0)) / 10.0
       # the panda's reference: the angle sent last (the normal wire's own reference unless the last frame was shifted;
       # a rejected echo realigns both to the measured angle)
       _l_c = _ref_c if (not self.wire_fade_on or bool(getattr(CS, "tx_rejected", False))) else int(round(self.wire_sent_last * 10.0))
@@ -3035,13 +3077,27 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # ... where the governor keeps the shifted wire from reaching the band between the normal wire and the wheel (the
     # wheel swinging past faster than the panda lets the wire follow), the sent gain is lowered so that the force
     # (gain x |wire - wheel|) is not above the normal one. Only on the message: the gain state is untouched.
+    # (Phase 120: in a hand frame the reference is the force with the wire without the add, |no-add wire - wheel| -
+    # with a press fade as well, the smaller of the two)
     gain_tx = effective_aci_gain
-    if self.wire_fade_on and gain_tx is not None and math.isfinite(steer_angle_safe):
+    if (self.wire_fade_on or _ant_ref is not None) and gain_tx is not None and math.isfinite(steer_angle_safe):
       _gs, _gn = abs(wire_tx - steer_angle_safe), abs(tx_angle - steer_angle_safe)
+      if _ant_ref is not None:   # (+ the wire's own resolution: no gain step for a tenth of a degree of rounding)
+        _ga = abs(_ant_ref - steer_angle_safe) + CarControllerParams.ANT_WIRE_TOL_DEG
+        _gn = min(_gn, _ga) if _press_fade else _ga
       if _gs > _gn + 1e-9 or (wire_tx - steer_angle_safe) * (tx_angle - steer_angle_safe) < 0.0:
         gain_tx = math.floor(max(gain_tx * min(1.0, _gn / _gs) if _gs > 1e-9 else 0.0, 0.0) / 0.004 + 1e-6) * 0.004
         if (wire_tx - steer_angle_safe) * (tx_angle - steer_angle_safe) < 0.0:
           gain_tx = 0.0                                           # across the wheel: no force the other way
+        elif (_ant_ref is not None and not _press_fade
+              and abs(wire_tx - steer_angle_safe) <= abs(tx_angle - steer_angle_safe) + 1e-9):
+          # Phase 120: never below the Phase 107 cap (shadow x (gap - A) / gap on the normal wire) - only with the wire
+          # in the band between the normal wire and the wheel (same side, not further away), where that force is not
+          # above the Phase 107 one either (a governor fallback further out keeps the lowered gain)
+          _gap_n = abs(tx_angle - steer_angle_safe)
+          if _gap_n > 0.0:
+            _h = math.floor(effective_aci_gain * max(_gap_n - self.ant_add_peak - 0.01, 0.0) / _gap_n / 0.004 + 1e-6) * 0.004
+            gain_tx = max(gain_tx, min(_h, effective_aci_gain))
     # after such a frame the sent gain climbs back at the 37a rise cap (no step), never above the normal gain
     if gain_tx is not None and self.wire_gain_cap is not None:
       _up = min(1.0, math.floor((self.wire_gain_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004)
