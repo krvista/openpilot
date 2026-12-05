@@ -29,10 +29,14 @@ from openpilot.common.params import Params
 # 0.24 s below 56 km/h was tried (2004f4b) and taken back: drivelog 9c-a1 (0ad57fed3) had a self-excited 0.5 Hz weave
 # at 55 km/h with lead 0.24 (model request 6x the lane-line curvature, 1.4 deg at the wheel), against a replay-only
 # gain of 3-4%. Back to 0.12 s up to 80 km/h.
+#
+# Turned off for the WK2 (all speeds). Same-curve comparison (GPS-matched 30 m cells, hands off, |lat accel| >= 0.4):
+# with the lead (K-M) the 0.1-0.6 Hz steering swing in curves was 1.39 vs 0.89 deg without (H, I), +52%, higher in
+# 69% of 86 cells, and the model's own request swung 0.130 vs 0.089 m/s^2: the longer look-ahead makes the model wind
+# and unwind in curves (owner: "in corners the wheel winds and unwinds"). The straight-road gain did not hold on the
+# same roads (L vs I at 66-80 km/h: ratio 1.00 over 24 cells); K's lower numbers came from one calm route.
 # Per car: (speed breakpoints m/s, lead s), linear in between.
-MODEL_LAT_LEAD = {
-  'JEEP_GRAND_CHEROKEE_2019': ([80. / 3.6, 95. / 3.6], [0.12, 0.]),
-}
+MODEL_LAT_LEAD: dict[str, tuple[list[float], list[float]]] = {}
 
 
 def get_model_lat_lead(car_fingerprint: str, v_ego: float = 0.) -> float:
