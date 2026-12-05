@@ -501,6 +501,24 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # i6n Phase 117: the drive-mode controller's ESC mode (ICSC_02.DMIC_EscModSta: 2 normal, 5 in N2; -1 unknown), mirrored
   # by card.py from CarState.esc_mode. Read by MADS only: the factory SCC cancels the cruise when it leaves normal.
   escModeSta @6 :Int8;
+  # i6n Phase 128: the driver pushes toward the one blinker on (+1 left, -1 right, 0 none), computed by card.py at 100 Hz
+  # (selfdrive/controls/lib/desire_helper.py SoftLaneChangePush: column torque >= LC_DESIRE_SOFT_NM toward that side for
+  # LC_DESIRE_SOFT_FRAMES, no opposite torque in the last 0.5 s). Read by the desire helper only, to start the model lane
+  # change from preLaneChange; it never gates or scales steering.
+  laneChangeSoftPush @7 :Int8;
+  # i6n Phase 130: the factory camera's own inner lane lines (FR_CMR_03_50ms 0x1B5, ECAN; opendbc hyundai CarState.fcam_lines),
+  # mirrored by card.py: position at the car (m, + = right) and quality (0-7; -1 = unknown: not parsed / not received /
+  # stale). Input only; controlsd derives its log-only one-sided mismatch flag from them (controlsState.laneOneSide*).
+  fcamLaneLeftM @8 :Float32;
+  fcamLaneRightM @9 :Float32;
+  fcamLaneQualLeft @10 :Int8;
+  fcamLaneQualRight @11 :Int8;
+  # i6n Phase 131: the MDPS zero offset b = median(MDPS STEERING_ANGLE_2 - steeringAngleDeg + twist x torque) on
+  # near-straight, still, hands-off frames of this ignition (deg), its sample count and whether it has enough samples
+  # (opendbc hyundai values.py MDPS_ZERO_*), mirrored by card.py. Log only: nothing reads it, the sent angle is unchanged.
+  mdpsZeroOffsetDeg @12 :Float32;
+  mdpsZeroOffsetN @13 :UInt32;
+  mdpsZeroOffsetValid @14 :Bool;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

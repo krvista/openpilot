@@ -45,6 +45,69 @@ TURN_DESIRES = {
 # rising edge - the model got a turn pulse and a second lane-change pulse inside one manoeuvre. Kill: False.
 LANE_TURN_NOT_IN_LANE_CHANGE = True
 
+# Phase 128 (report §152, t174; t173 laneloss E, §119.3 2-b): A SOFT PUSH STARTS THE MODEL LANE CHANGE. preLaneChange ->
+# laneChangeStarting needed carState.steeringPressed (the EPS flag, 350) toward the blinker. This driver crosses with less:
+# c7 00:56:10 (98 km/h, right, -260..-317) and 00:58:50 (57 km/h, right, -229..-352, no EPS flag) stayed in preLaneChange
+# (des_lc 0.00) and the plan pulled back toward the old lane while he crossed (the Phase 112 / 127 hold only lowers op's
+# gain during the blinker; after blinker off op returned to full gain with a plan still pointing back). Now the change
+# also starts when, at 100 Hz (card.py, SoftLaneChangePush -> carStateSP.laneChangeSoftPush, +1 left / -1 right), one
+# blinker is on and carState.steeringTorque (column torque, + = left) toward its side was >= LC_DESIRE_SOFT_NM for
+# LC_DESIRE_SOFT_FRAMES frames in a row (the Phase 86 / 85 rule: a road impact changes sign within 2-3 samples) with no
+# torque <= -LC_DESIRE_SOFT_OPP_NM toward the OTHER side in the last LC_DESIRE_SOFT_OPP_FRAMES (a hesitating driver:
+# c6 23:00:08 pushed left 150-264 with the right blinker on), held LC_DESIRE_SOFT_HOLD_FRAMES so the 20 Hz model loop
+# sees it. Here it counts only at >= LC_DESIRE_SOFT_MIN_KPH (all three soft starts without a line crossing in 6 s over
+# b0-c9 were 38-40 km/h junction turns; the press path keeps the 20 mph minimum), only in preLaneChange, and only as a
+# FRESH push: preLaneChange entered from off is fresh (the detector restarts its count at the blinker onset), but back
+# from laneChangeStarting with the blinker still on (the model ended a change, prob < 0.02) a soft flag still held from
+# the change just made does not count until a push-free sample (soft_armed); otherwise it started another change: c3
+# 18:59:57.74 (63 km/h, a double change, lcs 2 -> 1 at -285 Nm with the flag set, no third crossing in 6 s). The press
+# path is unchanged. The blind-spot / road-edge block, the BSM abort and the lane-change timers are unchanged. The
+# steering yield thresholds (350 / 280 / 5 frames) are not touched: this only decides when the model gets its desire.
+# Census b0-c9 (9.0 h of op steering, 345 blinker episodes >= 20 mph, the real detector sampled at 20 Hz on the logged
+# lcs): from off the soft push starts 31 changes earlier (15) or that never started (16), every one followed by a
+# factory-camera line crossing within 6 s; 126 more coincide with the press start (< 0.1 s). Back from
+# laneChangeStarting 3 fresh pushes start (all crossing); the held-flag restart (c3 18:59:57.74) is gone.
+# Kill: LC_DESIRE_SOFT_NM = 0.0.
+LC_DESIRE_SOFT_NM = 220.0
+LC_DESIRE_SOFT_FRAMES = 8
+LC_DESIRE_SOFT_OPP_NM = 60.0
+LC_DESIRE_SOFT_OPP_FRAMES = 50       # 0.5 s
+LC_DESIRE_SOFT_HOLD_FRAMES = 10      # > one model frame (DT_MDL)
+LC_DESIRE_SOFT_MIN_KPH = 45.0
+
+
+class SoftLaneChangePush:
+  """Phase 128: the driver pushes toward the one blinker on (see LC_DESIRE_SOFT_NM). update() runs on every carState
+  (DT_CTRL) and returns +1 (left) / -1 (right) / 0."""
+  def __init__(self):
+    self.side = 0             # blinker side of the count (+1 left, -1 right, 0 none / both)
+    self.count = 0            # frames in a row with the torque toward that side
+    self.age_pos = 10**6      # frames since the torque was >= LC_DESIRE_SOFT_OPP_NM (left)
+    self.age_neg = 10**6      # frames since the torque was <= -LC_DESIRE_SOFT_OPP_NM (right)
+    self.hold = 0
+
+  def update(self, left_blinker: bool, right_blinker: bool, steering_torque: float) -> int:
+    side = (1 if left_blinker else 0) - (1 if right_blinker else 0)
+    t = float(steering_torque)
+    if t != t:                # NaN
+      t = 0.0
+    self.age_pos = 0 if t >= LC_DESIRE_SOFT_OPP_NM else min(self.age_pos + 1, 10**6)
+    self.age_neg = 0 if t <= -LC_DESIRE_SOFT_OPP_NM else min(self.age_neg + 1, 10**6)
+    if LC_DESIRE_SOFT_NM <= 0.0 or side != self.side:
+      self.side, self.count, self.hold = side, 0, 0
+    if LC_DESIRE_SOFT_NM <= 0.0 or side == 0:
+      return 0
+    self.count = self.count + 1 if t * side >= LC_DESIRE_SOFT_NM else 0
+    opposite = (self.age_neg if side > 0 else self.age_pos) < LC_DESIRE_SOFT_OPP_FRAMES
+    if opposite:
+      self.hold = 0
+    elif self.count >= LC_DESIRE_SOFT_FRAMES:
+      self.hold = LC_DESIRE_SOFT_HOLD_FRAMES
+    elif self.hold > 0:
+      self.hold -= 1
+    return side if self.hold > 0 else 0
+
+
 
 class DesireHelper:
   def __init__(self):
@@ -56,12 +119,13 @@ class DesireHelper:
     self.alc = AutoLaneChangeController(self)
     self.lane_turn_controller = LaneTurnController(self)
     self.lane_turn_direction = TurnDirection.none
+    self.soft_armed = False   # Phase 128: a soft push may start the change (a push-free sample seen in this preLaneChange stay)
 
   @staticmethod
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False):
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, soft_push=0):
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -81,6 +145,7 @@ class DesireHelper:
       if self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and not below_lane_change_speed:
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
+        self.soft_armed = True   # fresh by construction: SoftLaneChangePush restarts its count at the blinker onset
         # Initialize lane change direction to prevent UI alert flicker
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
@@ -91,6 +156,14 @@ class DesireHelper:
         torque_applied = carstate.steeringPressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
+        # Phase 128: or a FRESH soft push toward the blinker side (card.py SoftLaneChangePush, carStateSP.laneChangeSoftPush):
+        # only after a push-free sample in this preLaneChange stay, so a push still held at the end of a change (back from
+        # laneChangeStarting with the blinker on) cannot start another one (c3 18:59:57.74)
+        if soft_push == 0:
+          self.soft_armed = True
+        if not torque_applied and self.soft_armed and LC_DESIRE_SOFT_NM > 0.0 and v_ego * CV.MS_TO_KPH >= LC_DESIRE_SOFT_MIN_KPH:
+          torque_applied = ((soft_push > 0 and self.lane_change_direction == LaneChangeDirection.left) or
+                            (soft_push < 0 and self.lane_change_direction == LaneChangeDirection.right))
 
         blindspot_detected = (((carstate.leftBlindspot or left_edge_detected) and self.lane_change_direction == LaneChangeDirection.left) or
                               ((carstate.rightBlindspot or right_edge_detected) and self.lane_change_direction == LaneChangeDirection.right))
@@ -120,6 +193,7 @@ class DesireHelper:
           if one_blinker:
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
+            self.soft_armed = False   # Phase 128: a push still held from the change just made does not count
           else:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none

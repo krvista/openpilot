@@ -6,6 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.mdps_zero import MdpsZeroOffset
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
 
@@ -93,6 +94,11 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.hod_state = -1
     # Phase 117: drive-mode ESC state (ICSC_02.DMIC_EscModSta; 2 = normal, 5 = N2), -1 = unknown. Input only.
     self.esc_mode = -1
+    # Phase 130: factory-camera lane lines (left y, right y, left quality, right quality); qualities -1 = unknown. Input only.
+    self.fcam_lines = (0.0, 0.0, -1, -1)
+    # Phase 131: MDPS zero offset b against the steering-angle sensor, learned this ignition (log only)
+    self.mdps_zero_est = MdpsZeroOffset()
+    self.mdps_zero = (0.0, 0, False)
     self.gw_req_valid = False
     self.gw_req_angle = 0.0
     self.gw_req_lvl2 = 0
@@ -445,6 +451,10 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       self.gw_req_gain = float(cp.vl["ADAS_CMD_35_10ms"]["ADAS_ACIAnglTqRedcGainVal"])
       self.hod_state = self.read_hod_state(cp, _ts_ref)   # Phase 99 (input only)
       self.esc_mode = self.read_esc_mode(cp, _ts_ref)     # Phase 117 (input only)
+      self.fcam_lines = self.read_fcam_lines(cp, _ts_ref)  # Phase 130 (input only)
+      self.mdps_zero = self.mdps_zero_est.update(self.mdps_angle_2, ret.steeringAngleDeg, ret.steeringRateDeg,  # Phase 131
+                                                 ret.steeringTorque, ret.steeringPressed, self.hod_state, ret.vEgo,
+                                                 ret.aEgo)
 
     MadsCarState.update_mads_canfd(self, ret, can_parsers)
 
@@ -489,6 +499,20 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       return -1
     return int(cp.vl["ICSC_02"]["DMIC_EscModSta"])
 
+  @staticmethod
+  def read_fcam_lines(cp, ts_ref: int) -> tuple[float, float, int, int]:
+    """Phase 130: FR_CMR_03_50ms (0x1B5, ECAN) left / right lane-line position (m, + = right) and quality (0-7); the
+    qualities are -1 (unknown) when the switch is off, the message is not parsed / never received, or older than
+    FCAM_LINES_STALE_NS against ts_ref (the 100 Hz MDPS timestamp)."""
+    if not CarControllerParams.FCAM_LINES_PARSE or 0x1B5 not in cp.message_states:
+      return 0.0, 0.0, -1, -1
+    ts = cp.ts_nanos["FR_CMR_03_50ms"]["Info_LftLnPosVal"]
+    if ts == 0 or ts_ref - ts > CarControllerParams.FCAM_LINES_STALE_NS:
+      return 0.0, 0.0, -1, -1
+    m = cp.vl["FR_CMR_03_50ms"]
+    return (float(m["Info_LftLnPosVal"]), float(m["Info_RtLnPosVal"]), int(m["Info_LftLnQualSta"]),
+            int(m["Info_RtLnQualSta"]))
+
   def get_can_parsers_canfd(self, CP):
     msgs = []
     if not (CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS):
@@ -510,6 +534,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
           msgs += [("HOD_FD_01_200ms", 5)]   # Phase 99 (alive / counter ignored below, checksum checked)
         if CarControllerParams.ESC_MODE_PARSE:
           msgs += [("ICSC_02", 10)]          # Phase 117 (alive / counter ignored below, no CAN-FD checksum)
+        if CarControllerParams.FCAM_LINES_PARSE:
+          msgs += [("FR_CMR_03_50ms", 20)]   # Phase 130 (ECAN native on HDA2-ALT; alive / counter ignored below)
 
     parsers = {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
@@ -537,6 +563,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         skip_addrs += [0x1E0, 0xCB]  # LFAHDA_CLUSTER, ADAS_CMD_35_10ms (Phase 72; never gate canValid)
         skip_addrs.append(0x208)  # HOD_FD_01_200ms (Phase 99; counter steps by 2; never gates canValid)
         skip_addrs.append(0x205)  # ICSC_02 (Phase 117; never gates canValid)
+        skip_addrs.append(0x1B5)  # FR_CMR_03_50ms (Phase 130; never gates canValid)
       for addr in skip_addrs:
         if addr in parsers[Bus.pt].message_states:
           parsers[Bus.pt].message_states[addr].ignore_counter = True

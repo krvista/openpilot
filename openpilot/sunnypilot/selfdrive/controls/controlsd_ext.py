@@ -109,6 +109,16 @@ class ControlsExt(ModelStateBase):
     return int(getattr(sm['carStateSP'], 'handFlags', 0))
 
   @staticmethod
+  def get_fcam_lines(sm: messaging.SubMaster) -> tuple[float, float, int, int]:
+    """Phase 130: the factory camera's lane lines from carStateSP (left y, right y, left quality, right quality; m, + =
+    right); qualities -1 when missing / stale."""
+    if not _fresh(sm, 'carStateSP'):
+      return 0.0, 0.0, -1, -1
+    cs_sp = sm['carStateSP']
+    return (float(getattr(cs_sp, 'fcamLaneLeftM', 0.0)), float(getattr(cs_sp, 'fcamLaneRightM', 0.0)),
+            int(getattr(cs_sp, 'fcamLaneQualLeft', -1)), int(getattr(cs_sp, 'fcamLaneQualRight', -1)))
+
+  @staticmethod
   def get_request_paused(sm: messaging.SubMaster) -> bool:
     """Phase 75k: the car controller reports the request as passive, the factory LFA as steering, or the request as
     held on the wheel by the follow band while the factory LFA releases."""

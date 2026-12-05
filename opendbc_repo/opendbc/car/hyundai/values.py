@@ -604,6 +604,25 @@ class CarControllerParams:
   EARLY_YIELD_RATE_FAST     = 0.04            # per frame: out of the gate / hand gone / after a press (37a rise cap)
   EARLY_YIELD_MIN_KPH       = 30.0
   EARLY_YIELD_STRAIGHT_K    = 0.8e-3          # 1/m, op's request (straights: p99 0.7-1.1e-3; ~2 deg at the wheel)
+  # Phase 129 (t173 hands lens + verify; report t174): THE PHASE 111 CAP IN MADS-ONLY TOO (lateral on, cruise off). Phase
+  # 111 was gated on ACC, so MADS-only never got the stock-like yield. c4-c9 HEAD replay: the strict frames where op's
+  # wire pulls against a hand (|tq| >= 120 not falling or a press, gain >= 0.3, >= 1 deg the other way) are 126 deg*s per
+  # hour in MADS-only (mostly straights under a sub-flag hand, e.g. c5 21:12:40 85 km/h 347 Nm gain 0.85) vs 8.5 in ACC.
+  # Stock LFA without SCC (9b / 9f) yields on straights: median 0xCB gain 0.63 / 0.49 / 0.41 at 80-120 / 120-160 /
+  # 160-200 Nm, op MADS 0.89 / 0.84 / 0.81. A second copy of the Phase 111 machine (same gates, rates, hold and release,
+  # carcontroller _ey_step), run with cruise off from EARLY_YIELD_MADS_MIN_KPH and applied in MADS-only frames only, so
+  # the Phase 111 machine and every ACC frame are exactly as before (also right after a MADS -> ACC handover). Only the
+  # start differs: a MADS hands-off column (HOD 0) on straights reads p99 107 Nm (ACC 82; c0 c3 c4-c9 bc bf), so the
+  # target is interp(raw |torque|, EARLY_YIELD_MADS_NM, EARLY_YIELD_GAIN) and the 'hand gone' quiet count uses the same
+  # start (the 80 Nm ACC start lowered the gain in 7 % of MADS hands-off straight time). A cap on the message gain only
+  # (min with the normal gain): never more authority. Press thresholds untouched. EARLY_YIELD = False turns it off too.
+  # Replay t174 (c4-c9; c0 c3 bc bf alike): MADS fight 126 -> 112 deg*s / h (the 80 Nm start: 110), modelled 0xCB median on
+  # MADS straights 0.94 / 0.92 / 0.92 / 0.71 -> 0.90 / 0.80 / 0.74 / 0.51 at 80-120 / -160 / -200 / -300 Nm, 0 frames
+  # with more gain or force, 0 ACC frames changed, 0 s lowered with HOD 0 and raw < 110 for 1 s (80 Nm start: 8.8 s).
+  # Kill: EARLY_YIELD_MADS = False (= Phase 111, ACC only).
+  EARLY_YIELD_MADS          = True
+  EARLY_YIELD_MADS_NM       = [110.0, 400.0]  # raw |steeringTorque| (MADS hands-off straight p99 107)
+  EARLY_YIELD_MADS_MIN_KPH  = 30.0
   # Phase 112 (report t161; t159 c6): HOLD THE YIELD THROUGH A BLINKER LANE CHANGE. Stock keeps the gain ~0 for the whole
   # driver lane change (~4.5 s) and then rises ~0.25 / s; op was back at 0.6-0.9 1.5-2 s after the push, before the
   # crossing. Armed by a push (EPS flag or driver_pressed) while a blinker is on or up to LC_HOLD_PRE_FRAMES before it
@@ -647,6 +666,23 @@ class CarControllerParams:
   LC_HOLD_RETURN_S          = 0.8
   LC_HOLD_GAP_DEBOUNCE_FRAMES = 50            # 0.5 s (gaps seen 0.03-0.46 s)
   LC_HOLD_TIMEOUT_RAMP      = True
+  # Phase 127 (report §152, t174; t173 laneloss A, c7 00:56:10 / 00:58:50): A SOFT PUSH ARMS THE LANE-CHANGE HOLD TOO.
+  # The Phase 112 hold arms only on a press (EPS flag / driver_pressed). A driver who crosses with 150-349 Nm toward the
+  # blinker side never got it: c7 00:58:50 (57 km/h, right, -229..-352 Nm, no EPS flag) and c7 00:56:10 (98 km/h, right,
+  # -260..-317 Nm) kept the message gain at 0.2-0.45 against the crossing for 2.5-3 s. A SEPARATE copy of the gated
+  # machine (Phase 114 turn gate, let-go, 6 s limit, Phase 122 return and gap debounce as the gated one) is armed when a
+  # blinker is on and raw torque (+ = left) toward the blinker side is >= LC_HOLD_SOFT_ARM_NM for LC_HOLD_SOFT_ARM_FRAMES
+  # in a row (the Phase 86 "driver involved" rule), at >= LC_HOLD_SOFT_ARM_MIN_KPH and |wheel| < LC_HOLD_SOFT_ARM_MAX_DEG
+  # on that frame (the t173 prototype armed on a 38 km/h right junction turn, c6 23:00:08, wheel 221 deg after it), and
+  # only once per blinker episode (a hand resting over the threshold cannot re-arm it: no gain chatter, and no re-arm
+  # after the 6 s limit; an episode ends only after the blinker was off for LC_HOLD_GAP_DEBOUNCE_FRAMES, so a 0.03-0.46 s
+  # lamp gap is no new episode, c7 00:14:24.92). Its cap only enters the final min() with the Phase 111 / 112 / 114 caps: the gain can only go
+  # down, in strict frames too; the press-armed machines, Phase 111 and every other path are untouched.
+  # Kill: LC_HOLD_SOFT_ARM_NM = 0.0 (= Phase 124).
+  LC_HOLD_SOFT_ARM_NM       = 150.0           # raw |steeringTorque| toward the blinker side
+  LC_HOLD_SOFT_ARM_FRAMES   = 8
+  LC_HOLD_SOFT_ARM_MIN_KPH  = 45.0
+  LC_HOLD_SOFT_ARM_MAX_DEG  = 15.0
   # Phase 107c: FIRM-UP before a corner. While controlsd reports a corner ahead (CarControlSP.cornerAhead w, 0..1, only
   # set hands-off while it pre-turns) the hands-off gain is raised toward its OWN error-boost ceiling: the boost
   # multiplier is at least 1 + w (the value a hands-off drift of 2 x error_start already gets; full at 2x, so never above
@@ -741,6 +777,48 @@ class CarControllerParams:
   # Kill: ESC_MODE_PARSE = False (no parser entry, esc_mode always -1).
   ESC_MODE_PARSE = True
   ESC_MODE_STALE_NS = int(1.0e9)
+  # Phase 130 (report §152, t173 lens r2_lineswap gate F; c7 12-05 00:49:12-21): read the factory camera's own lane lines,
+  # FR_CMR_03_50ms (0x1B5, 50 ms). On this HDA2-ALT CCNC car the message is published natively on the ECAN (bus 1), not
+  # forwarded on the camera bus - that is why the CCNC re-publication capture in carstate.py skips it on cp_cam; here it
+  # is read from cp (the ECAN parser). CarState.fcam_lines = (left y, right y, left quality, right quality):
+  # Info_LftLnPosVal / Info_RtLnPosVal (m, + = right, as the route extractor's fcam_l / fcam_r since v7) and
+  # Info_LftLnQualSta / Info_RtLnQualSta (0-7); qualities -1 = not parsed / never received / older than
+  # FCAM_LINES_STALE_NS against the 100 Hz MDPS timestamp (unknown). INPUT ONLY: nothing transmits or answers it, it never
+  # gates canValid (alive / counter ignored; its CRC signal is not named CHECKSUM, so the parser checks none). card.py
+  # mirrors it into carStateSP.fcamLane*; controlsd derives the one-sided mismatch flag from it for the log (controlsd.py
+  # LANE_ONESIDE_*; its steering use is shipped off). Kill: FCAM_LINES_PARSE = False (no parser entry, qualities -1).
+  FCAM_LINES_PARSE = True
+  FCAM_LINES_STALE_NS = int(0.5e9)
+  # Phase 131 (report §152, t173 lens chain; verifier: b per ignition -0.50..+0.36 deg over 22 drives, straight
+  # curvature error k_yaw - k_ctrl = +0.26e-3 per deg of b, r 0.97): THE MDPS ZERO OFFSET b IS LEARNED AND LOGGED. The
+  # MDPS closes on its own angle (STEERING_ANGLE_2) while op builds the request from the steering-angle sensor, so a
+  # per-ignition offset between the two sensors becomes a straight-road curvature bias. b = median of (STEERING_ANGLE_2
+  # - steeringAngleDeg + MDPS_ZERO_TWIST_DEG_PER_NM x steeringTorque) over the frames where the wheel is near straight
+  # and still and nobody holds it: speed >= MDPS_ZERO_MIN_MS, |angle| <= MDPS_ZERO_MAX_ANGLE_DEG, |rate| <=
+  # MDPS_ZERO_MAX_RATE_DPS (STEERING_RATE comes in 4 deg/s steps: the rate reads 0), |driver torque| <= MDPS_ZERO_MAX_TQ
+  # and no EPS press for MDPS_ZERO_QUIET_FRAMES (torque under MAX_TQ that long too), HOD not 1-4 (touch / grip; unknown
+  # counts as off), |aEgo| <= MDPS_ZERO_MAX_ACCEL, |sample| <= MDPS_ZERO_RANGE_DEG. The median is the grouped median of
+  # a histogram with MDPS_ZERO_BIN_DEG bins centred on the 0.1-deg steps both angles come in (interpolated inside the
+  # median bin, so b resolves below the 0.1-deg step), recomputed every MDPS_ZERO_UPDATE_FRAMES samples and valid from
+  # MDPS_ZERO_MIN_N samples; per ignition (a CarState lives one drive). The twist term is the column torsion between the
+  # two sensors (logs: 0.0035-0.0056 deg per torque unit). Logs (t174, this estimator over the 26 route extracts): b
+  # -0.37 (c3) .. +0.34 (bc) on the current car (9f +0.64), valid after 2-25 min of driving on 20 of the 24 routes with
+  # MDPS data, 5-min blocks within 0.01-0.13 deg of each other (b4 0.28), straight curvature error at >= 45 km/h
+  # +0.29e-3 per deg of b (r 0.97, 8 drives). LOG ONLY: card.py mirrors CarState.mdps_zero (b, n, valid) into
+  # carStateSP.mdpsZeroOffsetDeg / mdpsZeroOffsetN / mdpsZeroOffsetValid; nothing reads it back and the sent angle is
+  # unchanged. Kill: MDPS_ZERO_LEARN = False (never updated: b 0, n 0, not valid).
+  MDPS_ZERO_LEARN = True
+  MDPS_ZERO_TWIST_DEG_PER_NM = 0.004
+  MDPS_ZERO_MIN_MS = 10.0 / 3.6
+  MDPS_ZERO_MAX_ANGLE_DEG = 15.0
+  MDPS_ZERO_MAX_RATE_DPS = 2.0
+  MDPS_ZERO_MAX_TQ = 40.0
+  MDPS_ZERO_QUIET_FRAMES = 100
+  MDPS_ZERO_MAX_ACCEL = 2.5
+  MDPS_ZERO_RANGE_DEG = 3.0
+  MDPS_ZERO_BIN_DEG = 0.1
+  MDPS_ZERO_UPDATE_FRAMES = 100
+  MDPS_ZERO_MIN_N = 3000   # 30 s of qualifying frames
   # Phase 105 (report 140): the car controller tells controlsd that a hand is on the wheel (carStateSP.handFlags):
   # the EPS flag or driver_pressed (HF_PRESS), or the hold-compensated driver torque at or above HAND_ON_NM (HF_TORQUE).
   # Output only: nothing in the car controller reads it. The kill switches are in controlsd.py.

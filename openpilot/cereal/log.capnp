@@ -880,6 +880,9 @@ struct ControlsState @0x97ff69c53601abf1 {
   angleFbInteg @68 :Float32;  # i6n Phase 7a: closed-loop curvature trim state (1/m). Phase 89: the trim was removed - never written (0), kept for old logs
   steerCmdGapDeg @69 :Float32;  # i6n: commanded angle - measured angle (deg), hands-off tracking gap
   steerFlags @70 :UInt16;  # i6n Phase 46: which controlsd steering guards acted this frame (bits: controlsd.py STEER_FLAG_*)
+  laneOneSide @71 :Bool;  # i6n Phase 130: factory-camera one-sided mismatch flag latched (controlsd.py LANE_ONESIDE_*; log only as shipped)
+  laneOneSideErrLeftM @72 :Float32;  # i6n Phase 130: model minus factory-camera left line at the car (m, + = right; NaN = not comparable)
+  laneOneSideErrRightM @73 :Float32;  # i6n Phase 130: model minus factory-camera right line at the car (m, + = right; NaN = not comparable)
   forceDecel @51 :Bool;
 
   lateralControlState :union {

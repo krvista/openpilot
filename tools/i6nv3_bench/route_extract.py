@@ -64,6 +64,10 @@ Saved (carState-rate grid, T relative to the first log message):
   v10 (11-30, t143): hod = the car's capacitive hands-on detection, HOD_FD_01_100ms (0x208 = 520, 16 bytes, ECAN bus 1,
   200 ms, factory STD DB) HOD_Dir_Status = byte 10 bits 0-2: 0 hands off, 1 touch soft, 2 touch strong, 3 grip soft,
   4 grip strong, 7 invalid; -1 before the first message. (The DBC's 0x2AF HOD message is a wrong address: never on any bus.)
+  v11 (12-05, t174 Phases 130 / 131, log only): os_flag = controlsState.laneOneSide (the factory-camera one-sided mismatch
+  flag), os_el / os_er = laneOneSideErrLeftM / RightM (model minus factory line at the car, m; NaN = not comparable);
+  mdps_b / mdps_b_n / mdps_b_ok = carStateSP.mdpsZeroOffsetDeg / N / Valid (the MDPS zero offset learned this ignition).
+  Older logs read False / 0.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -75,7 +79,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 10
+VERSION = 11
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -161,10 +165,14 @@ class Extractor:
       self.cc.append((t, c.latActive, c.actuators.steeringAngleDeg, c.actuators.accel))
     elif w == "controlsState":
       x = m.controlsState
-      self.ct.append((t, x.desiredCurvature, x.curvature, getattr(x, "steerCmdGapDeg", 0.0), getattr(x, "steerFlags", 0)))
+      self.ct.append((t, x.desiredCurvature, x.curvature, getattr(x, "steerCmdGapDeg", 0.0), getattr(x, "steerFlags", 0),
+                      getattr(x, "laneOneSide", False), getattr(x, "laneOneSideErrLeftM", 0.0),
+                      getattr(x, "laneOneSideErrRightM", 0.0)))   # v11
     elif w == "carStateSP":
       self.sp.append((t, getattr(m.carStateSP, "steerFlags", 0), getattr(m.carStateSP, "gatewayFlags", 0),
-                      getattr(m.carStateSP, "lateralControlPaused", False), getattr(m.carStateSP, "lateralPausedReason", 0)))
+                      getattr(m.carStateSP, "lateralControlPaused", False), getattr(m.carStateSP, "lateralPausedReason", 0),
+                      getattr(m.carStateSP, "mdpsZeroOffsetDeg", 0.0), getattr(m.carStateSP, "mdpsZeroOffsetN", 0),
+                      getattr(m.carStateSP, "mdpsZeroOffsetValid", False)))   # v11
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1)))
     elif w == "selfdriveStateSP":
@@ -372,6 +380,9 @@ class Extractor:
       vid_frame=res(self.enc, 3, -1.0, kind="since").astype(np.int64), vid_t=res(self.enc, 4, -1.0, kind="since"),
       # v10
       hod=res(self.hod, 1, -1.0, kind="since").astype(np.int64),
+      # v11
+      os_flag=res(ct, 5, kind="hold") > 0.5, os_el=res(ct, 6, kind="hold"), os_er=res(ct, 7, kind="hold"),
+      mdps_b=res(sp, 5, kind="hold"), mdps_b_n=res(sp, 6, kind="hold").astype(np.int64), mdps_b_ok=res(sp, 7, kind="hold") > 0.5,
       **{k: np.array(x) for k, x in self.build.items()})
 
 

@@ -675,6 +675,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ey_hold = 0              # Phase 111: frames the target has been above the cap
     self.ey_quiet = 0             # Phase 111: frames with raw |torque| below the start
     self.ey_post = False          # Phase 111: a press in this hand episode (the release is Phase 104 / 108's)
+    self.eym = (1.0, 0, 0, False)  # Phase 129: the MADS-only early-yield machine (cap, hold, quiet, post), Phase 111's rules
     self.lc_cap = 1.0             # Phase 112: lane-change hold cap
     self.lc_on = False            # Phase 112: holding (blinker on after a push)
     self.lc_fast = False          # Phase 112: after the hold, the cap rises at the 37a rise cap (let-go) - else gently
@@ -689,6 +690,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lc_tg_cap = 1.0          # Phase 114: strict-frame cap (the ungated cap), rising at the 37a rise cap out of strict
     self.lc_xt = (0.0, 0.0, 0, 0)  # Phase 122: (floor, return rate per frame, blinker-gap frames, side of the hold)
     self.lc_g_ref = None          # Phase 122: the gain before the push (last no-press, light-hand frame out of a hold)
+    self.lc_sa = (1.0, False, False, False, 10**6, 0)   # Phase 127: the soft-push-armed copy of the gated machine
+    self.lc_sa_xt = (0.0, 0.0, 0, 0)  # Phase 127: its Phase 122 state
+    self.lc_sa_cnt = 0            # Phase 127: frames in a row of raw torque >= LC_HOLD_SOFT_ARM_NM toward the blinker side
+    self.lc_sa_done = False       # Phase 127: the soft machine has armed in this blinker episode (arms once per episode)
+    self.lc_sa_off = 0            # Phase 127: blinker-off frames in a row (a lamp gap shorter than the debounce is no new episode)
     self.ant_firm = 0.0           # Phase 107c: corner-ahead firm-up weight in use this frame (0 = none)
     self.ant_quiet = 0            # Phase 107c: frames since the last hand evidence
     self.ant_sh_last = 0.0        # Phase 107c: the gain without the firm-up / the add (last value / Phase 97 reference)
@@ -962,6 +968,60 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       cap = min(1.0, cap + up)
     return (cap, on, fast, pend, age, fr), ((floor, rate, gap, hside) if xt is not None else None)
 
+  def _ey_step(self, st, a: float, press: bool, gate: bool, nm):
+    """Phase 129: one frame of the Phase 111 early-yield machine on st = (cap, hold, quiet, post) with the start table nm
+    (the same rules and rates as the Phase 111 block in _gain_caps)."""
+    P = CarControllerParams
+    cap, hold, quiet, post = st
+    quiet = min(quiet + 1, 10**6) if a < nm[0] else 0
+    if press:
+      post = True
+    elif quiet >= P.EARLY_YIELD_QUIET_FRAMES:
+      post = False
+    letgo_post = post and not press and (a < P.FAST_RETURN_NM or bool(getattr(self, 'fr_falling', False)))
+    if quiet >= P.EARLY_YIELD_QUIET_FRAMES or letgo_post:
+      hold, cap = 0, min(1.0, cap + P.EARLY_YIELD_RATE_FAST)
+    else:
+      tgt = math.floor(float(_interp(a, nm, P.EARLY_YIELD_GAIN)) / 0.004 + 1e-6) * 0.004 if gate else 1.0
+      if tgt < cap:
+        cap, hold = max(tgt, cap - P.EARLY_YIELD_RATE_DN), 0
+      else:
+        hold += 1
+        if hold >= P.EARLY_YIELD_HOLD_FRAMES:
+          cap = min(tgt, cap + P.EARLY_YIELD_RATE_UP)
+    return (cap, hold, quiet, post)
+
+  def _lc_soft_arm_step(self, CS, tq_raw: float, letgo: bool, blinker_on: bool, side: int, v_kph: float, gain, active: bool,
+                        ext: bool) -> None:
+    """Phase 127 (values.py LC_HOLD_SOFT_ARM_*): a separate copy of the gated Phase 112 / 114 / 122 machine, armed by a
+    soft push toward the blinker side instead of a press. Its cap (self.lc_sa[0]) only enters the final min() of
+    _gain_caps, so it can only lower the gain; nothing else reads it."""
+    P = CarControllerParams
+    if P.LC_HOLD_SOFT_ARM_NM <= 0.0:
+      self.lc_sa, self.lc_sa_xt, self.lc_sa_cnt, self.lc_sa_done = (1.0, False, False, False, 10**6, 0), (0.0, 0.0, 0, 0), 0, False
+      self.lc_sa_off = 0
+      return
+    t = tq_raw if math.isfinite(tq_raw) else 0.0
+    toward = (side == 1 and t >= P.LC_HOLD_SOFT_ARM_NM) or (side == 2 and t <= -P.LC_HOLD_SOFT_ARM_NM)
+    self.lc_sa_cnt = self.lc_sa_cnt + 1 if (blinker_on and toward) else 0
+    self.lc_sa_off = 0 if blinker_on else min(self.lc_sa_off + 1, 10**6)
+    if self.lc_sa_off >= max(1, P.LC_HOLD_GAP_DEBOUNCE_FRAMES):
+      self.lc_sa_done = False   # a new blinker episode (off for longer than a lamp gap) may arm once more
+    _w = float(CS.out.steeringAngleDeg)
+    # the push counts only on a frame that may arm: once per episode, fast enough, wheel near centre (no junction turn)
+    push = (self.lc_sa_cnt >= P.LC_HOLD_SOFT_ARM_FRAMES and not self.lc_sa_done and v_kph >= P.LC_HOLD_SOFT_ARM_MIN_KPH
+            and math.isfinite(_w) and abs(_w) < P.LC_HOLD_SOFT_ARM_MAX_DEG)
+    ok = (self.lc_edge_kph >= P.LC_HOLD_TURN_EDGE_KPH and self.lc_turn_age > P.LC_HOLD_TURN_FRAMES) if P.LC_HOLD_TURN_GATE else True
+    st, xt = self._lc_hold_step(self.lc_sa, push, letgo, blinker_on, v_kph, gain, active, ok,
+                                self.lc_sa_xt if ext else None, side, self.lc_g_ref)
+    if not st[1]:
+      st = st[:3] + (False,) + st[4:]   # no pending arm: it arms on the push frame or not at all
+    else:
+      self.lc_sa_done = True
+    self.lc_sa = st
+    if xt is not None:
+      self.lc_sa_xt = xt
+
   def _gain_caps(self, CS, lat_on: bool, gain, active: bool, tq_raw: float, v_kph: float, blinker_on: bool, k_req: float):
     """Phase 111 (early yield) and Phase 112 (lane-change hold), values.py EARLY_YIELD_* / LC_HOLD_*. Both are caps on the
     message gain: the result is min(gain, caps) on the 0.004 grid, never above the gain passed in. Nothing of the normal
@@ -975,10 +1035,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lc_turn_age = 0 if (math.isfinite(_w) and abs(_w) >= P.LC_HOLD_TURN_DEG) else min(self.lc_turn_age + 1, 10**6)
     if not lat_on:
       self.ey_cap, self.ey_hold, self.ey_quiet, self.ey_post = 1.0, 0, 0, False
+      self.eym = (1.0, 0, 0, False)
       self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames, self.lc_letgo = \
         1.0, False, False, False, 10**6, 0, 0
       self.lc_sh, self.lc_tg_cap = (1.0, False, False, False, 10**6, 0), 1.0
       self.lc_xt, self.lc_g_ref = (0.0, 0.0, 0, 0), None
+      self.lc_sa, self.lc_sa_xt, self.lc_sa_cnt, self.lc_sa_done = (1.0, False, False, False, 10**6, 0), (0.0, 0.0, 0, 0), 0, False
+      self.lc_sa_off = 0
       return gain
     a = abs(tq_raw) if math.isfinite(tq_raw) else 0.0
     press = bool(CS.out.steeringPressed) or self.driver_pressed
@@ -1015,8 +1078,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if xt is not None:
         self.lc_xt = xt
       self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames = st
+      self._lc_soft_arm_step(CS, tq_raw, letgo, blinker_on, side, v_kph, gain, active, ext)
     else:
       self.lc_cap, self.lc_on, self.lc_tg_cap = 1.0, False, 1.0
+      self.lc_sa, self.lc_sa_cnt, self.lc_sa_done, self.lc_sa_off = (1.0, False, False, False, 10**6, 0), 0, False, 0
     # Phase 111: early yield
     if P.EARLY_YIELD:
       self.ey_quiet = min(self.ey_quiet + 1, 10**6) if a < P.EARLY_YIELD_NM[0] else 0
@@ -1048,9 +1113,22 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
             self.ey_cap = min(tgt, self.ey_cap + P.EARLY_YIELD_RATE_UP)
     else:
       self.ey_cap, self.ey_post = 1.0, False
+    # Phase 129: MADS-only (lateral on, cruise off) runs its own copy of the Phase 111 machine from its own start
+    # (values.py EARLY_YIELD_MADS*), applied in MADS-only frames only: the Phase 111 machine above and every ACC frame
+    # stay exactly as before
+    eym = 1.0
+    if P.EARLY_YIELD and P.EARLY_YIELD_MADS:
+      cru = bool(CS.out.cruiseState.enabled)
+      lc_hold_bl = self.lc_on and self.lc_xt[2] == 0
+      gate_m = (not cru and v_kph >= P.EARLY_YIELD_MADS_MIN_KPH and not blinker_on and not lc_hold_bl
+                and math.isfinite(k_req) and abs(k_req) <= P.EARLY_YIELD_STRAIGHT_K)
+      self.eym = self._ey_step(self.eym, a, press, gate_m, P.EARLY_YIELD_MADS_NM)
+      eym = 1.0 if cru else self.eym[0]
+    else:
+      self.eym = (1.0, 0, 0, False)
     if gain is None or not active:
       return gain
-    cap = math.floor(min(self.ey_cap, self.lc_cap, self.lc_tg_cap) / q + 1e-6) * q   # the caps run unquantised (a 0.0025 rise must not freeze)
+    cap = math.floor(min(self.ey_cap, eym, self.lc_cap, self.lc_tg_cap, self.lc_sa[0]) / q + 1e-6) * q   # the caps run unquantised (a 0.0025 rise must not freeze)
     return min(gain, cap) if cap < gain else gain
 
   def _gw_relayed(self, CS) -> bool:

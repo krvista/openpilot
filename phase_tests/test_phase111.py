@@ -37,7 +37,8 @@ def drive(ey, lc=False, n=900, v_kph=80.0, tq=None, cmd=0.0, cruise=True, blinke
       if wheel is None:
         w += 0.2 * (m['ADAS_StrAnglReqVal'] - w)
       out.append(dict(act=m['LKAS_ANGLE_ACTIVE'], tx=m['ADAS_StrAnglReqVal'], g=m['ADAS_ACIAnglTqRedcGainVal'], tq=t,
-                      pressed=s._press_frames >= 5 or bool(s.cc.driver_pressed), ey=getattr(s.cc, 'ey_cap', 1.0)))
+                      pressed=s._press_frames >= 5 or bool(s.cc.driver_pressed), ey=getattr(s.cc, 'ey_cap', 1.0),
+                      eym=getattr(s.cc, 'eym', (1.0,))[0]))   # Phase 129: the MADS-only machine's cap
     return out
   finally:
     for k, v in keep.items():
@@ -101,7 +102,8 @@ def test_hands_off_identical():
 
 
 @pytest.mark.parametrize("kw", [dict(cruise=False), dict(v_kph=25.0), dict(cmd=6.0), dict(blinker=lambda i: True)])
-def test_outside_the_gate_identical(kw):
+def test_outside_the_gate_identical(kw, monkeypatch):
+  monkeypatch.setattr(P, "EARLY_YIELD_MADS", False)   # Phase 129 (later) opens the gate in MADS-only (cruise off)
   tq = ramp(0, 300, 300, 600)
   on, off = drive(True, tq=tq, **kw), drive(False, tq=tq, **kw)
   assert [(r['tx'], r['g']) for r in on] == [(r['tx'], r['g']) for r in off]

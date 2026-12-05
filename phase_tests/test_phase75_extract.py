@@ -150,7 +150,7 @@ def route(tmp_path_factory):
 
 
 def test_version_and_grid(route):
-  assert int(route["version"]) == rx.VERSION == 10
+  assert int(route["version"]) == rx.VERSION == 11
   assert len(route["T"]) == N and str(route["commit"]) == "012345678"
   n = len(route["T"])
   for k in route.files:
@@ -399,3 +399,9 @@ def test_v10_hod_is_the_capacitive_hands_on_state():
   h = ex.result()["hod"]
   assert h[:11].tolist() == [-1] * 11 and h[11] == 0 and h[99] == 0
   assert h[111] == 3 and h[199] == 3 and h[211] == 1 and h.dtype == np.int64
+
+
+def test_v11_log_only_fields_default_to_off(route):
+  """v11 (Phases 130 / 131): a log without the new controlsState / carStateSP values reads them as off / zero."""
+  assert not route["os_flag"].any() and (route["mdps_b_n"] == 0).all() and not route["mdps_b_ok"].any()
+  assert route["os_el"].shape == route["mdps_b"].shape == route["T"].shape

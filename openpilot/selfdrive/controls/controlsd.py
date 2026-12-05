@@ -18,6 +18,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.bsm_guard import BsmLaneGuard, BSM_LANE_GUARD_M, BSM_LANE_GUARD_MIN_PROB
 from openpilot.selfdrive.controls.lib.lowconf_rate_cap import LowConfRateCap, LOWCONF_CAP_DPS, LOWCONF_RELEASE_DPS
+from openpilot.selfdrive.controls.lib.lane_oneside import LaneOneSideGate
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -415,6 +416,25 @@ LANE_CENTER_KE = [0.0, 0.0, 0.0, 0.0]      # 1/m per m of offset. Phase 79: [0, 
 # 75n  Minimum steer speed with hysteresis: lateral goes off LAT_MIN_SPEED_HYST_MS below CP.minSteerSpeed (4 km/h) and
 #      comes back above it (5 km/h) - it flapped for 0.1-2.2 s around 5.0 km/h. Kill: LAT_MIN_SPEED_HYST_MS = 0.0.
 LANE_CENTER_NONFINITE_GUARD = True
+# Phase 130 (report §152, t173 lens r2_lineswap gate F; c7 12-05 00:49:12-21): FACTORY-CAMERA ONE-SIDED MISMATCH FLAG.
+# The model's left inner line migrated 0.4-1.2 m outward while the factory camera's (FR_CMR_03_50ms,
+# carStateSP.fcamLane*) right line agreed with the model's within 0.06 m; the lane-centre terms steered to the wrong
+# centre and the car drifted 0.4 m left until the driver pressed (-391 Nm at 00:49:21.3). lib/lane_oneside.py latches
+# when on one side the model line lies > 0.4 m OUTSIDE the factory line while the other side agrees within 0.15 m for
+# 0.3 s (its docstring has the hold / release rules). Published every frame: controlsState.laneOneSide and
+# laneOneSideErrLeftM / RightM (model - factory line at the car, NaN = not comparable). Logs (t174, the flag replayed on
+# the 26 route extracts): with op steering above 40 km/h outside lane changes (298 op-min) 15 episodes / 27 s on 8
+# routes (c7 3, b6 5, ba 2, b0 / b2 / b4 / bb / c5 1; the other 90k flagged frames are op off, slow or around lane
+# changes). c7 00:49:13.55-21.16 is flagged (the press came at 21.3; 00:49:23.97 / 33.42 again, the same stretch) and
+# 1.93e-3 s of the 2.31e-3 s lane term it would remove there pointed away from the factory centre; b6 T2025.0 (2.6 s, 67
+# km/h) and T6041.4 (1.4 s, 50 km/h) are the counter-cases: 1.27e-3 s removed, all of it toward the factory centre.
+# LANE_ONESIDE_GATE (SHIPPED OFF: log only, steering bit-identical): True multiplies the lane-centre terms
+# (_lane_center: proportional, integral, own-offset and fit parts; the anticipation / entry-lead parts are the plan's
+# and stay) by the flag's weight - 0 at once while latched, back to 1 over 1.5 s - and holds the lane-centre learning
+# states while latched (the model's lines are the wrong ones). Removes authority only. Kill: LANE_ONESIDE_LOG = False
+# (no flag computed, fields False / NaN); LANE_ONESIDE_GATE = False (shipped).
+LANE_ONESIDE_LOG = True
+LANE_ONESIDE_GATE = False
 # Phase 105 (report 140): no learning while a hand is on the wheel. Of the lateral states only two LEARN from where the
 # car is: the lane-centre integral (_lc_i, Phase 77) and the Phase 83 'usual spot' average (_lc_usual). Both ran on with a
 # hand resting below the EPS press threshold and learnt the driver's push as road bias / as the usual spot (b0-b6
@@ -695,6 +715,7 @@ class Controls(ControlsExt):
     self._hlg_low = 10 ** 6     # Phase 115: frames since lane_min was below HAND_LANE_GAP_LM
     self._hlg_quiet = 0         # Phase 115: frames with the hand under HAND_LANE_GAP_OFF_TQ
     self.steer_flags = 0                         # Phase 46: STEER_FLAG_* of the last frame
+    self.lane_oneside = LaneOneSideGate(DT_CTRL)  # Phase 130: factory-camera one-sided mismatch flag (log only as shipped)
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -772,6 +793,9 @@ class Controls(ControlsExt):
     usual = getattr(self, "_lc_usual", None); wa = getattr(self, "_lc_wa", 1.0); seen = False; w_i = 0.0
     n_us = getattr(self, "_lc_usual_n", 0)
     frozen = LEARN_FREEZE_HANDS and getattr(self, "_learn_frozen", False)   # Phase 105
+    os_gate = getattr(self, "lane_oneside", None) if (LANE_ONESIDE_GATE and LANE_ONESIDE_LOG) else None   # Phase 130
+    os_g = os_gate.weight if os_gate is not None else 1.0                    # (1.0 as shipped: the gate is off)
+    frozen = frozen or (os_gate is not None and os_gate.latched)             # the model's lines are the wrong ones
     if usable_ctx and LANE_CENTER_WEIGHT > 0.0 and math.isfinite(v):
       dist = float(_clip(v * LANE_CENTER_T_S, LANE_CENTER_L_M[0], LANE_CENTER_L_M[1]))
       pv = mf.lane_preview(dist)
@@ -836,7 +860,26 @@ class Controls(ControlsExt):
     if not (math.isfinite(p) and math.isfinite(integ) and math.isfinite(pe) and math.isfinite(pf)):
       p = integ = pe = pf = 0.0
     self._lc_p, self._lc_i, self._lc_e, self._lc_f = p, integ, pe, pf
+    if os_g < 1.0:
+      return os_g * (p + integ + pe + pf)   # Phase 130 gate (shipped off)
     return p + integ + pe + pf
+
+  def _lane_oneside_update(self, model_v2):
+    """Phase 130: one 100 Hz step of the factory-camera one-sided mismatch flag (model inner lines at the car against
+    carStateSP.fcamLane*)."""
+    if not LANE_ONESIDE_LOG:
+      return
+    if not hasattr(self, "lane_oneside"):   # (instances built without __init__, e.g. test harnesses)
+      self.lane_oneside = LaneOneSideGate(DT_CTRL)
+    nan = float('nan')
+    try:
+      lls = model_v2.laneLines; pb = model_v2.laneLineProbs; sd = model_v2.laneLineStds
+      yl, yr = float(lls[1].y[0]), float(lls[2].y[0])
+      pl, pr, sl, sr = float(pb[1]), float(pb[2]), float(sd[1]), float(sd[2])
+    except (IndexError, AttributeError, TypeError, ValueError):
+      yl = yr = pl = pr = sl = sr = nan
+    fl, fr, ql, qr = self.get_fcam_lines(self.sm)
+    self.lane_oneside.update(yl, yr, pl, pr, sl, sr, fl, fr, ql, qr)
 
   def _entry_lead(self, mf, CS, k_action, usable_ctx):
     """Phase 78: curvature that starts the wheel ENTRY_LEAD_S earlier while a curve builds up (see ENTRY_LEAD_*)."""
@@ -1053,6 +1096,7 @@ class Controls(ControlsExt):
     model_v2 = self.sm['modelV2']
     mf = self._model_frame(model_v2)    # per-model-frame derived values (see _ModelFrame)
     turn_exit = self._turn_exit_update(self.curvature, mf.fallback)   # Phase 56
+    self._lane_oneside_update(model_v2)   # Phase 130 (log only as shipped)
 
     # curveSpeedAdvisory: EMA-filtered ratio of predicted v²·κ at 1.5 s
     # lookahead to LAT_ACCEL_ENVELOPE. Updated every frame (cheap) so the
@@ -1419,6 +1463,12 @@ class Controls(ControlsExt):
     cs.laneDropout = bool(self.lane_dropout)   # Phase 39
     cs.steerCmdGapDeg = float(CC.actuators.steeringAngleDeg - CS.steeringAngleDeg) if self.CP.steerControlType == car.CarParams.SteerControlType.angle else 0.0
     cs.steerFlags = int(self.steer_flags)   # Phase 46
+    _os = getattr(self, "lane_oneside", None)   # Phase 130
+    if LANE_ONESIDE_LOG and _os is not None:
+      cs.laneOneSide = bool(_os.latched)
+      cs.laneOneSideErrLeftM, cs.laneOneSideErrRightM = float(_os.err_l), float(_os.err_r)
+    else:
+      cs.laneOneSideErrLeftM = cs.laneOneSideErrRightM = float('nan')
     cs.longControlState = self.LoC.long_control_state
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)

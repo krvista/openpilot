@@ -22,6 +22,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
+from openpilot.selfdrive.controls.lib.desire_helper import SoftLaneChangePush
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
@@ -200,6 +201,7 @@ class Car:
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
 
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
+    self.lc_soft_push = SoftLaneChangePush()   # i6n Phase 128
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.experimental_mode = self.params.get_bool("ExperimentalMode")
@@ -237,6 +239,17 @@ class Car:
     CS_SP.handFlags = (int(getattr(self.CI.CC, 'hand_flags', 0)) | ((1 << 2) if 1 <= _hod <= 4 else 0)) & 0xFF
     # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), read by MADS
     CS_SP.escModeSta = max(-1, min(15, int(getattr(self.CI.CS, 'esc_mode', -1))))
+    # i6n Phase 128: a soft push toward the blinker side at the carState rate, for the desire helper (20 Hz)
+    CS_SP.laneChangeSoftPush = self.lc_soft_push.update(bool(CS.leftBlinker), bool(CS.rightBlinker), float(CS.steeringTorque))
+    # i6n Phase 130: the factory camera's lane lines (input only; qualities -1 = unknown), read by controlsd for its
+    # log-only one-sided mismatch flag
+    _fl, _fr, _ql, _qr = getattr(self.CI.CS, 'fcam_lines', (0.0, 0.0, -1, -1))
+    CS_SP.fcamLaneLeftM, CS_SP.fcamLaneRightM = float(_fl), float(_fr)
+    CS_SP.fcamLaneQualLeft, CS_SP.fcamLaneQualRight = max(-1, min(7, int(_ql))), max(-1, min(7, int(_qr)))
+    # i6n Phase 131: the MDPS zero offset learned this ignition (log only)
+    _b, _n, _ok = getattr(self.CI.CS, 'mdps_zero', (0.0, 0, False))
+    CS_SP.mdpsZeroOffsetDeg, CS_SP.mdpsZeroOffsetN = float(_b), max(0, min(int(_n), 2 ** 32 - 1))
+    CS_SP.mdpsZeroOffsetValid = bool(_ok)
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
