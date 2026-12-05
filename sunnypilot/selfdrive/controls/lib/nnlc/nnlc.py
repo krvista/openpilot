@@ -31,12 +31,23 @@ def roll_pitch_adjust(roll, pitch):
   return roll * math.cos(pitch)
 
 
+# Integrator value to start from the first time NNLC runs in a controlsd process (torque space, + = right, as logged in
+# controlsState.lateralControlState.torqueState.i). WK2 drivelog 7e-9b: on warm hands-off straights the torque the car
+# needs follows roll with the NN's own slope (needed 0.048-0.066 vs NN f 0.059-0.065 per deg of roll) but sits a
+# roll-independent 0.13-0.14 to the right of the NN, which the integrator carries (i +0.11..+0.16, slope -0.01/deg).
+# It starts at 0 and needs ~2 min of lateral to get there: pressed 15-18% in the first 60 s vs 5-8% after (G, I).
+# Roll is already converged when lateral first engages (1.5-3.5 deg). 0.12 is below every group's warm median.
+NNLC_INTEGRATOR_SEED = {'JEEP_GRAND_CHEROKEE_2019': 0.12}
+
+
 class NeuralNetworkLateralControl(LatControlTorqueExtBase):
   def __init__(self, lac_torque, CP, CP_SP, CI):
     super().__init__(lac_torque, CP, CP_SP, CI)
     self.params = Params()
     self.enabled = self.params.get_bool("NeuralNetworkLateralControl")
     self.has_nn_model = CP_SP.neuralNetworkLateralControl.model.path != MOCK_MODEL_PATH
+    self.integrator_seed = NNLC_INTEGRATOR_SEED.get(str(CP.carFingerprint), 0.)
+    self.integrator_seeded = False
 
     # NN model takes current v_ego, lateral_accel, lat accel/jerk error, roll, and past/future/planned data
     # of lat accel and roll
@@ -85,8 +96,8 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
                                              FRICTION_THRESHOLD, self.torque_params)
 
   def update_output_torque(self, CS):
-    freeze_integrator = self._steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
-    self._output_torque = self._pid.update(self._pid_log.error,
+    freeze_integrator = self._steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5 or self.lac_torque.driver_steering(CS)
+    self._output_torque = self._pid.update(self._pid_log.error * getattr(self.lac_torque, 'release_blend', 1.0),  # override blend, see LatControl
                                            feedforward=self._ff,
                                            speed=CS.vEgo,
                                            freeze_integrator=freeze_integrator)
@@ -94,6 +105,12 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
   def update_neural_network_feedforward(self, CS, params, calibrated_pose) -> None:
     if not self._nnlc_enabled:
       return
+
+    if not self.integrator_seeded:
+      # once per process, on the shared torque PID; never reset afterwards (LatControl.reset leaves i alone)
+      self.integrator_seeded = True
+      if self.integrator_seed:
+        self._pid.i = self.integrator_seed
 
     self.update_feedforward_torque_space(CS)
 
@@ -152,7 +169,9 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
 
     # compute feedforward (same as nn setpoint output)
     friction_input = self.update_friction_input(self._setpoint, self._measurement)
-    nn_input = [CS.vEgo, self._desired_lateral_accel, friction_input, roll] \
+    # the NN's error input is a correction against the error like P: it yields with it during a driver override
+    ff_friction_input = self.update_friction_input(self._setpoint, self._measurement, self.lac_torque.error_ff_blend())
+    nn_input = [CS.vEgo, self._desired_lateral_accel, ff_friction_input, roll] \
                + past_lateral_accels_desired + future_planned_lateral_accels \
                + past_rolls + future_rolls
     self._ff = self.model.evaluate(nn_input)

@@ -67,6 +67,9 @@ class LatControlTorque(LatControl):
 
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION
+
+    self.update_release_blend(CS)  # error-term weight around driver overrides, see LatControl
+
     if not active:
       output_torque = 0.0
       pid_log.active = False
@@ -97,10 +100,10 @@ class LatControlTorque(LatControl):
       # latAccelOffset corrects roll compensation bias from device roll misalignment relative to car roll
       ff -= self.torque_params.latAccelOffset
       # TODO jerk is weighted by lat_delay for legacy reasons, but should be made independent of it
-      ff += get_friction(error, lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
+      ff += get_friction(error * self.error_ff_blend(), lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
 
-      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
-      output_lataccel = self.pid.update(pid_log.error,
+      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5 or self.driver_steering(CS)
+      output_lataccel = self.pid.update(pid_log.error * self.release_blend,
                                        -measurement_rate,
                                         feedforward=ff,
                                         speed=CS.vEgo,

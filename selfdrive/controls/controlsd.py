@@ -11,6 +11,11 @@ from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
+from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, read_camera_offset, read_enabled as curve_centering_enabled
+from openpilot.selfdrive.controls.lib.curve_exit_lead import CurveExitLead
+from openpilot.sunnypilot.livedelay.helpers import get_model_lat_lead
+from openpilot.selfdrive.controls.lib.low_speed_reengage import LowSpeedReengage, read_toggle as read_low_speed_reengage, \
+                                                               default_state_path as low_speed_state_path
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -50,10 +55,15 @@ class Controls(ControlsExt):
     self.steer_limited_by_safety = False
     self.curvature = 0.0
     self.desired_curvature = 0.0
+    self.lat_active_prev = False
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
 
+    self.curve_centering = CurveCentering(curve_centering_enabled(self.params), read_camera_offset(self.params))
+    self.curve_exit_lead = CurveExitLead(curve_centering_enabled(self.params, "CurveExitLead"))
+    self.car_fingerprint = str(self.CP.carFingerprint)
+    self.low_speed_reengage = LowSpeedReengage(self.CP, read_low_speed_reengage(self.params), low_speed_state_path())
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
@@ -106,13 +116,31 @@ class Controls(ControlsExt):
     CC.enabled = self.sm['selfdriveState'].enabled
 
     # Check which actuators can be enabled
-    standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
+    # minSteerSpeed hysteresis: EPS units with a high minimum steer speed keep assisting
+    # below that speed once torque is already flowing (Chrysler HIGHER_MIN_STEERING_SPEED
+    # EPS engages at 17.5 m/s but holds assist on the way down — "17 on the way up, 13 on
+    # the way down once engaged" per opendbc, and the carcontroller already holds the LKAS
+    # bit to minSteerSpeed - 3). Cutting latActive exactly at minSteerSpeed removes all
+    # steering torque in a single step mid-corner (drivelog: 32/32 cuts at exactly
+    # minSteerSpeed, up to saturated torque). Once lateral is active, hold it down to
+    # minSteerSpeed - 3.0 (stays above the carcontroller's LKAS-bit drop at -3.5 so the
+    # wind-down happens while the EPS still accepts torque). Entry is unchanged.
+    # Hold floor widened from -2.5 after 21 WK2 routes on the -2.5 build: 12,121 assisted frames in
+    # [-2.5, 0) with EPS motor torque tracking the command (corr 0.82, gain 80% of
+    # >= minSteerSpeed), and 89 ramp-band frames in [-3.0, -2.5) with corr 0.93 / gain
+    # 100%; the only steer faults coincided with driver override, not low-speed torque.
+    # Since then LowSpeedReengage owns both speeds and searches for the lowest the EPS accepts (see low_speed_reengage.py).
+    min_lat_speed = self.low_speed_reengage.min_lat_speed(CS.vEgo)
+    standstill = abs(CS.vEgo) <= min_lat_speed or CS.standstill
 
     # Get which state to use for active lateral control
     _lat_active = self.get_lat_active(self.sm)
 
     CC.latActive = _lat_active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                    (not standstill or self.CP.steerAtStandstill)
+    self.lat_active_prev = CC.latActive
+    self.low_speed_reengage.update(CC.latActive, CS.vEgo, CS.steerFaultTemporary or CS.steerFaultPermanent, CS.steeringPressed,
+                                   self.sm['carOutput'].actuatorsOutput.torque, CS.steeringTorqueEps, CS.steeringTorque)
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and \
                     (self.CP.openpilotLongitudinalControl or not self.CP_SP.pcmCruiseSpeed)
 
@@ -138,7 +166,10 @@ class Controls(ControlsExt):
     if self.sm.valid['lateralManeuverPlan']:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
-      new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
+      curve_centering = self.curve_centering.update(CC.latActive, model_v2, self.sm.updated['modelV2'], CS)
+      model_curvature = self.curve_exit_lead.update(model_v2, CS.vEgo, model_v2.action.desiredCurvature,
+                                                    self.lat_delay + get_model_lat_lead(self.car_fingerprint, CS.vEgo))  # as modeld
+      new_desired_curvature = model_curvature + curve_centering if CC.latActive else self.curvature
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     lat_delay = self.sm["liveDelay"].lateralDelay + LAT_SMOOTH_SECONDS
 
@@ -146,7 +177,7 @@ class Controls(ControlsExt):
     steer, steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                        self.steer_limited_by_safety, self.desired_curvature,
                                                        self.calibrated_pose, curvature_limited, lat_delay)
-    actuators.torque = float(steer)
+    actuators.torque = float(steer) * self.low_speed_reengage.torque_scale  # 1 except just after a low-speed entry
     actuators.steeringAngleDeg = float(steeringAngleDeg)
     # Ensure no NaNs/Infs
     for p in ACTUATOR_FIELDS:
@@ -171,7 +202,13 @@ class Controls(ControlsExt):
       CC.angularVelocity = self.calibrated_pose.angular_velocity.xyz.tolist()
 
     CC.cruiseControl.override = CC.enabled and not CC.longActive and (self.CP.openpilotLongitudinalControl or not self.CP_SP.pcmCruiseSpeed)
-    CC.cruiseControl.cancel = CS.cruiseState.enabled and (not CC.enabled or not self.CP.pcmCruise)
+    # Suppress cancel during the boot window while selfdrived is not yet engageable. If the user
+    # enables ACC before openpilot finishes initializing, an immediate cancel spam can put some ACC
+    # ECUs (e.g. Chrysler/Jeep) into a hard fault that survives until ignition cycle. Time-bounded
+    # to the first 10 s so a mid-drive NO_ENTRY condition (engageable=False) can never suppress the
+    # cancel that keeps the car's cruise state in sync with openpilot.
+    CC.cruiseControl.cancel = (CS.cruiseState.enabled and (not CC.enabled or not self.CP.pcmCruise)
+                               and (self.sm['selfdriveState'].engageable or self.sm.frame * DT_CTRL > 10.))
     CC.cruiseControl.resume = CC.enabled and CS.cruiseState.standstill and not self.sm['longitudinalPlan'].shouldStop
 
     hudControl = CC.hudControl
@@ -238,6 +275,9 @@ class Controls(ControlsExt):
       CC, lac_log = self.state_control()
       self.publish(CC, lac_log)
       self.get_params_sp(self.sm)
+      if self.sm.frame % 500 == 0:  # follow a CameraOffset change in Settings, as modeld does
+        self.curve_centering.set_camera_offset(read_camera_offset(self.params))
+        self.low_speed_reengage.enabled = read_low_speed_reengage(self.params)
       self.run_ext(self.sm, self.pm)
       rk.monitor_time()
 
