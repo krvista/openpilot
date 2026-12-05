@@ -13,8 +13,8 @@ def test_model_lat_lead_only_for_listed_cars():
 
 
 def test_model_lat_lead_by_speed():
-  # 0.24 s up to 56 km/h, down to 0.12 s at 66, held to 80, none from 95 km/h; linear in between
-  for kph, lead in ((0., 0.24), (48., 0.24), (56., 0.24), (61., 0.18), (66., 0.12), (72., 0.12), (80., 0.12), (87.5, 0.06),
+  # 0.12 s up to 80 km/h, none from 95 km/h; linear in between
+  for kph, lead in ((0., 0.12), (48., 0.12), (56., 0.12), (61., 0.12), (66., 0.12), (72., 0.12), (80., 0.12), (87.5, 0.06),
                     (95., 0.), (130., 0.)):
     assert abs(get_model_lat_lead(WK2, kph / 3.6) - lead) < 1e-9
   leads = [get_model_lat_lead(WK2, v / 10.) for v in range(400)]

@@ -26,10 +26,12 @@ from openpilot.common.params import Params
 # 7e-94 through a plant fitted per speed band, with only the model plan as look-ahead (curve lat-accel error rms at
 # lead 0 / 0.12 / 0.24 / 0.40 s): 48-56 km/h 0.149 / 0.141 / 0.135 / 0.130, 56-63 km/h 0.190 / 0.186 / 0.181 / 0.173,
 # 63-95 km/h flat (0.083-0.098 at every lead). Gains, D, jerk feedforward and pre-ramping did nothing there. So
-# the lead is longer at low speed; 0.24 s keeps the added overshoot small (48-56 km/h: 8.0% -> 9.1% of curve time).
+# 0.24 s below 56 km/h was tried (2004f4b) and taken back: drivelog 9c-a1 (0ad57fed3) had a self-excited 0.5 Hz weave
+# at 55 km/h with lead 0.24 (model request 6x the lane-line curvature, 1.4 deg at the wheel), against a replay-only
+# gain of 3-4%. Back to 0.12 s up to 80 km/h.
 # Per car: (speed breakpoints m/s, lead s), linear in between.
 MODEL_LAT_LEAD = {
-  'JEEP_GRAND_CHEROKEE_2019': ([56. / 3.6, 66. / 3.6, 80. / 3.6, 95. / 3.6], [0.24, 0.12, 0.12, 0.]),
+  'JEEP_GRAND_CHEROKEE_2019': ([80. / 3.6, 95. / 3.6], [0.12, 0.]),
 }
 
 
