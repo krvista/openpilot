@@ -72,6 +72,7 @@ Saved (carState-rate grid, T relative to the first log message):
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
 import glob
+import os
 import sys
 import warnings
 
@@ -82,6 +83,9 @@ from openpilot.tools.lib.logreader import LogReader
 VERSION = 11
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
+
+
+MIN_FREE_MB = 100   # refuse to write an npz with less free space than this (a route npz is 30-65 MB, compressed in memory first)
 
 
 def _s14(raw):
@@ -411,7 +415,20 @@ def main(r, out, log_dir=LOG_DIR):
   d = ex.result()
   if d is None:
     print(f"== {r}: no carState"); return
-  np.savez_compressed(out, **d)
+  # write to a temporary file and rename it, so a full disk never leaves a truncated npz under the real name
+  # (route cb, 12-07: 25 fields lost when the disk filled during the write); refuse to start below MIN_FREE_MB
+  import shutil
+  free_mb = shutil.disk_usage(os.path.dirname(os.path.abspath(out)) or ".").free / 2**20
+  if free_mb < MIN_FREE_MB:
+    raise SystemExit(f"== {r}: only {free_mb:.0f} MB free (< {MIN_FREE_MB}), not writing {out}")
+  tmp = out + ".tmp.npz"
+  try:
+    np.savez_compressed(tmp, **d)
+    os.replace(tmp, out)
+  except BaseException:
+    if os.path.exists(tmp):
+      os.remove(tmp)
+    raise
   print(f"== {r}: {len(d['T']) / 6000:.1f} min, commit {ex.commit} ({ex.build['branch']}, dirty {ex.build['dirty']}), "
         f"segments {len(ex.segs)} (truncated {ex.seg_err}), lat active {np.mean(d['lat']) * 100:.0f}%, events {len(d['events'])}")
 

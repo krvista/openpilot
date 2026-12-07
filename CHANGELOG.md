@@ -5,6 +5,7 @@ i6nv3 (Ioniq 6 N, CCNC 각도 제어) — 2026-09-11, sunnypilot hkg-angle-steer
 * latcontrol 7a 곡률 트림: 7a-6 데드밴드·누설(Params LatFbTrim7a6), 7a-7 30 km/h 미만 통과(저속 EPS 데드밴드에 감기지 않게), 7c 진입 보조 하한 정렬
 * Phase 39a/39b: 45 km/h 이하 놓은 뒤 권한 회복 0.004→0.012/프레임, 40 km/h 이하 얹은 손 양보 시작 30→60 Nm (실차: 놓은 뒤 갭>3° 68→36 %, 잡기 절반)
 * Phase 40: MDPS 가 요청 속도만 따르는 특성에 맞춘 정지 킥 — 1.5° 를 0.1 s 스텝 뒤 1 °/s 복귀, 에피소드당 4회 (Kill: STALL_KICK_AMPLITUDE_DEG=0)
+* 도구 (12-07, t180, 보고서 §158): route_extract.py 가 npz 를 임시 파일에 쓴 뒤 이름을 바꾸고, 남은 공간이 100 MB 미만이면 쓰지 않음 — 디스크가 가득 차 cb npz 가 필드 25 개를 잃은 채 저장된 문제. 조향 코드 변경 없음. ca·cb 첫 주행 점검 결과는 보고서 §158.
 * Phase 131 (12-05, t174, 보고서 §152): **MDPS 영점 차이 b 를 시동마다 학습해 기록 — 기록만(송신 각도 그대로).**
   - 배경: MDPS 는 자기 각도(STEERING_ANGLE_2)에 맞추는데 op 는 조향각 센서 기준으로 요청을 만든다. 그래서 두 센서의 영점 차이가 직선 곡률 치우침이 된다.
   - 계산: b = 중앙값(STEERING_ANGLE_2 − steeringAngleDeg + 0.004 × steeringTorque).
