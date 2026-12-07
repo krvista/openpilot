@@ -64,6 +64,8 @@ Saved (carState-rate grid, T relative to the first log message):
   v10 (11-30, t143): hod = the car's capacitive hands-on detection, HOD_FD_01_100ms (0x208 = 520, 16 bytes, ECAN bus 1,
   200 ms, factory STD DB) HOD_Dir_Status = byte 10 bits 0-2: 0 hands off, 1 touch soft, 2 touch strong, 3 grip soft,
   4 grip strong, 7 invalid; -1 before the first message. (The DBC's 0x2AF HOD message is a wrong address: never on any bus.)
+  v12 (12-07, t180): wiper = CCNC_WIPER (0x35C, ECAN) FRONT_WIPER_ON, byte 18 bit 0 (the Phase 37a rain-mode input; -1 = no
+  message); the car controller's debounced rain_active / rain_w are not logged - reconstruct them from it.
   v11 (12-05, t174 Phases 130 / 131, log only): os_flag = controlsState.laneOneSide (the factory-camera one-sided mismatch
   flag), os_el / os_er = laneOneSideErrLeftM / RightM (model minus factory line at the car, m; NaN = not comparable);
   mdps_b / mdps_b_n / mdps_b_ok = carStateSP.mdpsZeroOffsetDeg / N / Valid (the MDPS zero offset learned this ignition).
@@ -80,7 +82,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 11
+VERSION = 12
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -146,6 +148,7 @@ class Extractor:
     self.segs, self.seg_err = [], []
     self.pose, self.lln, self.enc = [], [], []   # v9
     self.hod = []   # v10
+    self.wiper = []   # v12
     self.passive = False
     self.events = []; self.prev_ev = set()
     self.t0 = None; self.commit = ""
@@ -293,6 +296,8 @@ class Extractor:
           self.lamp.append((t, (c.dat[11] >> 5) & 1, (c.dat[11] >> 7) & 1))
         elif c.address == 0x208 and c.src == 1 and len(c.dat) >= 11:
           self.hod.append((t, c.dat[10] & 7))
+        elif c.address == 0x35C and c.src == 1 and len(c.dat) >= 19:   # v12 CCNC_WIPER
+          self.wiper.append((t, c.dat[18] & 1))
       if nrej:
         self.rj.append((t, nrej))
     elif w == "sendcan":
@@ -384,6 +389,7 @@ class Extractor:
       vid_frame=res(self.enc, 3, -1.0, kind="since").astype(np.int64), vid_t=res(self.enc, 4, -1.0, kind="since"),
       # v10
       hod=res(self.hod, 1, -1.0, kind="since").astype(np.int64),
+      wiper=res(self.wiper, 1, -1.0, kind="since").astype(np.int64),
       # v11
       os_flag=res(ct, 5, kind="hold") > 0.5, os_el=res(ct, 6, kind="hold"), os_er=res(ct, 7, kind="hold"),
       mdps_b=res(sp, 5, kind="hold"), mdps_b_n=res(sp, 6, kind="hold").astype(np.int64), mdps_b_ok=res(sp, 7, kind="hold") > 0.5,

@@ -540,6 +540,33 @@ class CarControllerParams:
   MATCH_HANDOVER_MIN_DEG    = 3.0          # |request|: a real corner, not near straight
   MATCH_HANDOVER_MIN_KPH    = 15.0
   MATCH_HANDOVER_RATE       = 0.12         # message gain rise per frame (vs the 37a cap 0.04 ... 0.012)
+  # Phase 133 (report §159, t181 / t182; rain routes cc 12-07 07:44, cd 12-07 19:59 KST): RAIN-SCALED CLIMB-BACKS. The
+  # Phase 37a rain mode tightens the normal gain ramp (ACIGAIN_RATE_UP_CAP_RAIN_V, blended by the wiper weight rain_w),
+  # but the overlay climb-backs - Phase 104 lead / aftermath / climb back, 106 press-fade climb back, 108 handover, 111 /
+  # 129 early-yield release, 112 / 114 / 122 lane-change hold returns, 121 / 124 aftermaths - climb at the fixed
+  # ACIGAIN_RATE_UP_CAP_V[0] (0.04 / frame), FAST_RETURN_GAIN_RATE and MATCH_HANDOVER_RATE, so in rain 22-26 % of the
+  # message-gain rise (50 ms windows) came back above the rain cap (cd 20:15:00, 64 km/h: logged 0.11 -> 0.59 in 0.12 s
+  # under a 210-380 Nm hand). Now, with rain_w >= RAIN_CLIMB_MIN_W, the message gain rises per frame no more than: in a
+  # Phase 108 handover frame MATCH_HANDOVER_RATE + rain_w x (MATCH_HANDOVER_RATE_RAIN - it); in a Phase 104 lead frame
+  # FAST_RETURN_GAIN_RATE + rain_w x (min(it, rain table at v) - it); otherwise climb_cap = 0.04 + rain_w x (interp(v,
+  # ACIGAIN_RATE_UP_CAP_SPEEDS_KPH, ACIGAIN_RATE_UP_CAP_RAIN_V) - 0.04) - never below the normal path's own rain-blended
+  # 37a cap (that ramp is not slowed). It is one limit on the message gain after every overlay, not a rate change inside
+  # each one: changing the rates inside the machines moved their end decisions (a Phase 104 lead caught up earlier, a
+  # Phase 129 peak hold restarted later) and in replay gave a hand more gain than HEAD in 63 strict frames (cc 11, cd 52);
+  # as a final min() the gain is never above HEAD's in any frame and every phase machine, the wire and the Phase 108
+  # arming run exactly as before. Descents pass unchanged. The step is rounded to the 0.004 grid as the normal path rounds
+  # its own (a rate just under a grid step keeps that step), so in the rain_w decay after rain mode ends (tau 10 s) it no
+  # longer acts below rain_w ~0.06-0.1 (~25 s); below RAIN_CLIMB_MIN_W (~70 s; the decay never reaches 0 exactly) it is
+  # off. Dry (rain_w < RAIN_CLIMB_MIN_W) is bit-identical to before.
+  # Replay (t182, real CarController open loop): cc / cd gain rise above the rain cap 25.5 / 26.0 % -> 2.2 / 3.4 % (the
+  # rest is the Phase 108 handover at its rain rate 0.06; 0.0 % without it); strict frames 137245, 0 with more gain or
+  # gain x |wire - wheel| than HEAD, 0 frames above HEAD at all, wire identical; Phase 108 arms 17 / 32 = HEAD; time to
+  # gain 0.9 after a let-go in rain p50 / p90 cc 0.18 / 1.28 -> 0.20 / 3.12 s, cd 0.43 / 2.02 -> 0.49 / 2.04 s; cc 0
+  # frames differ at rain_w < 0.1; dry routes ca, cb, c4, c7 bit-identical. (Note, unchanged here: dry at >= 60 km/h the
+  # same climb-backs bypass the speed-tapered dry cap 0.04 -> 0.012 in the same way.) Kill: RAIN_CLIMB_SCALE = False.
+  RAIN_CLIMB_SCALE          = True
+  MATCH_HANDOVER_RATE_RAIN  = 0.06
+  RAIN_CLIMB_MIN_W          = 1e-3         # rain_w below this counts as dry for the limit (the decay never reaches 0)
   # Phase 121 (report t169; c6 22:30:36 / 22:32:26, c8 01:45:54): END THE ANGLE-PASSIVE LATCH EARLY ON A CLEAN CORNER
   # LET-GO. The Phase 6d / 14-1 latch (entered at |wheel| >= 40 deg with driver_pressed, or a <= 30 km/h opposing push)
   # exits only after ANGLE_PASSIVE_EXIT_FRAMES with no driver_pressed and < 260 Nm, so for >= 0.5 s after a clean let-go

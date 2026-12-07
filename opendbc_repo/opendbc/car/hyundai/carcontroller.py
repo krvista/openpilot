@@ -710,6 +710,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ant_sh_ref = 0.0
     self.rain_active = False
     self.rain_w = 0.0
+    # Phase 133: rain-scaled climb limit on the message gain (values.py RAIN_CLIMB_SCALE)
+    self.climb_cap = CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]   # overlay climb-backs (0.04 dry)
+    self.fr_gain_rate = CarControllerParams.FAST_RETURN_GAIN_RATE    # Phase 104 lead frames
+    self.mh_rate = CarControllerParams.MATCH_HANDOVER_RATE           # Phase 108 handover frames
+    self.climb_floor = CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]  # the normal path's own 37a cap (never limited)
+    self.rain_lim_last = 0.0      # the message gain sent last frame (0 when the wire was passive)
+    self.rain_lim_on = False      # the limit bound this frame
     # Phase 28 (0x41 yank fix): override-episode memory + anchor-recency +
     # re-arm edge for the release re-anchor / boost hold-off.
     self.reanchor_arm = 0
@@ -902,6 +909,46 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     pulse = self._lfa_hold_pulse()
     self.lfa_handoff_tries += pulse
     return pulse
+
+  def _rain_climb_rates(self, v_kph: float) -> None:
+    """Phase 133 (values.py RAIN_CLIMB_SCALE): this frame's climb rates of the message gain in rain. climb_cap = 0.04 +
+    rain_w x (the rain table at v - 0.04) for the overlay climb-backs, the Phase 104 lead rate toward min(itself, the rain
+    table), the Phase 108 rate toward MATCH_HANDOVER_RATE_RAIN, and climb_floor = the normal path's own 37a cap (dry taper
+    blended to the rain table, as gain_kw), which the limit never goes below. With rain_w below RAIN_CLIMB_MIN_W (the
+    10 s decay after rain never reaches 0 exactly) or the kill switch: the dry constants."""
+    P = CarControllerParams
+    up0, fr0, mh0 = P.ACIGAIN_RATE_UP_CAP_V[0], P.FAST_RETURN_GAIN_RATE, P.MATCH_HANDOVER_RATE
+    w = self.rain_w
+    if not P.RAIN_CLIMB_SCALE or not (w >= P.RAIN_CLIMB_MIN_W) or not math.isfinite(v_kph):
+      self.climb_cap, self.fr_gain_rate, self.mh_rate, self.climb_floor = up0, fr0, mh0, up0
+      return
+    w = min(w, 1.0)
+    rc = float(_interp(v_kph, P.ACIGAIN_RATE_UP_CAP_SPEEDS_KPH, P.ACIGAIN_RATE_UP_CAP_RAIN_V))
+    rd = float(_interp(v_kph, P.ACIGAIN_RATE_UP_CAP_SPEEDS_KPH, P.ACIGAIN_RATE_UP_CAP_V))
+    self.climb_cap = min(up0, up0 + w * (rc - up0))
+    self.fr_gain_rate = min(fr0, fr0 + w * (min(fr0, rc) - fr0))
+    self.mh_rate = min(mh0, mh0 + w * (P.MATCH_HANDOVER_RATE_RAIN - mh0))
+    self.climb_floor = rd + w * (rc - rd)
+
+  def _rain_climb_limit(self, gain_tx, wire_active: bool):
+    """Phase 133: the message gain rises no faster than this frame's rain rate above the gain sent last frame: the
+    Phase 108 rate in a handover frame, the Phase 104 lead rate in a lead frame, climb_cap otherwise, never below the
+    normal path's own cap (also in a lead frame, which keeps the limit continuous as rain_w falls; in full rain the
+    lead rate and that cap are equal). The step is rounded to the 0.004 grid as the normal path rounds its own step, so
+    a rate just under a grid step keeps that step. Only min(gain, ...): never above the gain without it, descents pass,
+    and no controller state reads it back (every phase machine runs exactly as without it). Dry (rain_w below
+    RAIN_CLIMB_MIN_W) or the kill switch: the gain as is."""
+    out = gain_tx
+    self.rain_lim_on = False
+    if (gain_tx is not None and wire_active and CarControllerParams.RAIN_CLIMB_SCALE
+        and self.rain_w >= CarControllerParams.RAIN_CLIMB_MIN_W):
+      r = self.mh_rate if self.mh_on else (self.fr_gain_rate if self.fr_on else self.climb_cap)
+      r = max(r, self.climb_floor)
+      lim = round((self.rain_lim_last + r) / 0.004) * 0.004
+      if lim < gain_tx:
+        out, self.rain_lim_on = max(lim, 0.0), True
+    self.rain_lim_last = out if (out is not None and wire_active) else 0.0
+    return out
 
   @staticmethod
   def _lc_hold_step(st, press: bool, letgo: bool, blinker_on: bool, v_kph: float, gain, active: bool, ok: bool, xt=None,
@@ -1609,6 +1656,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.rain_active = False
     _rt = CarControllerParams.RAIN_RAMP_UP_TAU_S if self.rain_active else CarControllerParams.RAIN_RAMP_DN_TAU_S
     self.rain_w += (DT_CTRL / (_rt + DT_CTRL)) * ((1.0 if self.rain_active else 0.0) - self.rain_w)
+    self._rain_climb_rates(v_ego_safe * CV.MS_TO_KPH)   # Phase 133
     # Phase 30: frames since driver torque was last at/above the fire level —
     # the one-shot dump only makes sense at the release edge.
     self.frames_since_drv_release = (0 if driver_tq >= CarControllerParams.REANCHOR_FIRE_NM
@@ -3294,6 +3342,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         if gain_tx <= self.lsg_after_cap + 1e-9:
           self.lsg_after_cap = None if not (self.lsg_after_armed or self.lsg_after_left > 0) else self.lsg_after_cap
         gain_tx = min(gain_tx, self.lsg_after_cap) if self.lsg_after_cap is not None else gain_tx
+    # Phase 133 (report §159, t182): in rain the message gain climbs back no faster than the rain-scaled rate (every
+    # overlay climb-back above: Phase 104 / 106 / 108 / 111 / 112 / 114 / 121 / 122 / 124 / 129). Kill: RAIN_CLIMB_SCALE = False.
+    gain_tx = self._rain_climb_limit(gain_tx, bool(ccnc_lka_alt and wire_active))
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))

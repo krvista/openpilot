@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import os
 import time
 import threading
@@ -90,6 +91,14 @@ HAND_GAP_SAT_EXEMPT = True
 HAND_GAP_SAT_HOLD_S = 0.5
 HAND_GAP_SAT_MAX_ACCEL = 2.9     # m/s2, below MAX_LATERAL_ACCEL_NO_ROLL (3.0, drive_helpers)
 SF_HAND_GAP = 1 << 29            # opendbc hyundai carcontroller.py SF_HAND_GAP (carStateSP.steerFlags)
+# Phase 134 (report §159, t182; route cc 12-07 08:14:55 KST): the lane-dropout prompt ("Lane Lines Lost") is not shown
+# while the driver is clearly steering: column torque |carState.steeringTorque| >= LANE_DROPOUT_HAND_NM now, or an EPS
+# press (steeringPressed) within the last LANE_DROPOUT_HAND_HOLD_S. Display only: controlsd's latch, controlsState.
+# laneDropout and the steering are untouched (the latch itself already ends on a press). No HOD input. Kill:
+# LANE_DROPOUT_HAND_SUPPRESS = False.
+LANE_DROPOUT_HAND_SUPPRESS = True
+LANE_DROPOUT_HAND_NM = 120.0     # the car controller's strict raw-torque level (FAST_RETURN_NM / LC_HOLD_TURN_STRICT_NM)
+LANE_DROPOUT_HAND_HOLD_S = 1.0
 
 
 class HandHold:
@@ -153,6 +162,24 @@ class HandGapRecent:
     elif self.age >= 0:
       self.age += 1
     return 0 <= self.age * DT_CTRL < HAND_GAP_SAT_HOLD_S
+
+
+class LaneDropoutHand:
+  """Phase 134: the driver is steering (|column torque| >= LANE_DROPOUT_HAND_NM now, or an EPS press within the last
+  LANE_DROPOUT_HAND_HOLD_S)."""
+  def __init__(self):
+    self.age = -1       # frames since the last press (-1 = none)
+
+  def update(self, steering_pressed: bool, steering_torque: float) -> bool:
+    if not LANE_DROPOUT_HAND_SUPPRESS:
+      self.age = -1
+      return False
+    if steering_pressed:
+      self.age = 0
+    elif self.age >= 0:
+      self.age += 1
+    tq = abs(steering_torque) if math.isfinite(steering_torque) else 0.0
+    return tq >= LANE_DROPOUT_HAND_NM or 0 <= self.age * DT_CTRL < LANE_DROPOUT_HAND_HOLD_S
 
 
 def unused_lateral_services(CP) -> list[str]:
@@ -280,6 +307,7 @@ class SelfdriveD(CruiseHelper):
     self.lc_push = BlinkerPush()   # Phase 86
     self.hand_hold = HandHold()    # Phase 95
     self.hand_gap = HandGapRecent()   # Phase 118
+    self.lane_dropout_hand = LaneDropoutHand()   # Phase 134
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
     self.events_prev = []
@@ -494,8 +522,9 @@ class SelfdriveD(CruiseHelper):
       if self.sm['driverAssistance'].leftLaneDeparture or self.sm['driverAssistance'].rightLaneDeparture:
         self.events.add(EventName.ldw)
 
-    # i6n Phase 39: controlsd's lane-dropout latch -> visual prompt
-    if self.sm['controlsState'].laneDropout:
+    # i6n Phase 39: controlsd's lane-dropout latch -> visual prompt (Phase 134: not while the driver is steering)
+    _ld_hand = self.lane_dropout_hand.update(bool(CS.steeringPressed), float(CS.steeringTorque))
+    if self.sm['controlsState'].laneDropout and not _ld_hand:
       self.events.add(EventName.laneDropout)
 
     # ******************************************************************************************

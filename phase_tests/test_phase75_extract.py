@@ -150,7 +150,7 @@ def route(tmp_path_factory):
 
 
 def test_version_and_grid(route):
-  assert int(route["version"]) == rx.VERSION == 11
+  assert int(route["version"]) == rx.VERSION == 12
   assert len(route["T"]) == N and str(route["commit"]) == "012345678"
   n = len(route["T"])
   for k in route.files:
@@ -405,3 +405,8 @@ def test_v11_log_only_fields_default_to_off(route):
   """v11 (Phases 130 / 131): a log without the new controlsState / carStateSP values reads them as off / zero."""
   assert not route["os_flag"].any() and (route["mdps_b_n"] == 0).all() and not route["mdps_b_ok"].any()
   assert route["os_el"].shape == route["mdps_b"].shape == route["T"].shape
+
+
+def test_v12_wiper_defaults_to_unknown(route):
+  # the synthetic route has no CCNC_WIPER (0x35C) frames: the v12 wiper field reads -1 (no message) throughout
+  assert route["wiper"].dtype.kind == "i" and set(route["wiper"].tolist()) == {-1}

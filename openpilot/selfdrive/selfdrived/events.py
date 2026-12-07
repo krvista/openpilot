@@ -67,6 +67,21 @@ def user_soft_disable_alert(alert_text_2: str) -> AlertCallbackType:
     return UserSoftDisableAlert(alert_text_2)
   return func
 
+# i6n Phase 134 (report §159, t182; route cc 12-07 08:14:55 KST): the lane-dropout prompt carries no hands-on
+# instruction. It fired during the owner's own lane change ("Lane Lines Lost / Holding steering, keep hands on wheel"),
+# and the owner's rule is no op-made hands-off warning: the prompt says what op does (holds its steering command) and
+# nothing about the driver's hands. Same status, size, priority and sound (none). Kill: LANE_DROPOUT_NO_HANDS_TEXT = False.
+LANE_DROPOUT_NO_HANDS_TEXT = True
+
+
+def lane_dropout_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  return Alert(
+    "Lane Lines Lost",
+    "Holding steering" if LANE_DROPOUT_NO_HANDS_TEXT else "Holding steering, keep hands on wheel",
+    AlertStatus.userPrompt, AlertSize.small,
+    Priority.LOW, VisualAlert.none, AudibleAlert.none, .2)
+
+
 def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   branch = get_short_branch()  # Ensure get_short_branch is cached to avoid lags on startup
   if "REPLAY" in os.environ:
@@ -325,13 +340,10 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   # i6n Phase 39 / 39-2 / 49: lane-line dropout latch — both inner lines lost, hands off: op holds its
   # last steering command (not straight, since 39-2) for up to 3 s; a driver press ends it. Visual only
-  # (it can be active for seconds at a time on faded markings, a chime each time would be noise)
+  # (it can be active for seconds at a time on faded markings, a chime each time would be noise).
+  # Phase 134: no hands wording (lane_dropout_alert).
   EventName.laneDropout: {
-    ET.PERMANENT: Alert(
-      "Lane Lines Lost",
-      "Holding steering, keep hands on wheel",
-      AlertStatus.userPrompt, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
+    ET.PERMANENT: lane_dropout_alert,
   },
 
   EventName.ldw: {
