@@ -410,7 +410,10 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       self.lkas_alt_cam_msg = copy.copy(cp_cam.vl["LKAS_ALT"])
       # OEM stock LFA wheel button press surfaces as a one-frame (~20 ms) ACK
       # pulse on the camera-sent LKAS_ALT.LFA_BUTTON bit, not on LDA_BTN.
-      self.lfa_button_oem = int(self.lkas_alt_cam_msg["LFA_BUTTON"])
+      # Phase 138 (audit can-1): OR over every frame drained this step (vl_all) so a 2-frame pulse that ends inside
+      # one drain still gives a rising edge; vl holds only the last frame
+      _lfa = cp_cam.vl_all["LKAS_ALT"]["LFA_BUTTON"]
+      self.lfa_button_oem = int(any(_lfa)) if len(_lfa) else int(self.lkas_alt_cam_msg["LFA_BUTTON"])
       # Phase 37a rain input: front-wiper switch state (ECAN 0x35c byte 18
       # bit 0, see CCNC_WIPER in the DBC). Not part of canValid (alive/counter
       # ignored below); staleness is judged against the 100 Hz MDPS timestamp
@@ -567,7 +570,11 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       for addr in skip_addrs:
         if addr in parsers[Bus.pt].message_states:
           parsers[Bus.pt].message_states[addr].ignore_counter = True
-          parsers[Bus.pt].message_states[addr].ignore_alive = True
+          # Phase 138 (audit can-2): ACCELERATOR (0x35) only steps its counter by 2; keep its alive check (as upstream
+          # and the panda's 50 Hz rx check) so a lost gas / gear message is a CAN error, not frozen values. 0x2E0
+          # (5 Hz, feeds only cruiseState.nonAdaptive, not panda-checked) stays ignored: a quiet non-essential
+          # signal must not disengage (its boot / N-mode cadence is unverified)
+          parsers[Bus.pt].message_states[addr].ignore_alive = addr != 0x35
 
     return parsers
 

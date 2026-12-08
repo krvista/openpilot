@@ -1,4 +1,5 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
+from opendbc.car.carlog import carlog
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, UNSUPPORTED_LONGITUDINAL_CAR, HyundaiSafetyFlags
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
@@ -39,6 +40,13 @@ class CarInterface(CarInterfaceBase):
       # "LFA steering" if camera directly sends LFA to the MDPS
       cam_can = CanBus(None, fingerprint).CAM
       lka_steering = 0x50 in fingerprint[cam_can] or 0x110 in fingerprint[cam_can]
+      if candidate == CAR.HYUNDAI_IONIQ_6_N and 0x110 not in fingerprint[cam_can] and any(len(f) for f in fingerprint.values()):
+        # Phase 138 (audit safety-1): the Ioniq 6 N is HDA2-ALT by platform; without LKAS_ALT in the ~1 s fingerprint
+        # window every flag below would describe an LFA-steering car (swapped buses, wrong panda TX list). Fail safe:
+        # no output for this drive; the next ignition fingerprints again. (An all-empty fingerprint is the docs /
+        # non-essential-params path, not a drive.)
+        carlog.warning("i6n: LKAS_ALT (0x110) not seen on camera bus during fingerprint -> dashcam for this drive")
+        ret.dashcamOnly = True
       CAN = CanBus(None, fingerprint, lka_steering)
 
       ret.alphaLongitudinalAvailable = not (ret.flags & HyundaiFlags.CANFD_NO_RADAR_DISABLE)
@@ -290,6 +298,9 @@ class CarInterface(CarInterfaceBase):
       disable_ecu(can_recv, can_send, bus=CanBus(CP).ECAN, addr=0x7B1, com_cont_req=communication_control)
 
   @staticmethod
-  def deinit(CP, can_recv, can_send):
+  def deinit(CP, can_recv, can_send, CP_SP=None):
+    """Re-enable the ECUs init disabled. Callers should pass CP_SP: without it ENHANCED_SCC is unknown and an ESCC
+    car would get ENABLE_RX_ENABLE_TX sent to a radar init never disabled (no caller exists today)."""
     communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.ENABLE_RX_ENABLE_TX, uds.MESSAGE_TYPE.NORMAL])
-    CarInterface.init(CP, can_recv, can_send, communication_control)
+    # Phase 138 (audit can-6): init takes CP_SP second; the old call shifted every argument by one
+    CarInterface.init(CP, CP_SP if CP_SP is not None else structs.CarParamsSP(), can_recv, can_send, communication_control)

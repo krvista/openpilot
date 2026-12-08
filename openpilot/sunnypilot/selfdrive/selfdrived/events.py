@@ -78,6 +78,7 @@ def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messag
 LATERAL_PAUSED_REASON_TEXT = {
   1: "Camera Signal Lost", 2: "LFA Fault", 3: "Reverse", 4: "Parking Mode", 5: "Driver Steering",
   6: "Driver Steering", 7: "Low Speed", 8: "Turn Too Sharp",
+  9: "Waiting for Steering Permission",   # Phase 138 (audit env-2): PR_NOT_GRANTED, not a driver action
 }
 
 

@@ -507,6 +507,10 @@ class CarControllerParams:
   # Open-loop replay b0-bf (t152 v12): in 547132 strict frames (flag, driver_pressed, or >= FAST_RETURN_NM not falling)
   # 0 frames with more gain or more gain * |wire - wheel| than HEAD. Shipped OFF pending the owner's switch-on.
   FAST_RETURN               = True
+  # Phase 138 (audit cc1-1): a press while lateral is off (MADS brake-pause, standstill, disengaged) arms no lead /
+  # handover, and the episode state is cleared while lateral is off, so the next engage goes through the 75d/73b/92
+  # taper instead of a let-go lead. Authority only goes down. Kill: FAST_RETURN_ARM_LAT_ONLY = False (= HEAD).
+  FAST_RETURN_ARM_LAT_ONLY  = True
   FAST_RETURN_NM            = 120.0    # raw column torque: below = let go (full lead gain)
   FAST_RETURN_TOP_NM        = 280.0    # below this a FALLING torque is a let-go too (the EPS flag's release level)
   FAST_RETURN_FALL_NM       = 30.0     # falling: the |torque| EMA (alpha 0.3) at least this much lower than ...
@@ -983,6 +987,10 @@ class CarControllerParams:
   FIRST_FRAME_ANCHOR             = True
   ACI_HOLD_ZERO_UNRELAYED        = True
   ACI_HOLD_ZERO_REJECT_FRAMES    = 3                    # consecutive rejected frames before the gain is zeroed
+  # Phase 138 (audit cc2-2): the camera-fault passives (cam_stale_tripped / FAULT_LFA) anchor the request to the wheel
+  # and hold the internal ACI gain at 0 like every other passive, so the resume goes through the 73b taper and the
+  # 37a rate cap instead of a 0 -> ~0.7 gain step. Kill: FAULT_PASSIVE_ANCHOR = False.
+  FAULT_PASSIVE_ANCHOR           = True
   LAT_GRANT_GATE                 = True
   LFA_HOLD_OFF_FAST_CONFIRM_FRAMES = 10                 # 0.1 s
   LFA_HOLD_OFF_FAST_WINDOW_FRAMES  = 150                # 1.5 s after the cruise edge
@@ -1164,7 +1172,7 @@ class CarControllerParams:
   # (CCNC_WIPER.FRONT_WIPER_ON). 2026-09-01 rain routes (0x58/0x59): bit held
   # 1 for 42 min / 24 min with zero toggles from the moment the windshield got
   # wet to arrival; four dry routes (~3 h): never set. Debounced ON 5 s / OFF
-  # 60 s, message stale > 1 s -> off, and the weight RAMPS (no step): up
+  # 60 s, message stale > 1 s counts as OFF input (same 60 s OFF debounce), and the weight RAMPS (no step): up
   # tau 3 s, down tau 10 s. Kill: RAIN_WIPER_ON_FRAMES = 10**9.
   RAIN_WIPER_ON_FRAMES   = 500
   RAIN_WIPER_OFF_FRAMES  = 6000
@@ -1550,8 +1558,7 @@ class HyundaiSafetyFlags(IntFlag):
   ALT_LIMITS_2 = 512
   CANFD_ANGLE_STEERING = 1024
   # i6nv3 port: our CCNC safety param moved off 1024 (collides with upstream
-  # CANFD_ANGLE_STEERING). The C header must allocate the same bit; the panda
-  # build is bench-gated before any road use.
+  # CANFD_ANGLE_STEERING). The C header must allocate the same bit.
   CCNC = 2048
 
 

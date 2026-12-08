@@ -102,8 +102,10 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
     # 23 s boot) with two OBD-multiplexing windows (bus 1 on the OBD-II port: FDCAN2
     # error-interrupt storm, interruptRateCan2 fault). With FW_CACHE_WITHOUT_VIN the
     # cache is accepted on its FW list alone (9 ECU entries, rewritten from the live
-    # CarParams every boot). The cache is single-car state: clear CarParamsCache when the
-    # device moves to another car. Kill: FW_CACHE_WITHOUT_VIN = False (upstream rule).
+    # CarParams every boot). The cache is single-car state: remove CarParamsPersistent (card
+    # falls back to it at boot; CarParamsCache is cleared at every manager start) when the
+    # device moves to another car or to force a full FW query (Phase 138, audit boot-2).
+    # Kill: FW_CACHE_WITHOUT_VIN = False (upstream rule).
     vin_ok = cached_params is not None and \
       (cached_params.carVin != VIN_UNKNOWN or os.environ.get("REPLAY") or FW_CACHE_WITHOUT_VIN)
     if cached_params is not None and cached_params.brand != "mock" and len(cached_params.carFw) > 0 and \

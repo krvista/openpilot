@@ -189,6 +189,10 @@ def unused_lateral_services(CP) -> list[str]:
   steering. Dropped from selfdrived's alive / frequency / valid checks only; a dead torqued is still caught by
   managerState (processNotRunning)."""
   return ['lateralTorqueParameters'] if CP.steerControlType == car.CarParams.SteerControlType.angle else []
+# Phase 138 (audit eng-2): selfdrive.enabled never sets on this car (pcmEnable blocked), so a no-entry alert outlived a
+# MADS engage. Clear NO_ENTRY (and the PERMANENT cruiseMainRequired) on the MADS active rising edge. Kill: False.
+MADS_ENGAGE_CLEARS_NO_ENTRY = True
+
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
 TESTING_CLOSET = "TESTING_CLOSET" in os.environ
@@ -292,6 +296,7 @@ class SelfdriveD(CruiseHelper):
       self.params.remove("ExperimentalMode")
 
     self.CS_prev = car.CarState.new_message()
+    self._mads_active_prev = False   # Phase 138 (audit eng-2)
     self.AM = AlertManager()
     self.events = Events()
     self.curve_advisory_active = False
@@ -743,9 +748,19 @@ class SelfdriveD(CruiseHelper):
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
 
+  def _replayed_car_state(self):
+    """Phase 138 (audit eng-3): no carState this frame -> the previous one WITHOUT its button edges (a replayed LFA
+    press would toggle MADS twice). CS_prev is a builder at start (copy) and a reader afterwards (as_builder)."""
+    try:
+      CS = self.CS_prev.as_builder()
+    except AttributeError:
+      CS = self.CS_prev.copy()
+    CS.buttonEvents = []
+    return CS
+
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
-    CS = _car_state.carState if _car_state else self.CS_prev
+    CS = _car_state.carState if _car_state else self._replayed_car_state()
 
     self.sm.update(0)
 
@@ -797,6 +812,13 @@ class SelfdriveD(CruiseHelper):
       clear_event_types.add(ET.WARNING)
     if self.enabled:
       clear_event_types.add(ET.NO_ENTRY)
+    mads_active = bool(getattr(self.mads, 'active', False))
+    if MADS_ENGAGE_CLEARS_NO_ENTRY and mads_active and not self._mads_active_prev:   # Phase 138 (audit eng-2)
+      clear_event_types.add(ET.NO_ENTRY)
+      entry = self.AM.alerts.get('cruiseMainRequired/permanent')
+      if entry is not None:
+        entry.end_frame = -1
+    self._mads_active_prev = mads_active
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
     callback_args = [self.CP, CS, self.sm, self.is_metric,

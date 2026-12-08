@@ -34,7 +34,9 @@ class HyundaiAngleSteeringModel:
   KIA_SORENTO_HEV_4TH_LFA2 = 8
   GENESIS_GV70_E_2ND_GEN = 9
   HYUNDAI_AZERA_HEV_7TH = 10
-  HYUNDAI_IONIQ_6_N = 11  # i6n port: baseline-equal params, see hyundai_canfd_angle_models.h
+  # i6n (Phase 62): the car's own CarSpecs; must equal get_baseline_safety_cp(HYUNDAI_IONIQ_6_N)
+  # (test_python_safety_vm_mirrors_panda_entry)
+  HYUNDAI_IONIQ_6_N = 11
 
 
 # Mapping from CAR platform name → angle steering model ID.

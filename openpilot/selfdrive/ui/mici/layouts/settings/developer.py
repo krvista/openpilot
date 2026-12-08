@@ -241,6 +241,7 @@ class DeveloperLayoutMici(NavScroller):
       self._quickboot_toggle.set_checked(os.path.exists(PREBUILT_PATH))
       return
     ui_state.params.put_bool("QuickBootToggle", state, block=True)
+    ui_state.params.put_bool("QuickBootAuto", state, block=True)  # Phase 138 (audit boot-4): "off" must survive the next boot
 
   def _on_joystick_debug_mode(self, state: bool):
     ui_state.params.put_bool("JoystickDebugMode", state, block=True)

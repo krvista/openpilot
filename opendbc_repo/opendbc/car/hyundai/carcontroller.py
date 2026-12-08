@@ -771,8 +771,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lowv_creep_open = False      # 75h: the scenario gate is re-opening because the creep zone was left
     self.lowv_creep_prev = False
     self.lat_passive_reason = 0       # 75i: PR_* of the last control step (card.py -> carStateSP.lateralPausedReason)
-    # Lateral-alert hysteresis (kept-feature #18) — N-frame counters that
-    # card.py reads via CarOutput to push onroadEvents.
+    # Phase 138 (audit cc1-3/cc2-5): legacy write-only counters (nothing reads the VM-limit / max-angle ones; no
+    # card.py alert). alert_cam_stale_frames feeds cam_stale_tripped below.
     self.alert_vm_limit_frames = 0
     self.alert_vm_limit_cooldown_frames = 0
     self.alert_max_angle_frames = 0
@@ -1401,9 +1401,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.gw_relay = self._gw_relayed(CS)
     self.gw_follow = False
 
-    # F1 / R4: Camera staleness detection via LKAS_ALT COUNTER. If the
-    # COUNTER field stops advancing for >=CAM_STALE_FRAMES (~250 ms), treat
-    # the camera link as dropped and force passive output.
+    # F1 / R4: Camera staleness detection via LKAS_ALT COUNTER: stale after CAM_STALE_FRAMES (25) frames without a
+    # COUNTER change; output goes passive once alert_cam_stale_frames >= 30, i.e. ~0.55 s after the last change
+    # (Phase 138, audit cc1-3).
     CAM_STALE_FRAMES = 25
     cam_stale = False
     if ccnc_lka_alt and lkas_alt_cam_msg is not None:
@@ -1550,7 +1550,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                            and self.fr_fall_run >= CarControllerParams.FAST_RETURN_FALL_RUN)
     fr_clean = (CarControllerParams.FAST_RETURN and solo and not fr_grip and not blinker_on
                 and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling))
-    if fr_grip:
+    if fr_grip and (CC.latActive or not CarControllerParams.FAST_RETURN_ARM_LAT_ONLY):
       self.fr_episode = bool(CarControllerParams.FAST_RETURN and solo)
       self.fr_restarts = 0
       self.mh_armed = bool(CarControllerParams.MATCH_HANDOVER and solo)
@@ -1565,6 +1565,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if not fr_grip and not blinker_on and self.fr_restarts < CarControllerParams.FAST_RETURN_RESTARTS:
         self.fr_episode = True
         self.fr_restarts += 1
+    if CarControllerParams.FAST_RETURN_ARM_LAT_ONLY and not CC.latActive:
+      # Phase 138 (audit cc1-1, kill FAST_RETURN_ARM_LAT_ONLY): a press while lateral is off arms nothing: the engage goes through the
+      # Phase 75d/73b/92 taper, not a let-go lead
+      # (after the re-grab block so its torque-only restart cannot re-arm a lead on a lateral-off frame)
+      self.fr_episode = False
+      self.mh_armed = False
+      self.fr_restarts = 0
     fr_target = None    # the request the lead chases (set with the request below)
     fr_ceiling = None   # the hands-off gain level the lead gain rises to (set with the gain below)
     mh_target = None    # Phase 108: the hands-off level the handover gain rises to
@@ -2275,7 +2282,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if apply_angle is None:
         # VM rate limiter rejected the command (lateral accel limit violated
         # while rate limit can't pull back fast enough). Hold the previous
-        # compliant angle (apply_angle_last unchanged), trip the alert.
+        # compliant angle (apply_angle_last unchanged) and count frames; after VM_REJECT_FORCE_PASSIVE_FRAMES the
+        # wire goes passive and the user sees PR_VM_REJECT (lateralPausedReason 8, Phase 75o/119). alert_vm_limit_*
+        # are internal diagnostics, read nowhere (Phase 138, audit cc2-5).
         self.vm_reject_consecutive_frames += 1
         if v_ego_safe > 8.0:
           self.alert_vm_limit_frames = min(self.alert_vm_limit_frames + 1, 100)
@@ -2424,8 +2433,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self.was_in_reverse = False
 
     # Effective lat_active for the LKAS_ALT packer. Gates camera-side
-    # faults (cam_stale ≥30 frames, FAULT_LFA bit) identically to card.py's
-    # alert thresholds so we never emit ACTIVE=2 with stale/faulted input.
+    # faults (cam_stale held >= 30 frames, ~0.55 s after the last COUNTER change, or FAULT_LFA; surfaced as
+    # PR_CAM_STALE / PR_LFA_FAULT, no card.py alert reads these counters) so we never emit ACTIVE=2 with
+    # stale/faulted input (Phase 138, audit cc1-3/cc2-5).
     cam_stale_tripped = bool(self.alert_cam_stale_frames >= 30)
     fault_lfa_bool = bool(getattr(CS, 'fault_lfa', 0))
     # Phase 5e: force STEER_REQ=0 to MDPS after a brief sustained VM
@@ -2581,7 +2591,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # angle tens of degrees off the wheel (sim measured a 40°+ first-frame
     # step at scenario-gate release). Anchored, resume starts at the wheel.
     if (ap_passive or heavy_grip_anchor or self.parking_mode_active
-        or in_passthrough or self.lat_ungranted):   # Phase 75e: waiting for the lateral grant
+        or in_passthrough or self.lat_ungranted   # Phase 75e: waiting for the lateral grant
+        # Phase 138 (audit cc2-2): camera-fault passives anchor too (resume through the 73b taper)
+        or (solo and CarControllerParams.FAULT_PASSIVE_ANCHOR and ccnc_lka_alt and (cam_stale_tripped or fault_lfa_bool))):
       self.apply_angle_last = float(_clip(steer_angle_safe,
                                             -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX,
                                              self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
@@ -2828,7 +2840,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # keep the internal ramp at 0 as the wheel-outrun path does, so it restarts under the rate cap when relayed
       if (solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
           and (lfa_state == 2 or self.lat_ungranted
-               or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run)):
+               or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
+               or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool)))):  # Phase 138 (audit cc2-2)
         effective_aci_gain = 0.0
         self.aci_gain_ref = 0.0
       _add = float(getattr(self._cc_sp, 'cornerAheadAddDeg', 0.0) or 0.0) if CarControllerParams.ANT_GAIN_SHADOW else 0.0
@@ -2847,7 +2860,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           sh = min(self.ant_sh_ref, max(sh, math.floor((self.ant_sh_last + gain_kw['rate_up_cap']) / 0.004 + 1e-6) * 0.004))
         if (solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
             and (lfa_state == 2 or self.lat_ungranted
-                 or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run)):
+                 or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
+                 or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool)))):  # Phase 138 (audit cc2-2)
           sh = 0.0
           self.ant_sh_ref = 0.0
         self.ant_sh_last = sh
@@ -2870,7 +2884,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         mh_req = fr_target
         mh_hold0 = bool(solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
                         and (lfa_state == 2 or self.lat_ungranted
-                             or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run))
+                             or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
+                             or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool))))  # Phase 138 (audit cc2-2)
       fast_floor = real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))
       for on, bit in ((real_grip, SF_DRIVER_PRESSED), (fast_floor, SF_FAST_FLOOR),
                       (not fast_floor and driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM, SF_TQ_ARM_FLOOR),

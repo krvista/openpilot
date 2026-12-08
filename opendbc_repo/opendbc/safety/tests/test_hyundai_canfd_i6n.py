@@ -5,8 +5,8 @@ param (CCNC forces angle steering — no CANFD_ANGLE_STEERING bit), and adds
 the model-id path falsification the port review asked for. Phase 62: model 11
 carries the Ioniq 6 N's own CarSpecs (it carried the Sportage baseline before). Proving that a DIFFERENT model id
 (KIA_EV9, distinct physics) changes the enforced limits under the very same
-CCNC config demonstrates the selector is live; proving id 11 resolves to the
-baseline numbers pins the intended (bit-identical) envelope.
+CCNC config demonstrates the selector is live; proving id 11 enforces the
+Ioniq 6 N's own envelope (wider than the baseline) pins the intended entry.
 """
 
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
@@ -50,12 +50,24 @@ class TestI6nCcncAngleSteering(TestHyundaiCanfdLKASteeringAltAngle):
     return self.packer.make_can_msg_safety("CRUISE_BUTTONS_ALT", self.PT_BUS, {"LDA_BTN": enabled})
 
   def test_button_sends(self):
-    # ALT_BUTTONS car: our CarController never transmits cruise buttons for the
-    # CCNC platform (factory SCC owns cancel/resume; see F3 in carcontroller.py)
-    # and CRUISE_BUTTONS_ALT (0x1aa) is not on the TX whitelist. The
-    # whitelisted 0x1cf is inherited from the upstream LKA_ALT config and is
-    # never used by our code — pinned here so a future change is conscious.
+    # Phase 138 (audit safety-3): 0x1CF CRUISE_BUTTONS on bus 1 is whitelisted (inherited LKA_ALT config) but our
+    # CarController never sends it on the CCNC platform (factory SCC owns cancel/resume; F3). Pack the real 0x1CF
+    # so the panda's actual decisions are pinned; CRUISE_BUTTONS_ALT (0x1aa) is not on the TX list at all.
     from opendbc.car.hyundai.values import Buttons
+
+    def msg(b):
+      return self.packer.make_can_msg_safety("CRUISE_BUTTONS", self.BUTTONS_TX_BUS, {"CRUISE_BUTTONS": b})
+
+    self.safety.set_controls_allowed(0)
+    self.safety.set_cruise_engaged_prev(False)
+    for btn in (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL):
+      self.assertFalse(self._tx(msg(btn)))
+    self.safety.set_controls_allowed(1)
+    self.assertTrue(self._tx(msg(Buttons.RES_ACCEL)))
+    self.assertTrue(self._tx(msg(Buttons.SET_DECEL)))
+    self.assertFalse(self._tx(msg(Buttons.CANCEL)))
+    self.safety.set_cruise_engaged_prev(True)
+    self.assertTrue(self._tx(msg(Buttons.CANCEL)))
     for allowed in (0, 1):
       self.safety.set_controls_allowed(allowed)
       for btn in (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL):

@@ -58,9 +58,10 @@ class DeveloperLayoutSP(DeveloperLayout):
   def _on_prebuilt_toggled(state):
     if state:
       Path(PREBUILT_PATH).touch(exist_ok=True)
-    else:
+    elif os.path.exists(PREBUILT_PATH):
       os.remove(PREBUILT_PATH)
     ui_state.params.put_bool("QuickBootToggle", state)
+    ui_state.params.put_bool("QuickBootAuto", state)  # Phase 138 (audit boot-4): "off" must survive the next boot
 
   def _on_delete_confirm(self, result):
     if result == DialogResult.CONFIRM:

@@ -239,7 +239,7 @@ phase_tests 279 passed (신규 test_phase39.py 9건 포함). ruff: 신규 파일
 
 ## 12. 적용: VIN 없이 CarParamsCache 사용
 
-`opendbc/car/car_helpers.py` fingerprint(): 캐시 조건 `carVin != UNKNOWN` 을 `FW_CACHE_WITHOUT_VIN`(True)로 완화. 캐시(brand ≠ mock, carFw 비어 있지 않음)가 있으면 VIN 조회·ECU 존재 조회·FW 조회를 모두 건너뛰고 `set_obd_multiplexing(False)` 한 번만 부른다 → OBD 창 0, 안전모드 재초기화 1회. 기대: 부팅→준비 약 8 s 단축(FW 조회 4.3 → 12.6 s 구간 소멸), interruptRateCan2 폭주 원인 소멸(§11 가드와 이중). 캐시는 매 부팅 실 CarParams 로 다시 쓰이므로 단일 차량 상태 — 장치를 다른 차로 옮길 때 CarParamsCache 를 지울 것. Kill: FW_CACHE_WITHOUT_VIN = False.
+`opendbc/car/car_helpers.py` fingerprint(): 캐시 조건 `carVin != UNKNOWN` 을 `FW_CACHE_WITHOUT_VIN`(True)로 완화. 캐시(brand ≠ mock, carFw 비어 있지 않음)가 있으면 VIN 조회·ECU 존재 조회·FW 조회를 모두 건너뛰고 `set_obd_multiplexing(False)` 한 번만 부른다 → OBD 창 0, 안전모드 재초기화 1회. 기대: 부팅→준비 약 8 s 단축(FW 조회 4.3 → 12.6 s 구간 소멸), interruptRateCan2 폭주 원인 소멸(§11 가드와 이중). 캐시는 매 부팅 실 CarParams 로 다시 쓰이므로 단일 차량 상태 — 장치를 다른 차로 옮길 때(또는 FW 조회를 다시 하려면) CarParamsPersistent 를 지울 것 (CarParamsCache 는 매 부팅 자동 삭제; Phase 138 정정). Kill: FW_CACHE_WITHOUT_VIN = False.
 
 검증: phase_tests/test_fw_cache_without_vin.py 4건(VIN 없는 캐시 → 조회 0회·OBD [False]; 킬 → 전체 조회 복원; VIN 있는 캐시 동작 동일; 빈 캐시는 여전히 조회). 실차 확인: seg 0 로그의 "Using cached CarParams (no VIN)", 로거 시작 시각, 안전모드 elm327 → hyundaiCanfd 전환 시각, pandaStates faults.
 
@@ -6006,3 +6006,146 @@ B. 급커브·루프 안쪽 (t184b/analyse.md, design.md)
 - 기존 n3 npz 는 모델 필드가 없다. VERSION 12 그대로 `--tag` 로 모델을 붙인다.
 - 새 주행은 VERSION 13 으로 추출한다(models.md §6 ①).
 - route_extract VERSION 13 과 model_ab 를 h2 에 반영할지는 소유자가 결정한다.
+
+
+## §163 전체 이상동작 감사 (t187) — A 21 건 적용(Phase 138), B 14 건 제안, 기각 6 건
+
+**범위.** 첫 기동(fingerprint, CarParams 캐시, quickboot, 판다 모드 전환, MADS 부팅 자동 켜기)부터 주행 중 환경까지 봤다. 주행 중 환경은 CAN 지연·끊김, 카메라 정지, 모델 비유한 출력, 비, 주차, 고속 VM 한계, 알림 표시다. 코드는 4196150ca 를 기준으로 읽었다. 근거는 n3 npz 30 개 주행, rlog b4·b6, 실제 CarController/MADS/AlertManager 를 쓴 하네스 재현이다(스크립트 `/home/user/dl/z/t187/{boot,can,cc1,cc2,ctl,eng,env,safety}/`).
+
+분류:
+- A: 정상 주행 품질에 영향이 없는 견고성 수정. 문서에 적힌 동작으로 되돌리고, 조향 권한을 늘리지 않는다. 적용했다.
+- B: 정상 주행의 조향·알림 정책이 바뀌는 것. 제안만 한다.
+
+원칙(누름 문턱 350/280/5, strict 프레임에서 이득과 이득×|와이어−휠| 이 HEAD 이하, HOD 는 입력만, 손 떼기 경고 없음, 킬 스위치와 테스트)은 모두 지켰다. phase_tests 1661 통과(`/home/user/dl/z/t187/suite_r2.log`), 패치는 `/home/user/dl/z/t187/patch.diff`.
+
+**적용한 A (Phase 138).**
+
+| id | 상황 | 수정 | 킬 |
+|---|---|---|---|
+| cc1-1 | 조향이 꺼진 동안 누른 뒤 켬(로그에서 켜짐 394 회 중 76 회) | 빠른 복귀·넘겨받기를 조향이 켜졌을 때만 건다. 꺼진 동안 지움. 켤 때 테이퍼(시뮬: 켠 뒤 0.1 s 이득 0.22→0.044) | FAST_RETURN_ARM_LAT_ONLY |
+| cc2-2 | 카메라 LKAS_ALT 정지 0.55 s 이상 또는 FAULT_LFA 뒤 복구 | 휠 앵커와 이득 0 유지. 복구는 73b 테이퍼(0→0.73 계단 없앰) | FAULT_PASSIVE_ANCHOR |
+| ctl-2 | 모델 action 비유한 | ANT 굳힘 0, 추가각 램프, 꺼지면 카운트 초기화 | MODEL_NONFINITE_STATE_RESET |
+| ctl-1 | 깜빡이 일시정지 옵션 켬 | get_lat_active 를 프레임당 1 회(재작동 지연이 설정값대로) | — |
+| eng-1 | 캘리브레이션 등 NO_ENTRY 중 부팅 자동 켜기 | 재시도가 거부음·Unavailable 을 반복하지 않음. Calibrating 문구가 보임 | SILENT_BOOT_RETRY_NO_ENTRY_QUIET |
+| eng-2 | P/R 에서 LFA 를 누르고 3 s 안에 D | 켜지는 순간 남은 NO_ENTRY 문구를 지움 | MADS_ENGAGE_CLEARS_NO_ENTRY |
+| eng-3 | carState 20 ms 지연 프레임 | 다시 쓰는 상태의 버튼 이벤트를 비움(MADS 이중 토글 방지) | — |
+| can-1 | 한 drain 에 카메라 프레임 3 개 이상(약 6 %) | LFA 버튼 펄스를 vl_all 의 OR 로 읽음 | — |
+| can-2 | 0x35 끊김 | alive 검사 복원(정상 최대 간격 37 ms, 한계 200 ms) | — |
+| safety-1 | 지문 창에 0x110 없음 | 이번 주행 대시캠(잘못된 LFA 구성으로 송신하지 않음) | — |
+| boot-1 | CarParamsPersistent 손상 | 지우고 FW 재조회(전에는 매 부팅 card 사망) | — |
+| boot-4 | Quickboot 끄기, 브랜치 전환 | 끄기가 유지되고, 전환 뒤 1 회 빌드 | — |
+| can-6, env-2, env-3 | deinit 인자, 사유 9 문구, modelDataV2SP.valid | 수정 | — |
+| boot-2, cc1-3, cc2-4, cc2-5, eng-7, safety-3, safety-5 | 문서·주석·테스트 | 실제 코드와 맞춤 | — |
+
+safety-2 는 적용 단계에서 되돌려 B 로 옮겼다. 이 차가 쓰지 않는 구성이고 판다 재플래시가 생기기 때문이다.
+
+**B 제안 (중요도 순).**
+
+| id | 상황 | 영향 | 제안 |
+|---|---|---|---|
+| cc2-1 | 60–120 km/h 에서 VM 한계(약 3.6 m/s²)를 넘게 돌린 뒤 천천히 풀며 놓음 | 조향 대기(PR_VM_REJECT)가 끝나지 않음. 다시 세게 잡거나 끄고 켜기 전까지 op 가 다음 커브를 돌지 않음. 시뮬로 결정적으로 재현됨. 로그 노출 60 회, 잠김은 아직 없음 | 후처리 앵커에 vm_reject_persistent 추가, 손 프레임 이득 0 후처리(121/124 방식), 킬 VM_REJECT_ANCHOR |
+| env-1 | 주차장·저속에서 'Steering Paused' 상태줄이 떠 있을 때 가속·핸들 터치 | 빈 override 알림(같은 LOWEST)이 상태줄을 가림. 로그상 327 회 다시 표시 | 같은 우선순위에서는 보이는 알림을 우선하거나, 상태줄이 있을 때 빈 override 알림을 거름 |
+| ctl-3 | 모델이 0.7 s 넘게 비유한 출력 | 조향이 켜진 표시 그대로 직진으로 감. 알림 없음 | 0.2 s 유지 뒤 고장 이벤트(MADS soft disable) |
+| ctl-4 | HOD 가 늘 손을 보는 최근 빌드(cb–cd) | 차선 중앙 적분·평소 위치 학습이 70–96 % 시간 멈춤 | HOD 단계를 좁히거나, 손 얹음 프레임에서 시작 허용, 짧은 끔에도 _lc_i 유지 |
+| eng-5 | 비·눈으로 레이더가 막히는 등 SCC 고장 | MADS 조향이 즉시 꺼지고 다시 켤 수 없음 | MADS 단독일 때 accFaulted 를 알림만으로 |
+| cc2-3 | 놓은 뒤 빠른 되감김으로 outrun | 리드가 소비되고, 복귀가 계획 반대쪽으로 0.9–1.7°(636 회 중 4 회) | outrun 끝에서 리드를 다시 걸거나 휠 앵커 |
+| cc1-2 | 주차 래치 중 조향 뒤 도로에서 해제 | 해제 순간 테이퍼 대신 빠른 복귀 리드 | 긴 대기 뒤 해제 시 arm 만료(121 각도 대기는 유지) |
+| eng-6 | 메인이 켜진 상태에서 고속으로 메인 버튼 | 조향 약 0.65 s 끊김(cd, bc) | 그대로 두거나, 판다 main-off 디바운스를 따로 검토, 문서화 |
+| boot-5 | 모델 번들이 없거나 무효 | 아무 알림 없이 CD210 으로 주행(조정은 OPM10V3 기준) | 오프로드 알림 |
+| can-5 | 0x162 끊김 | FAULT_LFA 가 굳음 | 끊김 표시를 기록만(a) 또는 고장으로 봄(b) |
+| eng-4 | 허가 대기(사유 9) 1 s 넘게 | 상태줄 문구가 나올 수 없는 죽은 코드 | 상태줄에만 사유 9 를 넣거나 문서를 고침 |
+| ctl-5 | 차선이 흐린 곳에서 끈 뒤 선명한 도로에서 켬 | 첫 1 s 동안 115 제한기가 잘못 걸릴 수 있음 | reset 에서 _hlg_low 초기화(strict 프레임 영향으로 B) |
+| safety-6 | 강한 누름 중 | 누름 권한 규칙이 Python 에만 있음 | 판다 백스톱(누르는 동안 이득 상승 거부) |
+| safety-2 | 이 차가 아닌 CCNC std-buttons 구성 | SCC_CONTROL 을 읽지 않아 lateral 이 허가되지 않음 | rx 검사 추가(판다 재플래시) |
+
+**기각 6 건.**
+- boot-3, can-4: 지문 창 관련. upstream 과 같은 구조이고 관찰된 적이 없다. 이 차의 0x110 누락은 safety-1 로 막았다.
+- can-3: 송신 전에 끝나는 창이다.
+- can-7: FW 캐시 때문에 일어나지 않는다.
+- safety-4: 부팅 거부는 upstream 순서이고 기능 영향이 없다.
+- env-4: 이 차에는 ublox 가 있어 현재 코드가 맞다.
+
+
+## §164 공식 릴리스·지원 차종 비교와 보수 설정 완화 (t188) — 반영 안 함, 코드 변경 없음
+
+**목적.** 공식 openpilot 릴리스(release-tizi v0.11.3)와 다른 지원 차종, sunnypilot 각도 조향 브랜치와 비교해, i6n 에만 보수적으로 걸린 값이나 빠진 기능을 안전 범위 안에서 풀 수 있는지 본다.
+
+**경계.** ISO 횡가속 3 m/s²·저크 5 m/s³(차 수준은 상류 최대 이하), 판다는 같은 Hyundai CAN-FD 각도 플랫폼 상류보다 느슨하게 하지 않음(rx 검사·운전자 개입 판정은 손대지 않음), 누름 기준 350/280/5 고정, 잡고 있는 동안 권한 증가 금지(strict 프레임에서 이득과 이득×|와이어−휠| ≤ 기존, 예외는 104/120 뿐), HOD 는 입력만, op 손 뗌 경고 없음.
+
+**비교 대상.** op_release(release-tizi, opendbc_repo·panda 포함), openpilot_up·opendbc_up(master), sp_angle(hkg-angle-steering-2025, 이 포크의 기반), sp_ccnc(ccnc-port-angle), spdbc_angle·spdbc_ccnc_angle(sunnypilot/opendbc). 공식 릴리스에는 Hyundai 각도 조향 플랫폼과 판다 각도 모드가 없어서, 각도 관련 비교는 sunnypilot 과 Tesla·BYD·Ford·PSA 각도 차종으로 했다.
+
+### 1. 비교표 — 다른 점과 이유
+
+| ID | 항목 | i6n | 상류 | 판단 |
+|---|---|---|---|---|
+| lat-1 | 각도 한계(VM 가속·저크, 최대각, 프레임 변화율) | 360°, 3.59/3.59, 5 °/프레임 @100 Hz, 판다 3600 | 같음(sunnypilot), Tesla 는 250 °/s | 이미 상류 최대 |
+| lat-2 / safety-8 | 저속 프레임 변화율 테이퍼 | 10–30 km/h 2.5→5 °/프레임 | 평탄 5 | 10a 로그 근거, 연결 테이퍼가 더 좁아 거의 안 걸림 |
+| lat-3 / safety-14 | ACI 손 뗌 천장 | 0.45–0.60(33 km/h 미만), 0.75 @40, 0.95 @120 | 1.0 → 0.85 | 6h-4/19a/24a/33b/75h, §161 항목 8(부족분 3 %, 순정과 같음) |
+| lat-4 | 잡음 중 양보 곡선 | 110–140 Nm 에서 바닥 0.05–0.15 | 75–700 Nm, 바닥 0.1–0.3 | 잡을 때 권한을 낮추는 쪽이라 규칙상 못 올림 |
+| lat-5 | 놓은 뒤 이득 상승 속도 | 0.012–0.04/프레임 | 0.004 | 이미 3–10 배 빠름 |
+| lat-6 | 회복 창 횡저크 | 3.59 → 2.5(80 km/h↑) | 3.59 | 37a 고속 스냅 근거 |
+| lat-7 / feat-1 / safety-5 | 최저 조향 속도 | 5 km/h(75n 이력 1 km/h) | 0(0.3 m/s 바닥) | 재생 검증 — 아래 3·4 절 |
+| lat-8 / feat-11 | 롤 보상 | 저속 감쇠, 0.6 s 저역 | 전 속도 1.0 | §161 항목 4 기각(장착 기울기 2.4° 유입) |
+| lat-9 | 급커브 곡률 트림 | 0.07 | 없음 | 90, 125 기각 |
+| lat-10 | lagd 게시 상한 | 0.50 s | 0.65 s | 실제 0.32 s, 상한 안 걸림 |
+| lat-11 / safety-11 | 지연·제한 타이머 | 0.1 / 0.4 | 같음 | 차이 없음 |
+| lat-12 | 계획 곡률 제한·차선 변경 | 5.0/3.0, 20 mph | 같음 | 차이 없음(BSM 중단·소프트 밀기는 추가분) |
+| lat-13 / safety-9 | 연결 뒤 각도 테이퍼 | 1.5 s 4–30 °/s + 꼬리 | 없음 | 73b 스냅 근거, 77/92 로 이미 완화 |
+| lat-14 | 명령 히스테리시스 | 0.10–0.50° | 없음 | 12b/32/100 |
+| lat-15 | 저확신·소실 제한 | 6 °/s(커브 30) | 없음 | 41, 57/94 로 이미 완화 |
+| lat-16 / feat-2 / safety-10 | 20 km/h 이하 상황 게이트 | 45/35°, 1.0 s | 없음 | 재생 검증 — 4 절 |
+| feat-3 | 10 km/h 이하 서행 게이트 | 앞차 따라가기만 | 없음 | 18 진동 근거 |
+| feat-4 | 주차 래치 | 30–33 km/h | 없음 | 여러 단계에서 조정, K7 보류 |
+| lat-17 / feat-14 | 깜빡이 차선 변경 유지 이득 | 0 | 전 이득 | 소유자 결정, 잡음 중 권한 |
+| lat-18 / safety-7 | 송신각 거버너 | 50 km/h 부터 미러 | 거버너 없음 | 재생 검증 — 4 절 |
+| safety-1/2 | 판다 각도 한계·VM 검사 | 3600/10/100, 3.59 | 같음(공식 릴리스에는 각도 모드 없음) | 차이 없음 |
+| safety-3/4 | 판다 차량 모델 | 차 자체 사양 14.96/2.965 | 기준 Sportage(11–16 % 낮음) | 이미 더 느슨함(62) |
+| safety-6 | steerAtStandstill | False | Tesla/Ford/PSA/VW True, sunnypilot Hyundai False | Hyundai 상류에 없음, 서행 게이트 때문에 대부분 수동 |
+| safety-12 | 판다 rx 검사 | CCNC 50 Hz·카운터 무시 | 100 Hz·카운터 | 이미 더 느슨함, 규칙상 더 못 풂 |
+| safety-13 | MADS 판다 권한 | controls_allowed_lateral | 같음(sunnypilot) | 차이 없음 |
+| long-1 | op 종방향 | 불가(NO_RADAR_DISABLE) | 공식 IONIQ 6 와 같음 | 차이 없음 |
+| long-2 / long-4 | SCC_CONTROL 송신·크루즈 취소 | 막음(F3) | 공식은 송신 | 버스 1 에 순정 0x1A0 이 있어 충돌, sunnypilot 각도 브랜치도 종방향 끔 |
+| long-3 / long-5 / feat-10 | ICBM·정지 재개 | 불가 | ALT 버튼 차는 상류도 TODO | 0x1AA 송신을 허용하는 상류 판다 없음 |
+| long-6/7/8/9 | 속도 제한·SCC-V/M·계획 한계·FCW | 정보만·효과 없음 | 같음 | 종방향 경로가 없어 차이 없음 |
+| long-10 / feat-8 | MADS 메인 게이트 | LFA 버튼은 메인 필요 | 게이트 없음 | 판다가 LFA 버튼을 못 봄(75m) |
+| feat-5 | 도로 끝 차단 대 운전자 밀기 | 도로 끝이 밀기도 막음 | 밀기로 해제, EDGE_DELAY | 소유자 결정 — 5 절 |
+| feat-6 | DM 졸음 감지 | 정책 없음 | 0.75(릴리스)/0.5(새 모델) | 소유자 결정 — 5 절 |
+| feat-7 | turn_repulse | 없음 | 있음 | LaneTurnDesire 꺼둠 |
+| feat-9 | op 계기판 HUD | 순정 그대로 | ccnc_lfa_steering 에만 | 버스 1 이중 송신 고장 |
+| feat-12 | 토크 학습·NNLC | 효과 없음 | 각도 차는 같음 | 해당 없음 |
+| feat-13 | BSM 차선 변경 중단 | 있음 | 없음 | 37b 안전 추가분 |
+| feat-15 | Blendful | 없음 | 있음 | §113–115 기각 |
+| feat-16 | AlwaysOnDMLock·코어 | 없음·0–2 | 있음·0–3 | 코어 3 은 pandad, 주행 영향 없음 |
+
+### 2. 반영
+
+없음. 안전 범위 안에서 효과가 있고 근거가 남는 완화가 없었다. h2·t188 코드는 그대로다.
+
+### 3. 소유자 결정
+
+**safety-5 최저 조향 속도 0.** CCNC 각도 차에서 minSteerSpeed 를 5 km/h → 0 으로(상류 sunnypilot 각도 차와 같게). 0.3 m/s 바닥과 CS.standstill 은 남는다.
+- 근거: 26 주행, MADS 51,846 s. 1.08–5 km/h·누름 없음 1,362 s 중 1,190 s 꺼짐(MADS 시간의 2.3 %), 그중 897 s 가 대기열 서행(앞차 15 m 이내, 깜빡이 꺼짐). op 가 6 km/h 아래에서 꺼진 392 회 중 77 % 는 완전 정지로 이어짐. 재연결은 휠 기준이라 깨끗함(|와이어−휠| 중앙값 0.10°, p95 1.8°). 같은 구간 순정 LFA 도 거의 조향 안 함.
+- c5 재생(띠 안에서 강제 켬): 52 s 중 33 s 이득 열림(최대 0.448), 누름 프레임 이득 0.
+- 그러나 8 주행 재생(feat-1)과 3 주행 재생(lat-7)에서는 strict 프레임 권한 증가가 나왔다: 1,990 프레임(19.9 s, driver_pressed 154·EPS 6, 나머지 |tq| ≥ 120 상승/유지), 예: b2 1102.8 s 에서 3.4–4.3 km/h, 360 Nm 에 기존 0 → 0.45, |송신−휠| 18.8°. 대기열 서행에서는 350 Nm 미만으로 핸들을 잡는 일이 흔하고, 저속 파지 래치는 350 플래그로만 걸리기 때문. 532 프레임은 5 km/h 위에서 나왔다(일찍 시작한 이득 램프가 이어짐).
+- 판정: 그대로 반영하면 경계를 넘는다. 반영하려면 손이 있는 프레임(EPS 플래그, driver_pressed, |tq| ≥ 120 상승/유지)에서 lateral 을 끄고 5 km/h 위로 이득이 이어지지 않게 하는 별도 설계와, strict 프레임 초과 0 재생이 먼저 필요하다. 권장: 지금은 5 km/h 유지.
+
+**feat-5 도로 끝 차단을 운전자 밀기로 해제.** RoadEdgeLaneChangeEnabled 가 켜져 있고(30 주행에 laneChangeRoadEdge 35 회, BSM 동반 0), 상류는 깜빡이 쪽 운전자 밀기면 도로 끝 차단을 풀어 준다. EDGE_DELAY 는 자동 모드만 늦추므로 AutoLaneChangeTimer 0 인 이 소유자에게는 효과 없음.
+- 바뀌었을 사례 3–4 건: b6 2222.5 s(59 km/h, 가짜 도로 끝 — 이득), ca 1190.5 s(교차로 수동 회전 중 실제 도로 끝 쪽으로 차선 변경 의도 — 해), c4 1492.3 s(135 km/h, 왼쪽 2.4 m 중앙분리대 쪽으로 274 Nm 한 번 — 해), 나머지는 0–0.4 s 빨라질 뿐.
+- 조향 권한·strict 프레임·판다와 무관(모델 의도만 바뀜).
+- 판정: 이득 1 건 대 위험 2 건. 반영한다면 실제 steeringPressed 만 인정(소프트 밀기·자동 제외), BSM·37b 그대로, 80 km/h 상한 또는 0.3 s 유지 조건을 붙이고 킬 LC_EDGE_NUDGE_OVERRIDE. 권장: 유지.
+
+**feat-6 DM 졸음 감지.** 공식 릴리스는 sleepProb 로 주의 분산을 판정한다(_SLEEP_THRESH 0.75, 새 모델은 0.5). 포크의 DM 모델(dd299afa)은 comma 가 졸음 출력을 일부러 쓰지 않은 "Sleep shadow mode" 모델이고, 임계값은 이후 모델(dee5a294 → 107163fb)에 맞춰 정해졌다.
+- rlog 3 분(b4 30, b6 5·60): sleepProb 최대 0.377, 0.5 이상 0 프레임. 졸린 운전 표본은 없음.
+- 조향·판다·누름과 무관, DM 을 더 엄격하게만 함. cereal 에 DistractedTypes.sleep 필드 추가 필요.
+- 판정: 현재 모델에 임계값만 다는 것은 권장 안 함. 원하면 모델을 107163fb 로 올리고 0.5 로 이식(킬 스위치 포함) 후 주행 확인.
+
+### 4. 기각
+
+| ID | 시도 | 결과 | 이유 |
+|---|---|---|---|
+| lat-7 | 최저 조향 속도 0(롤링 감속 구간) | 73 회 롤링 감속(14.4 h, p50 2.4 s), 재생 c0/c4/cc strict 프레임 이득 초과 75/414/137, 이득×차 초과 78/541/267 | 경계 위반, 정지(80 %)에는 효과 없음, 18 진동 |
+| feat-1 | 최저 조향 속도 0(전체) | 출발 뒤 이득 0.3 까지 0.85–2.14 s → 0.7 s, 대신 strict 프레임 1,990 개 초과 | 경계 위반(위 3 절) |
+| feat-2 | 상황 게이트 재진입 100→30/50 프레임, 띠 60/50° | dw30: 2 시간에 +2.9 s, strict 프레임 이득 초과 113·이득×차 141, 게이트 깜빡임 208→262. 띠: 효과 0 | 효과 미미, 경계 위반, 13a/14-3 깜빡임 방지와 충돌 |
+| safety-7 | 거버너 미러 50→30 km/h | b0/c4/c8: 1,975 프레임 변경 중 1,600 이 strict, 383 프레임 초과(최대 +9.9°·이득). 비누름 포화 지연 개선 −0.27~+0.13°. c8 837.4 s 에서 바퀴 앞지름 판정(85)이 약해져 이득 0.73·41° 차이. 판다 거부 0, 그러나 속도 여유 1.97 → 0.33 m/s | 효과 없음, 경계 위반, 75a 판단 재확인 |
+
+**자료.** /home/user/dl/z/t188/e0(lat-7), e1(feat-1), e2/f2(feat-2), e3(feat-5), e4(feat-6), e5(safety-5), e6(safety-7). t188 작업 트리는 변경 없음.

@@ -5,6 +5,21 @@ i6nv3 (Ioniq 6 N, CCNC 각도 제어) — 2026-09-11, sunnypilot hkg-angle-steer
 * latcontrol 7a 곡률 트림: 7a-6 데드밴드·누설(Params LatFbTrim7a6), 7a-7 30 km/h 미만 통과(저속 EPS 데드밴드에 감기지 않게), 7c 진입 보조 하한 정렬
 * Phase 39a/39b: 45 km/h 이하 놓은 뒤 권한 회복 0.004→0.012/프레임, 40 km/h 이하 얹은 손 양보 시작 30→60 Nm (실차: 놓은 뒤 갭>3° 68→36 %, 잡기 절반)
 * Phase 40: MDPS 가 요청 속도만 따르는 특성에 맞춘 정지 킥 — 1.5° 를 0.1 s 스텝 뒤 1 °/s 복귀, 에피소드당 4회 (Kill: STALL_KICK_AMPLITUDE_DEG=0)
+* Phase 139 (12-09, t188, 보고서 §164): **공식 릴리스·지원 차종 비교로 보수 설정 완화 검토 — 반영 없음, 조향 코드 변경 없음.**
+  - 비교 대상: comma openpilot release-tizi(v0.11.3, opendbc·panda 포함), openpilot·opendbc master, sunnypilot hkg-angle-steering-2025·ccnc-port-angle(opendbc 포함), Tesla·BYD·Ford·PSA 각도 차종. 횡방향 18, 종방향 10, 기능 16, 안전 14 항목.
+  - 결과: i6n 이 상류보다 보수적인 값은 대부분 로그 근거로 일부러 정한 값(10a, 13a, 18, 37a, 73b, 75a, 6h-5/6 등)이거나, 운전자가 잡고 있을 때 권한을 낮추는 값이라 규칙상 올릴 수 없음. 각도 한계(3.59/3.59, 360°, 판다 VM)는 이미 상류 최대치이고, 판다 차량 모델(62)과 CCNC rx 검사는 이미 sunnypilot 보다 느슨함. 종방향(op long, ICBM, 취소·재개)은 공식 릴리스의 IONIQ 6 와 같은 조건이고 상류 판다도 0x1AA 송신을 허용하지 않음.
+  - 재생 검증 후 기각: 최저 조향 속도 0 (lat-7/feat-1, strict 프레임 1,990 개 권한 증가), 20 km/h 이하 상황 게이트 대기 단축 (feat-2, strict 프레임 이득 초과 113), 송신각 거버너 미러 30 km/h (safety-7, strict 프레임 383 개 초과·c8 41° 차이 사례).
+  - 소유자 결정 대기(미반영): 최저 조향 속도 0 (safety-5, 대기열 서행 계속 조향), 도로 끝 차단을 운전자 밀기로 해제 (feat-5), DM 졸음 감지 (feat-6, 모델 교체 동반 권장). 자세한 내용은 보고서 §164.
+* Phase 138 (12-09, t187, 보고서 §163): **첫 기동·주행 환경 전수 점검의 견고성 수정(A 등급) — 정상 주행 조향 권한 증가 없음.** 테스트 phase_tests/test_phase138.py(점검 id 별 1 건 이상).
+  - cc1-1: 조향이 꺼진 동안(MADS 브레이크 대기·정지·미작동) 누른 것은 빠른 복귀·넘겨받기를 걸지 않고, 꺼진 동안 그 상태를 지움 → 다시 켜질 때 75d/73b/92 테이퍼로 복귀(권한은 낮아지기만 함). 킬: FAST_RETURN_ARM_LAT_ONLY = False(HEAD 와 비트 단위 동일, test_cc1_1_kill_switch_restores_head). 재잡기(re-grab) 재시작 블록 뒤에서 지우므로 조향이 꺼진 프레임에 리드가 다시 걸리지 않음.
+  - cc2-2: 카메라 고장 대기(LKAS_ALT COUNTER 멈춤 약 0.55 s / FAULT_LFA)도 다른 대기처럼 휠에 앵커·이득 0 유지 → 풀린 뒤 0→0.7 이득 계단 대신 테이퍼. 킬: FAULT_PASSIVE_ANCHOR = False. 테스트 test_cc2_2_fault_passive_* / test_cc2_2_cam_stale_*.
+  - ctl-2: 모델 출력이 비유한일 때 ANT 굳힘 0, 게시 추가각도 명령과 같은 램프로 감쇠, 조향 꺼지면 비유한 프레임 수 초기화(재작동 시 0.2 s 유지 먼저). 킬: MODEL_NONFINITE_STATE_RESET = False(controlsd.py).
+  - ctl-1: get_lat_active 를 프레임당 한 번만 호출. **BlinkerPauseLateralControl 을 켠 경우 깜빡이 뒤 재작동 지연이 설정값 그대로가 됨(전에는 절반).** 기본값(꺼짐, 0 s)에서는 변화 없음.
+  - eng-1/eng-2/eng-3: 부팅 재시도 중 NO_ENTRY 거부음 반복 제거(킬 SILENT_BOOT_RETRY_NO_ENTRY_QUIET, mads.py), MADS 켜짐 시 남은 NO_ENTRY 알림 정리(킬 MADS_ENGAGE_CLEARS_NO_ENTRY, selfdrived.py), 재생된 carState 의 버튼 이벤트 제거(MADS 이중 토글 방지). eng-1 게이트는 MADS 가 update_events 끝에서 지우는 이벤트(pcmDisable·buttonCancel·pedalPressed·wrongCruiseMode, MADS_REMOVED_EVENTS)를 무시 → 크루즈 모드 불일치·브레이크 유지 중에도 부팅 자동 켜짐은 HEAD 와 동일(test_eng_1_removed_no_entry_does_not_block_boot_enable).
+  - can-1: OEM LFA 버튼 펄스를 한 drain 의 모든 프레임 OR 로 읽음. can-2: ACCELERATOR(0x35) alive 검사 복원(판다와 동일, 끊기면 CAN 오류) — 0x2E0 은 비필수 신호라 계속 무시. can-6: deinit 인자 순서 수정(호출처 없음).
+  - safety-1: 지문 창(~1 s)에 카메라 버스 0x110(LKAS_ALT)이 없으면 이번 주행은 **대시캠 모드**(전에는 LFA 조향 구성으로 잘못 기동). 증상: 'Dashcam mode' 표시 — 시동을 껐다 켜면 다시 지문을 잡음.
+  - safety-2(ccnc std-buttons rx 검사에 SCC_CONTROL 추가)는 되돌림: 이 차가 쓰지 않는 구성이고 판다 재플래시를 유발 → 제안만(B). hyundai_canfd.h 는 이번 변경에서 손대지 않음(판다 재플래시 없음).
+  - boot-1(읽을 수 없는 CarParamsPersistent 는 지우고 FW 조회), boot-2/4, env-2/3, safety-3/5, cc1-3/cc2-4/cc2-5, eng-7: 문구·주석·문서·테스트 정리. boot-4 의 prebuilt 삭제는 추적되지 않는 파일일 때만(git ls-files 확인).
 * Phase 137 (12-08): **N 모드(N2)에서 MADS 를 끄던 Phase 117 동작 삭제.** N2 로 ESC 설정이 바뀌어도 MADS 는 꺼지지 않고 'Steering Off / Drive Mode ESC Setting' 문구와 켜기 차단도 없다. 크루즈 해제는 차(순정 SCC)가 하는 것이라 그대로다. ICSC_02 ESC 모드는 carStateSP.escModeSta 로 기록만 한다(escModeOff 이벤트 번호는 남김). 삭제: mads.py ESC_MODE_MADS_OFF·esc_mode_off, events.py escModeOff 알림. 테스트 test_phase117.py 를 삭제 동작 기준으로 고침.
 * 도구 (12-08, t186, 보고서 §162, tools/i6nv3_bench/MODELS.md): **주행 모델 A/B 준비 — 조향 코드 변경 없음.**
   - route_extract.py v13: 첫 initData 의 ModelManager_ActiveBundle·ModelRunnerTypeCache 로 주행 모델 이름·ref·러너·선택기 버전을 기록(model_name 등, 옛 npz 는 모름).

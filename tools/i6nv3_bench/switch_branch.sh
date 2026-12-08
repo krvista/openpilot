@@ -22,6 +22,10 @@ echo "▶ clearing panda/board/obj build outputs"
 rm -rf panda/board/obj/*.bin.signed panda/board/obj/panda_h7 panda/board/obj/body_h7 2>/dev/null || true
 git checkout -f "$TARGET" 2>&1 | tail -1
 git reset -q --hard "origin/$TARGET"
+# Phase 138 (audit boot-4): the quickboot marker is untracked and survives checkout/reset; drop it so the next
+# boot runs build.py once (scons + the panda firmware removed above); manager re-creates it afterwards
+# only when untracked: a branch that tracks prebuilt keeps it (no 'tracked modifications' refusal next run)
+git ls-files --error-unmatch prebuilt >/dev/null 2>&1 || rm -f prebuilt
 echo "▶ submodules"
 git submodule sync -q
 git submodule update --init --recursive 2>&1 | tail -3 || true

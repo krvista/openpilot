@@ -416,6 +416,10 @@ LANE_CENTER_KE = [0.0, 0.0, 0.0, 0.0]      # 1/m per m of offset. Phase 79: [0, 
 # 75n  Minimum steer speed with hysteresis: lateral goes off LAT_MIN_SPEED_HYST_MS below CP.minSteerSpeed (4 km/h) and
 #      comes back above it (5 km/h) - it flapped for 0.1-2.2 s around 5.0 km/h. Kill: LAT_MIN_SPEED_HYST_MS = 0.0.
 LANE_CENTER_NONFINITE_GUARD = True
+# Phase 138 (audit ctl-2): while the model is non-finite the ANT firm-up is dropped and the published add follows the
+# held command's ramp; lateral-off clears the non-finite frame count so a re-engage holds MODEL_NONFINITE_HOLD_S first.
+# Gain is the same or lower (firm 0 re-enables the shadow cap). Kill: MODEL_NONFINITE_STATE_RESET = False (= HEAD).
+MODEL_NONFINITE_STATE_RESET = True
 # Phase 130 (report §152, t173 lens r2_lineswap gate F; c7 12-05 00:49:12-21): FACTORY-CAMERA ONE-SIDED MISMATCH FLAG.
 # The model's left inner line migrated 0.4-1.2 m outward while the factory camera's (FR_CMR_03_50ms,
 # carStateSP.fcamLane*) right line agreed with the model's within 0.06 m; the lane-centre terms steered to the wrong
@@ -1117,6 +1121,7 @@ class Controls(ControlsExt):
 
     # Get which state to use for active lateral control
     _lat_active = self.get_lat_active(self.sm)
+    self._lat_active_raw = _lat_active   # Phase 138 (audit ctl-1): publish reuses it (get_lat_active ticks the blinker timer)
 
     CC.latActive = _lat_active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                    (not standstill or self.CP.steerAtStandstill)
@@ -1136,6 +1141,8 @@ class Controls(ControlsExt):
 
     if not CC.latActive:
       self.LaC.reset()
+      if MODEL_NONFINITE_STATE_RESET:
+        self._model_nonfinite_frames = 0   # Phase 138 (audit ctl-2): a re-engage on a non-finite model holds 0.2 s first
       self.bsm_guard.reset()   # Phase 37b: guard hold counter
       self.lowconf_cap.reset()   # Phase 41
       self.lane_dropout = False   # Phase 39
@@ -1178,6 +1185,12 @@ class Controls(ControlsExt):
         self._lc_usual = None   # Phase 84: the new lane has its own usual spot
       if LANE_CENTER_NONFINITE_GUARD and self._model_nonfinite_frames > 0:
         lc_add = 0.0   # Phase 75j: the held command already contains the term; states kept as they are
+        if MODEL_NONFINITE_STATE_RESET:
+          # Phase 138 (audit ctl-2): no firm-up while the command decays; the published add follows the same ramp
+          self._ant_firm = 0.0
+          _nf_ramp = _clip((MODEL_NONFINITE_RAMP_END_S - self._model_nonfinite_frames * DT_CTRL) /
+                           (MODEL_NONFINITE_RAMP_END_S - MODEL_NONFINITE_HOLD_S), 0.0, 1.0)
+          self._ant_add_deg = float(getattr(self, '_ant_add_deg', 0.0)) * float(_nf_ramp)
       else:
         k_act = new_desired_curvature
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
@@ -1440,7 +1453,7 @@ class Controls(ControlsExt):
       hudControl.leftLaneDepart = self.sm['driverAssistance'].leftLaneDeparture
       hudControl.rightLaneDepart = self.sm['driverAssistance'].rightLaneDeparture
 
-    if self.get_lat_active(self.sm):
+    if getattr(self, '_lat_active_raw', False):   # Phase 138 (audit ctl-1): one get_lat_active per frame
       CO = self.sm['carOutput']
       if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
         self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \

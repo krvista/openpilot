@@ -11,7 +11,8 @@ from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
-from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
+from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT, GEARS_ALLOW_PAUSED
+from openpilot.selfdrive.selfdrived.events import ET
 
 State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -19,6 +20,12 @@ EventName = log.OnroadEvent.EventName
 EventNameSP = custom.OnroadEventSP.EventName
 GearShifter = structs.CarState.GearShifter
 SafetyModel = structs.CarParams.SafetyModel
+
+# Phase 138 (audit eng-1): the silent boot retry is not re-sent while a non-gear no-entry condition holds (it would
+# re-add a refuse chime + "openpilot Unavailable" every frame, hiding e.g. the calibration progress). Kill: False.
+SILENT_BOOT_RETRY_NO_ENTRY_QUIET = True
+# events MADS removes at the end of update_events (they never block MADS); the eng-1 gate must ignore them too
+MADS_REMOVED_EVENTS = (EventName.pcmDisable, EventName.buttonCancel, EventName.pedalPressed, EventName.wrongCruiseMode)
 
 SET_SPEED_BUTTONS = (ButtonType.accelCruise, ButtonType.resumeCruise, ButtonType.decelCruise, ButtonType.setCruise)
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
@@ -102,6 +109,18 @@ class ModularAssistiveDrivingSystem:
       return True
 
     return False
+
+  def _no_entry_not_removed(self) -> bool:
+    # a NO_ENTRY event that survives update_events (pedalPressed / wrongCruiseMode / ... are removed there and never
+    # gate MADS, so they must not hold back the boot retry either - review round 2)
+    mapping = self.events.get_events_mapping()
+    return any(ET.NO_ENTRY in mapping.get(e, {}) for e in self.events.names if e not in MADS_REMOVED_EVENTS)
+
+  def _boot_retry_no_entry(self) -> bool:
+    # Phase 138 (audit eng-1): a no-entry condition other than the gear / door / belt set (those pause MADS)
+    return bool(SILENT_BOOT_RETRY_NO_ENTRY_QUIET
+                and (self._no_entry_not_removed() or self.events_sp.contains(ET.NO_ENTRY))
+                and not (self.events.contains_in_list(GEARS_ALLOW_PAUSED) or self.events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT)))
 
   def should_silent_lkas_enable(self, CS: structs.CarState) -> bool:
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.PAUSE and (CS.brakePressed or CS.regenBraking or self.pedal_pressed_non_gas_pressed(CS)):
@@ -243,7 +262,8 @@ class ModularAssistiveDrivingSystem:
       if self._boot_enable_pending and CS.cruiseState.available and not self.enabled and \
          (self.main_enabled_toggle or self.allow_always) and \
          self.should_silent_lkas_enable(CS) and \
-         not (self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and self.pedal_pressed_non_gas_pressed(CS)):
+         not (self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and self.pedal_pressed_non_gas_pressed(CS)) and \
+         not self._boot_retry_no_entry():
         self.events_sp.add(EventNameSP.silentLkasEnable)
       # Phase 75m: cruise engaged with MADS off
       if self.cruise_edge_enable(CS):
@@ -290,10 +310,8 @@ class ModularAssistiveDrivingSystem:
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
       self.cruise_edge_blocked = True
 
-    self.events.remove(EventName.pcmDisable)
-    self.events.remove(EventName.buttonCancel)
-    self.events.remove(EventName.pedalPressed)
-    self.events.remove(EventName.wrongCruiseMode)
+    for e in MADS_REMOVED_EVENTS:
+      self.events.remove(e)
 
   def update(self, CS: structs.CarState):
     if not self.enabled_toggle:

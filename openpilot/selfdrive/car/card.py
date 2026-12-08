@@ -78,6 +78,28 @@ def load_cached_params_raw(params) -> bytes | None:
   return raw
 
 
+def load_cached_params(params):
+  """Parsed CarParams from load_cached_params_raw, or None.
+  To force a fresh FW query / move to another car: remove CarParamsPersistent.
+  Phase 138 (audit boot-1): CarParamsPersistent survives reboots, so an unreadable blob would kill card on every
+  boot. Decode the fields fingerprint() reads inside the guard (pycapnp is lazy); on failure drop both keys and run
+  the full FW query."""
+  raw = load_cached_params_raw(params)
+  if raw is None:
+    return None
+  try:
+    with car.CarParams.from_bytes(raw) as _cp:
+      _ = (_cp.brand, _cp.carVin, _cp.carFingerprint, len(_cp.carFw),
+           [(f.ecu, f.fwVersion, f.address, f.subAddress, f.brand, f.request, f.bus, f.logging, f.obdMultiplexing) for f in _cp.carFw])
+      cached_params = _cp
+  except Exception:
+    cloudlog.exception("card: cached CarParams unreadable, removing and running the full FW query")
+    params.remove("CarParamsCache")
+    params.remove("CarParamsPersistent")
+    return None
+  return cached_params
+
+
 class Car:
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
@@ -116,11 +138,7 @@ class Car:
 
       alpha_long_allowed = self.params.get_bool("AlphaLongitudinalEnabled")
 
-      cached_params = None
-      cached_params_raw = load_cached_params_raw(self.params)
-      if cached_params_raw is not None:
-        with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
-          cached_params = _cached_params
+      cached_params = load_cached_params(self.params)
 
       fixed_fingerprint = (self.params.get("CarPlatformBundle") or {}).get("platform", None)
       init_params_list_sp = sunnypilot_interfaces.initialize_params(self.params)
@@ -237,7 +255,7 @@ class Car:
     # uses that bit only to hold its learning states, never to gate or scale steering
     _hod = getattr(self.CI.CS, 'hod_state', -1)
     CS_SP.handFlags = (int(getattr(self.CI.CC, 'hand_flags', 0)) | ((1 << 2) if 1 <= _hod <= 4 else 0)) & 0xFF
-    # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), read by MADS
+    # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), log only since Phase 137
     CS_SP.escModeSta = max(-1, min(15, int(getattr(self.CI.CS, 'esc_mode', -1))))
     # i6n Phase 128: a soft push toward the blinker side at the carState rate, for the desire helper (20 Hz)
     CS_SP.laneChangeSoftPush = self.lc_soft_push.update(bool(CS.leftBlinker), bool(CS.rightBlinker), float(CS.steeringTorque))

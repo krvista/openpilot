@@ -447,6 +447,7 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+      mdv2sp_send.valid = modelv2_send.valid   # Phase 138 (audit env-3): was never set (invalid for the whole drive)
       pm.send('modelDataV2SP', mdv2sp_send)
     last_vipc_frame_id = meta_main.frame_id
 
