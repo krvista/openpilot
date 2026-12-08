@@ -37,6 +37,11 @@
     "text": "OpenStreetMap database is out of date. New maps must be downloaded if you wish to continue using OpenStreetMap data for Enhanced Speed Control and road name display.\n\n%1",
     "severity": 0
   },
+  "Offroad_ModelNotTuned": {
+    "text": "<b>Driving model</b> - %1 Select it under Settings > Models if this is not intended.",
+    "severity": 0,
+    "_comment": "i6n Phase 140 (audit boot-5). Set extra field to the sentence naming the active model."
+  },
   "Offroad_DriverMonitoringUncertain": {
     "text": "Poor visibility detected for driver monitoring. Ensure the device has a clear view of the driver. This can be checked in the device settings. Extreme lighting conditions and/or unconventional mounting positions may also trigger this alert.",
     "severity": 0

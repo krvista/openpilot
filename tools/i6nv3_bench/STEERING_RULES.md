@@ -161,7 +161,9 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 | 사유 | 화면 상태 표시 (Phase 102) | 알림음 |
 |---|---|---|
 | 주차 모드 켜짐 | 'Steering Paused: Parking Mode' + 다시 켜지는 조건 | 켜질 때 1 회. 주차 모드 중 크루즈·MADS 를 켜면 1 초 뒤에도 1 회(101c). 켠 뒤 10 초 안에 주차 모드가 켜져도 1 회(103) |
-| 카메라 신호 끊김 / LFA 고장 / 후진 / 급커브(핸들 각 한계) / 허가 대기 | 'Steering Paused: 사유' (급커브는 최근 2 초 안에 운전자가 핸들을 눌렀으면 'Steering Paused: Driver Steering', 알림음 없음 — 119) | 1 회 |
+| 카메라 신호 끊김 / LFA 고장 / 후진 / 급커브(핸들 각 한계) | 'Steering Paused: 사유' (급커브는 최근 2 초 안에 운전자가 핸들을 눌렀으면 'Steering Paused: Driver Steering', 알림음 없음 — 119) | 1 회 |
+| 허가 대기 (조향을 켰는데 판다 lateral 허가가 아직 없음, 사유 9) | 1 초 이어지면 'Steering Paused: Not Granted' (상태줄만, Phase 140 eng-4. 전에는 표시 조건에 빠져 나올 수 없었음. 로그상 0.24 s 를 넘은 적 없음) | 없음 |
+| 모델 출력 비유한 0.2 s 이상 (Phase 140 ctl-3) | 고장 알림 'TAKE CONTROL IMMEDIATELY / Driving Model Output Invalid' → MADS 해제(soft disable), 이어지는 동안 켤 수 없음('Driving Model Output Invalid'). 명령 유지·직진 램프는 그대로. 손 떼기 경고가 아님 | 고장 경고음 |
 | 저속 조건 | 5 km/h 이상에서 2 초 넘게 이어질 때만 | 1 회 |
 | 운전자가 잡음·강하게 잡음 | 표시 안 함 | 없음 |
 | MDPS 각도 제어 고장 (AciFltSig_Lv2, 주행 중 50 ms 이상, Phase 109) | 차량 기본 'Steering Assist Temporarily Unavailable' (조향 해제) | 기존 경고 그대로 |
@@ -169,7 +171,9 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 
 'take control / turn exceeds limit' (조향 한계 경고): 모델 요청이 op 상한(횡가속 3 m/s², 횡저크 5 m/s³)에 걸리거나 차 쪽 출력이 요청과 2.5° 넘게 벌어진 상태가 0.4 초 쌓이고, 요청 횡가속이 1 m/s² 넘고 실제 곡률이 요청보다 20 % 넘게 모자랄 때 뜬다(최근 2 초 안 누름 판정이 있으면 안 뜸). 운전자가 이미 핸들을 쥐고 있는 경우는 띄우지 않는다: 깜빡이 쪽으로 밀기(Phase 86), 150 Nm 이상으로 쥐기(95), 손 얹음 간격 제한(Phase 58, 손이 얹혀 있으면 요청을 핸들 각도 6° 안으로 묶음)이 묶은 경우(Phase 118 — 요청 2.9 m/s² 미만일 때만, op 상한에 걸린 요청은 손이 있어도 띄움).
 
-공통: 대기가 1 초 이어지면 문구가 뜨고 풀린 뒤 0.5 초면 사라진다. 그 0.5 초 동안은 마지막 사유 문구가 그대로 남는다('Steer Manually' 로 바뀌지 않음, 119). 우선순위가 가장 낮아 다른 경고가 있으면 그쪽이 먼저 보인다. 화면 표시만 하며 차량 경고·운전자 주의 기능에는 관여하지 않는다.
+급커브 대기(사유 8)가 풀리는 조건 (Phase 140 cc2-1): 대기 중에는 요청이 휠 각도에 붙어 있다가(VM_REJECT_ANCHOR) 휠이 횡가속 한계 안으로 돌아오면 73b 테이퍼로 다시 조향한다. 전에는 요청이 예전 큰 각도에 남아 천천히 풀며 손을 놓으면 대기가 끝나지 않았다. 이 경우(예전이라면 대기로 남았을 때) 손 프레임(EPS 눌림, driver_pressed, |토크| 120 이상이면서 줄지 않음)의 이득은, 예전 코드가 아직 대기에 묶여 있을 동안(시간 제한 없음 — 예전 코드 자신의 앵커인 무거운 그립·다른 대기, 또는 조향 꺼짐에서만 풀림) 그리고 그 앵커·대기 종료·마지막 손 프레임 뒤 3 초 동안 0 이다. 그 뒤 이득은 37a 상한으로 오른다. 그래서 재조향 몇 초 뒤 돌아온 손에도 strict 프레임 이득·이득×|와이어−휠| 은 예전 코드(이득 0) 이하다.
+
+공통: 대기가 1 초 이어지면 문구가 뜨고 풀린 뒤 0.5 초면 사라진다. 그 0.5 초 동안은 마지막 사유 문구가 그대로 남는다('Steer Manually' 로 바뀌지 않음, 119). 우선순위가 가장 낮아 다른 경고가 있으면 그쪽이 먼저 보인다. 단, 가속·핸들을 건드릴 때 생기는 내용 없는 override 알림(steerOverride / gasPressedOverride)에는 가려지지 않는다(Phase 140 env-1). 화면 표시만 하며 차량 경고·운전자 주의 기능에는 관여하지 않는다.
 
 ## 9. 끄는 방법 (주요 스위치)
 
@@ -179,6 +183,12 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 | 코너에서 같은 각도면 즉시 넘겨받기 | `MATCH_HANDOVER = False` | values.py |
 | 조향 꺼진 동안 누름은 빠른 복귀를 걸지 않음 | `FAST_RETURN_ARM_LAT_ONLY = False` | values.py |
 | 카메라 고장 대기도 휠 앵커·이득 0 | `FAULT_PASSIVE_ANCHOR = False` | values.py |
+| 급커브 대기(사유 8)도 휠 앵커 → 한계 안이면 재조향, 손 프레임 이득 0 창 | `VM_REJECT_ANCHOR = False` (창 길이 `VM_REJECT_AFTER_FRAMES` = 300) | values.py |
+| 상태줄을 빈 override 알림이 가리지 않음 | `KEEP_PAUSED_STATUS = False` | alertmanager.py |
+| 모델 출력 비유한 0.2 s 고장 이벤트 | `MODEL_OUTPUT_INVALID_EVENT = False` (`MODEL_OUTPUT_INVALID_S` = 0.2) | selfdrived.py |
+| 주행 모델이 OPM10V3 가 아니면 오프로드 알림 | `MODEL_TUNED_ALERT = False` (`EXPECTED_MODEL` = 'OPM10V3') | sunnypilot/models/tuned_alert.py |
+| CCNC_0x162 끊김 기록(0.5 s, 기록만) | `CCNC_162_STALE_LOG = False` | values.py |
+| 허가 대기(사유 9) 상태줄 | `PAUSED_STATUS_NOT_GRANTED = False` | lateral_info.py |
 | 모델 비유한 시 ANT 굳힘 0·추가각 램프·조향 꺼지면 초기화 | `MODEL_NONFINITE_STATE_RESET = False` | controlsd.py |
 | 부팅 재시도 중 NO_ENTRY 거부음 반복 안 함 | `SILENT_BOOT_RETRY_NO_ENTRY_QUIET = False` | mads.py |
 | MADS 켜짐 시 남은 NO_ENTRY 알림 정리 | `MADS_ENGAGE_CLEARS_NO_ENTRY = False` | selfdrived.py |

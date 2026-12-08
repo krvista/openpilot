@@ -17,6 +17,7 @@ from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
+from openpilot.sunnypilot.models.tuned_alert import ModelTunedAlert
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles, verify_file)
 
@@ -42,6 +43,7 @@ class ModelManagerSP:
     self.selected_bundle: custom.ModelManagerSP.ModelBundle = None
     self.active_bundle: custom.ModelManagerSP.ModelBundle = get_active_bundle(self.params, usbgpu=self.chestnut_present)
     self._chunk_size = 128 * 1000  # 128 KB chunks
+    self.tuned_alert = ModelTunedAlert()   # i6n Phase 140 (audit boot-5)
     self._download_start_times: dict[str, float] = {}  # Track start time per model
     self._download_ref: bytes | str | None = None
 
@@ -327,6 +329,10 @@ class ModelManagerSP:
         self.available_models = self.source_models[ModelFetcher.active_source(self.chestnut_present)]
         validate_active_bundles(self.params, self.source_models)
         self.active_bundle = get_active_bundle(self.params, usbgpu=self.chestnut_present)
+        try:
+          self.tuned_alert.update(self.active_bundle)   # i6n Phase 140 (audit boot-5): offroad notice, display only
+        except Exception:
+          cloudlog.exception("i6n: model tuned alert failed")   # never blocks downloads / the status report
 
         self._process_download_requests()
 

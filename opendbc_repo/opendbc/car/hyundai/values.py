@@ -792,6 +792,10 @@ class CarControllerParams:
   GW_RELAY_TOL_DEG            = 0.5                     # |ADAS request - one of our last GW_RELAY_HIST angles| = relayed
   GW_RELAY_HIST               = 8
   GW_STALE_NS                 = int(0.5e9)              # LFAHDA_CLUSTER (20 Hz) / ADAS_CMD_35_10ms older than this = unknown
+  # Phase 140 (audit can-5, option a): CCNC_0x162 (FAULT_LFA, 20 Hz, normal max gap 63 ms) older than this is flagged
+  # (carstate.ccnc_162_stale) and logged once per episode. Log only, no control change. Kill: CCNC_162_STALE_LOG = False.
+  CCNC_162_STALE_LOG          = True
+  CCNC_162_STALE_NS           = int(0.5e9)
   # Phase 99 (t143): read the car's capacitive hands-on detection, HOD_FD_01_200ms (0x208, ECAN, 200 ms) HOD_Dir_Status
   # (0 hands off, 1 / 2 touch soft / strong, 3 / 4 grip soft / strong, 7 invalid), into CarState.hod_state (-1 = not
   # parsed / not received for HOD_STALE_NS). INPUT ONLY: nothing transmits, fakes or answers it, it never gates canValid
@@ -991,6 +995,16 @@ class CarControllerParams:
   # and hold the internal ACI gain at 0 like every other passive, so the resume goes through the 73b taper and the
   # 37a rate cap instead of a 0 -> ~0.7 gain step. Kill: FAULT_PASSIVE_ANCHOR = False.
   FAULT_PASSIVE_ANCHOR           = True
+  # Phase 140 (audit cc2-1): the VM-reject passive (Phase 5e, PR_VM_REJECT) anchors the request to the wheel too, so
+  # after a slow hands-off unwind it ends once the wheel is inside the lateral-accel envelope and op resumes through the
+  # 73b taper (HEAD: apply_angle_last stayed on the old angle, the limiter rejected every frame, the passive never
+  # ended). Where that anchor was the only one, hand frames carry message gain 0 while HEAD would still be stuck (no
+  # time limit: cleared only by HEAD's own anchor or lat off, carcontroller vmr_head_stuck) and for
+  # VM_REJECT_AFTER_FRAMES after that anchor / the passive's exit / the last hand frame, then the gain climbs at the 37a
+  # rise cap. Strict frames (gain, gain*|wire-wheel|) never exceed HEAD's (gain 0 in the stuck state).
+  # Kill: VM_REJECT_ANCHOR = False.
+  VM_REJECT_ANCHOR               = True
+  VM_REJECT_AFTER_FRAMES         = 300                  # 3 s, as Phase 121 / 124
   LAT_GRANT_GATE                 = True
   LFA_HOLD_OFF_FAST_CONFIRM_FRAMES = 10                 # 0.1 s
   LFA_HOLD_OFF_FAST_WINDOW_FRAMES  = 150                # 1.5 s after the cruise edge

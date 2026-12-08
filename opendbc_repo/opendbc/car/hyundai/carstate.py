@@ -4,6 +4,7 @@ import math
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
+from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.mdps_zero import MdpsZeroOffset
@@ -85,6 +86,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.msg_161, self.msg_162, self.msg_1b5 = {}, {}, {}
     self.fault_lfa = 0
     self.fault_das = 0
+    self.ccnc_162_stale = False   # Phase 140 (audit can-5): CCNC_0x162 never received / older than CCNC_162_STALE_NS (log only)
     # Phase 72 (report §96): the vehicle's ADAS controller, read from the ECAN. lfa_state = LFAHDA_CLUSTER.LFA_ICON
     # (0 off, 1 on / standby, 2 active, 3 releasing; -1 = not received lately), gw_req_* = ADAS_CMD_35_10ms, the angle
     # request / state the MDPS actually receives (gw_req_valid False = not received lately).
@@ -473,6 +475,21 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       ccnc_162 = cp.vl["CCNC_0x162"]
       self.fault_lfa = int(ccnc_162["FAULT_LFA"])
       self.fault_das = int(ccnc_162["FAULT_DAS"])
+      # Phase 140 (audit can-5, option a): unlike the other inputs, 0x162 (20 Hz, normal max gap 63 ms) had no staleness
+      # check, so a silent message freezes FAULT_LFA at its last value. Flag it as LFAHDA_CLUSTER is flagged (never
+      # received, or older than CCNC_162_STALE_NS against the 100 Hz MDPS timestamp) and log once per episode. LOG
+      # ONLY: fault_lfa and every control path are unchanged. Kill: CCNC_162_STALE_LOG = False.
+      if CarControllerParams.CCNC_162_STALE_LOG:
+        _ts_162 = cp.ts_nanos["CCNC_0x162"]["FAULT_LFA"]
+        _ts_ref162 = cp.ts_nanos["MDPS"]["STEERING_COL_TORQUE"]
+        stale = _ts_ref162 != 0 and (_ts_162 == 0 or _ts_ref162 - _ts_162 > CarControllerParams.CCNC_162_STALE_NS)
+        if stale != self.ccnc_162_stale:
+          if stale:
+            carlog.warning(f"i6n: CCNC_0x162 stale (last {(_ts_ref162 - _ts_162) / 1e9 if _ts_162 else -1:.2f} s ago), "
+                           f"FAULT_LFA held at {self.fault_lfa}")
+          else:
+            carlog.warning("i6n: CCNC_0x162 received again")
+        self.ccnc_162_stale = stale
 
     CarStateExt.update_canfd_ext(self, ret, ret_sp, can_parsers, speed_factor)
 

@@ -360,6 +360,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     lfaHoldOffPaused @28;     # the factory LFA is no longer being switched off (hold-off paused)
     lateralPausedStatus @29;  # i6n Phase 102: persistent status line while the request stays passive
     escModeOff @30;           # i6n Phase 117 (removed in Phase 137, 12-08): no longer raised; ordinal kept
+    modelOutputInvalid @31;   # i6n Phase 140 (audit ctl-3): the model action stayed non-finite (fault, MADS soft disable)
   }
 }
 

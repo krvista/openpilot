@@ -79,6 +79,13 @@ PAUSED_PR8_PRESS_TEXT = True
 PAUSED_PR8_PRESS_S = 2.0
 PR_ANGLE = 5                    # carStateSP.lateralPausedReason: angle-passive ('Driver Steering' text)
 PR_VM_REJECT = 8                # request outside the lateral envelope ('Turn Too Sharp' text)
+PR_NOT_GRANTED = 9              # waiting for the panda's lateral permission ('Not Granted' text)
+# Phase 140 (audit eng-4): reason 9 (lateral on, the panda's lateral permission not granted) is not part of
+# carStateSP.lateralControlPaused, so the status line STEERING_RULES §8 describes for it could never show. The STATUS LINE
+# (only) now also treats reason 9 as paused, with the same PAUSED_STATUS_ON_S (1 s) dwell; the chime prompt, the
+# engagement prompt and everything else keep reading lateralControlPaused. Display only.
+# Kill: PAUSED_STATUS_NOT_GRANTED = False.
+PAUSED_STATUS_NOT_GRANTED = True
 SF_DRIVER_PRESSED = 1 << 8      # carStateSP.steerFlags bits (opendbc hyundai carcontroller.py SF_*)
 SF_EPS_PRESSED = 1 << 9
 
@@ -177,7 +184,12 @@ class LateralInfo:
         events.append(EventNameSP.lateralPaused)
 
     # --- Phase 102: persistent status line
-    st_cond = paused and reason not in PAUSED_STATUS_SKIP_REASONS
+    if (PAUSED_STATUS_NOT_GRANTED and not paused and cs_sp is not None
+        and int(cs_sp.lateralPausedReason) == PR_NOT_GRANTED):          # Phase 140 (audit eng-4): status line only
+      reason = PR_NOT_GRANTED
+      st_cond = True
+    else:
+      st_cond = paused and reason not in PAUSED_STATUS_SKIP_REASONS
     on_s = PAUSED_STATUS_ON_S
     if reason == PAUSED_STATUS_LOWSPEED_REASON:
       on_s = PAUSED_STATUS_LOWSPEED_ON_S

@@ -130,7 +130,8 @@ def arms(rows):
   return sum(1 for a, b in zip(rows, rows[1:]) if b['sa_on'] and not a['sa_on'])
 
 
-def test_kill_switch_is_head():
+def test_kill_switch_is_head(monkeypatch):
+  monkeypatch.setattr(P, "VM_REJECT_ANCHOR", False)  # Phase 140 (later)
   assert digest(on=False) == HEAD_DIGEST
 
 

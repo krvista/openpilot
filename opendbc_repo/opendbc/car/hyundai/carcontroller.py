@@ -559,6 +559,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ap_after_armed = False   # an early end happened and the latch has not ended yet
     self.ap_after_left = 0        # frames left of the aftermath window after the latch ended
     self.ap_after_cap = None      # aftermath cap on the message gain (0 in a hand frame, then up at the 37a rise cap)
+    # Phase 140 (audit cc2-1): the VM-reject passive anchors the request to the wheel (values.py VM_REJECT_ANCHOR).
+    self.vmr_anchor_sole = False  # last frame's anchor was the VM-reject term alone (HEAD would not have anchored)
+    self.vmr_after_armed = False  # a VM-reject passive in which op anchored where HEAD would not (not ended yet)
+    self.vmr_after_left = 0       # frames left of the aftermath window after that passive ended
+    self.vmr_after_cap = None     # aftermath cap on the message gain (0 in a hand frame, then up at the 37a rise cap)
+    self.vmr_prev_persistent = False
+    self.vmr_head_stuck = False   # HEAD would still be stuck in PR_VM_REJECT (cleared only by a HEAD anchor / lat off)
     # Diagnostic: log CCNC_0x161.LFA_ICON transitions.
     self.prev_lfa_icon = -1
     # CCNC angle-control vehicle models.
@@ -2560,6 +2567,29 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     elif self.ap_after_left > 0:
       self.ap_after_left -= 1
     ap_passive = self.angle_passive_active and not self.ap_early_out
+    # Phase 140 (audit cc2-1): the VM-reject passive (Phase 5e, PR_VM_REJECT) held apply_angle_last on the old large
+    # angle, so the limiter rejected every frame and the passive never ended after a slow hands-off unwind. It anchors
+    # to the wheel below; once the wheel is back inside the envelope op resumes through the 73b engage taper. Where that
+    # anchor was the only one (HEAD would have stayed passive), hand frames carry gain 0 for as long as HEAD would still
+    # be stuck (vmr_head_stuck, cleared only by a HEAD anchor or lat off) and for VM_REJECT_AFTER_FRAMES after HEAD's own
+    # anchor / the passive's exit / the last hand frame, then the gain rises at the 37a cap (like Phase 121 / 124).
+    # Kill: VM_REJECT_ANCHOR = False.
+    _vmr_anchor = bool(CarControllerParams.VM_REJECT_ANCHOR and solo and ccnc_lka_alt and bool(CC.latActive)
+                       and vm_reject_persistent)
+    if not bool(CC.latActive) or not CarControllerParams.VM_REJECT_ANCHOR:
+      self.vmr_after_armed, self.vmr_after_left, self.vmr_after_cap = False, 0, None
+      self.vmr_head_stuck = False
+    elif self.vmr_prev_persistent and not vm_reject_persistent:
+      # the passive ended this frame: from the anchor of the last frame (the limiter ran from it)
+      if self.vmr_after_armed and self.vmr_anchor_sole:
+        self.vmr_after_left = CarControllerParams.VM_REJECT_AFTER_FRAMES
+      self.vmr_after_armed = False
+    elif self.vmr_after_left > 0:
+      # a hand frame restarts the window: HEAD stays passive (gain 0) for as long as the stuck state lasts, so a hand that
+      # stays on the wheel never gets more than that; the window ends VM_REJECT_AFTER_FRAMES after the last hand frame
+      _vmr_hand = fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)
+      self.vmr_after_left = CarControllerParams.VM_REJECT_AFTER_FRAMES if _vmr_hand else self.vmr_after_left - 1
+    self.vmr_prev_persistent = bool(vm_reject_persistent and bool(CC.latActive))
     # Phase 6e-2 + Phase 6f-1: clamp apply_angle_last to the actual
     # wheel position whenever either the angle-passive latch is
     # engaged OR the driver is in heavy-override territory
@@ -2590,10 +2620,22 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # the plan while the driver turns — the gate then re-engaged with a stale
     # angle tens of degrees off the wheel (sim measured a 40°+ first-frame
     # step at scenario-gate release). Anchored, resume starts at the wheel.
+    _head_anchor = bool(ap_passive or heavy_grip_anchor or self.parking_mode_active or in_passthrough or self.lat_ungranted
+                        or (solo and CarControllerParams.FAULT_PASSIVE_ANCHOR and ccnc_lka_alt
+                            and (cam_stale_tripped or fault_lfa_bool)))
+    self.vmr_anchor_sole = bool(_vmr_anchor and not _head_anchor)
+    if self.vmr_anchor_sole:
+      self.vmr_after_armed = True
+      self.vmr_head_stuck = True    # HEAD kept its stale apply_angle_last here and stays stuck until it anchors itself
+    elif self.vmr_head_stuck and _head_anchor:
+      # HEAD would anchor here and resume through its own 73b taper from gain 0: the window covers that taper
+      self.vmr_head_stuck = False
+      self.vmr_after_left = CarControllerParams.VM_REJECT_AFTER_FRAMES
     if (ap_passive or heavy_grip_anchor or self.parking_mode_active
         or in_passthrough or self.lat_ungranted   # Phase 75e: waiting for the lateral grant
         # Phase 138 (audit cc2-2): camera-fault passives anchor too (resume through the 73b taper)
-        or (solo and CarControllerParams.FAULT_PASSIVE_ANCHOR and ccnc_lka_alt and (cam_stale_tripped or fault_lfa_bool))):
+        or (solo and CarControllerParams.FAULT_PASSIVE_ANCHOR and ccnc_lka_alt and (cam_stale_tripped or fault_lfa_bool))
+        or _vmr_anchor):   # Phase 140 (audit cc2-1)
       self.apply_angle_last = float(_clip(steer_angle_safe,
                                             -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX,
                                              self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
@@ -3341,6 +3383,23 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         if gain_tx <= self.ap_after_cap + 1e-9:
           self.ap_after_cap = None if not (self.ap_after_armed or self.ap_after_left > 0) else self.ap_after_cap
         gain_tx = min(gain_tx, self.ap_after_cap) if self.ap_after_cap is not None else gain_tx
+    # Phase 140 aftermath (audit cc2-1, values.py VM_REJECT_AFTER_FRAMES): while a VM-reject passive in which op anchored
+    # where HEAD would not is held, while HEAD would still be stuck in it (vmr_head_stuck: no time limit, cleared only by
+    # a HEAD anchor or lat off), and until VM_REJECT_AFTER_FRAMES after that anchor / the last hand frame, a hand frame
+    # (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM not falling) carries gain 0 on the message (HEAD's gain in
+    # that stuck state), and the gain climbs back at the 37a rise cap. Message gain only (as Phase 121 / 124).
+    _vmr_open = bool(self.vmr_after_armed or self.vmr_head_stuck or self.vmr_after_left > 0)
+    if gain_tx is not None and (_vmr_open or self.vmr_after_cap is not None):
+      if _vmr_open and \
+         (fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)):
+        self.vmr_after_cap = 0.0
+      elif self.vmr_after_cap is not None:
+        self.vmr_after_cap = min(1.0, math.floor((self.vmr_after_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004
+                                                 + 1e-6) * 0.004)
+      if self.vmr_after_cap is not None:
+        if gain_tx <= self.vmr_after_cap + 1e-9:
+          self.vmr_after_cap = None if not _vmr_open else self.vmr_after_cap
+        gain_tx = min(gain_tx, self.vmr_after_cap) if self.vmr_after_cap is not None else gain_tx
     # Phase 124 aftermath (values.py LOW_SPEED_GRIP_AFTER_FRAMES): once the grip latch has been held past HEAD's
     # release or re-entered by the re-grab, the gain ramp / Phase 104 lead / wire may differ from HEAD's. From that frame
     # until LOW_SPEED_GRIP_AFTER_FRAMES after the latch has ended, a hand frame (EPS flag, driver_pressed, raw |torque|

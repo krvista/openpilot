@@ -6149,3 +6149,97 @@ safety-2 는 적용 단계에서 되돌려 B 로 옮겼다. 이 차가 쓰지 �
 | safety-7 | 거버너 미러 50→30 km/h | b0/c4/c8: 1,975 프레임 변경 중 1,600 이 strict, 383 프레임 초과(최대 +9.9°·이득). 비누름 포화 지연 개선 −0.27~+0.13°. c8 837.4 s 에서 바퀴 앞지름 판정(85)이 약해져 이득 0.73·41° 차이. 판다 거부 0, 그러나 속도 여유 1.97 → 0.33 m/s | 효과 없음, 경계 위반, 75a 판단 재확인 |
 
 **자료.** /home/user/dl/z/t188/e0(lat-7), e1(feat-1), e2/f2(feat-2), e3(feat-5), e4(feat-6), e5(safety-5), e6(safety-7). t188 작업 트리는 변경 없음.
+
+
+## §165 감사 제안 A 6 건 적용 (t189)
+
+**범위.** §163 감사 제안 목록(i6nv3_docs/audit_proposals_138.md) 중 소유자가 승인한 6 건 — 1 번 cc2-1, 2 번 env-1, 3 번 ctl-3, 9 번 boot-5, 10 번 can-5(선택지 a), 11 번 eng-4 — 을 Phase 140 으로 적용했다. 작업 트리 t189(308400d49 기준, 커밋 없음). 4 번 ctl-4(HOD 가 늘 손을 보면 차선 중앙 학습이 거의 멈춤)를 포함한 나머지 8 건은 적용하지 않았다.
+
+**경계.** 누름 문턱 350/280/5 그대로, 잡고 있는 동안 권한 증가 금지(strict 프레임 — EPS 플래그, driver_pressed, |tq| ≥ 120 상승/유지 — 에서 이득과 이득×|와이어−휠| ≤ HEAD, 예외 추가 없음), HOD 는 입력만, op 손 떼기 경고 없음, 항목마다 킬 스위치(끄면 HEAD 와 같음), 판다 C 코드 변경 없음.
+
+**결과.** phase_tests 1717 통과·실패 0(7 분 50 초, `/home/user/dl/z/t189/suite_r2.log`), 그중 test_phase140.py 56 통과(항목 id 별 21 개 테스트, 매개변수 포함). opendbc test_hyundai_canfd_i6n.py 169 통과·8 건너뜀. 패치 `/home/user/dl/z/t189/patch.diff`, 검증 스크립트·출력 `/home/user/dl/z/t189/v/`.
+
+| id | 상황 | 수정 | 킬 | 판정 |
+|---|---|---|---|---|
+| cc2-1 | 급커브 대기(사유 8)를 천천히 풀며 놓으면 대기가 끝나지 않음 | 대기 중 요청을 휠에 앵커, 한계 안이면 73b 테이퍼로 재조향. 손 프레임 이득 0 창 | VM_REJECT_ANCHOR | 반영(2 차 검증 후) |
+| env-1 | 'Steering Paused' 상태줄이 빈 override 알림에 가려짐 | 상태줄이 켜져 있으면 빈 steerOverride / gasPressedOverride 를 후보에서 뺌 | KEEP_PAUSED_STATUS | 반영 |
+| ctl-3 | 모델 출력 비유한이 이어져도 알림 없이 직진 | 0.2 s 뒤 고장 이벤트 modelOutputInvalid(SOFT_DISABLE·NO_ENTRY) | MODEL_OUTPUT_INVALID_EVENT | 반영 |
+| boot-5 | 모델 번들이 바뀌거나 사라져도 알림 없음 | OPM10V3 가 아니면 오프로드 알림(알림만) | MODEL_TUNED_ALERT | 반영(쓰기 실패 보호 추가) |
+| can-5(a) | CCNC_0x162 가 끊겨도 FAULT_LFA 가 조용히 굳음 | 0.5 s 끊김 표시·기록(기록만) | CCNC_162_STALE_LOG | 반영 |
+| eng-4 | 허가 대기(사유 9) 상태줄이 나올 수 없음 | 상태줄만 사유 9 를 대기로 봄, 1 s 뒤 표시 | PAUSED_STATUS_NOT_GRANTED | 반영 |
+
+### 1. cc2-1 급커브 대기 해제 (높음)
+
+**원인.** 대기(PR_VM_REJECT) 중 apply_steer_angle_limits_vm 의 None 분기가 apply_angle_last 를 예전 큰 각도로 남겼고, carcontroller 의 프레임 뒤 앵커 조건에 vm_reject_persistent 가 없었다. 운전자가 세게 누르고 있으면(driver_pressed·heavy grip) 기존 앵커가 걸려 풀리지만, 천천히 풀며 손을 놓으면 남은 각도가 계속 한계를 넘어 대기가 끝나지 않는다.
+
+**수정** (`opendbc_repo/opendbc/car/hyundai/carcontroller.py`, `values.py`).
+- 프레임 뒤 앵커에 vm_reject_persistent 추가: apply_angle_last := 휠, frames_since_apply_anchor = 0, taper_driver = False. 휠이 한계 안으로 들어오면 73b 연결 테이퍼로 휠에서 재조향.
+- 사후 처리(121/124 방식): 누름 앵커가 아니라 새 앵커만으로 끝난 대기(vmr_anchor_sole)부터, 손 프레임(fr_grip 또는 |tq| ≥ 120 이면서 줄지 않음)은 메시지 이득 0. 이득은 37a 상한(0.02/프레임)으로 다시 오른다.
+- 창: 예전 코드가 아직 대기에 묶여 있을 동안(vmr_head_stuck — vmr_anchor_sole 에서 켜지고, 예전 코드 자신의 앵커 프레임(무거운 그립·다른 대기)이나 조향 꺼짐·킬에서만 꺼짐, 시간 제한 없음) + 그 앵커·대기 종료·마지막 손 프레임 뒤 VM_REJECT_AFTER_FRAMES(300 = 3 s). 손 없는 프레임은 영향 없음.
+- 예전 코드가 속도가 떨어져 스스로 풀리는 경우에도 손 프레임은 이득 0 으로 남는다(HEAD 보다 낮은 쪽, 허용).
+
+**검증.**
+- 30 op 주행 open-loop 재생(실제 CarController, 6,629,233 프레임): 킬 시 HEAD 와 기록 필드 전부 불일치 0(비트 동일). 켬/끔 와이어·이득 차이 0 프레임. strict 프레임 1,415,882 개 중 HEAD 초과 0. 로그의 사유 8 63 회는 모두 누르는 중(3,689 프레임 중 3,687 이 |tq| ≥ 250 Nm)이라 HEAD 가 이미 앵커했고 새 앵커는 혼자 걸린 적이 없다. 즉 로그에서 대기가 굳은 사례는 아직 없었다. 이 재생은 1 차 수정본에서 했다. 2 차 수정(vmr_head_stuck)은 vmr_anchor_sole 이 켜진 뒤에만 작동하므로 결과가 같다(재실행하지 않음).
+- 굳은 대기 시뮬(실제 CarController, 600 Nm 으로 한계를 넘긴 뒤 0.3 s 에 놓고 천천히 풀기, 8 경우):
+
+| 속도 km/h, 최대각°, 풀기 °/s | 재조향까지 | 재조향 때 휠 | 와이어−휠 | 첫 이득 | 이득 1.0 까지 | 킬 |
+|---|---|---|---|---|---|---|
+| 60, 60, 5 | 4.68 s | 37.6° | −0.4° | 0.02 | 0.49 s | 15 s 내내 대기 |
+| 80, 35, 5 | 2.58 s | 23.1° | −0.3° | 0.02 | 0.49 s | 대기 |
+| 80, 35, 10 | 1.40 s | 23.0° | −0.2° | 0.02 | 0.49 s | 대기 |
+| 100, 25, 3 | 3.06 s | 16.4° | −0.22° | 0.02 | 0.49 s | 대기 |
+| 100, 25, 7 | 1.43 s | 16.4° | −0.19° | 0.02 | 0.44 s | 대기 |
+| 100, 25, 15 | 0.78 s | 16.3° | −0.1° | 0.02 | 0.44 s | 대기 |
+| 120, 15, 5 | 0.65 s | 12.7° | −0.25° | 0.02 | 0.47 s | 대기 |
+| 120, 18, 2 | 2.80 s | 12.8° | −0.3° | 0.02 | 0.49 s | 대기 |
+
+  와이어 최대 변화 0.1–0.4°/프레임, 이득 최대 변화 0.02/프레임.
+- strict 프레임: 1 차 수정(고정 3 s 창)은 재잡기 332 경우에서 4,969 프레임이 HEAD 를 넘었다. 모두 창이 닫힌 뒤 돌아온 손이었다(예: 120 km/h 재조향 4 s 뒤 130 Nm 재잡기 이득 1.0 대 HEAD 0, 100 km/h 7 s 뒤 0.9 대 0, 300 Nm 재잡기는 HEAD 가 테이퍼로 다시 시작할 때 1 s 누름당 100 프레임). HEAD 는 계속 대기에 묶여 있으므로 고정 창으로는 규칙을 지킬 수 없다. vmr_head_stuck 로 바꾼 2 차 수정: 332 경우 strict 59,081 프레임 HEAD 초과 0(다른 197,248 프레임은 모두 HEAD 이하이거나 strict 아님), 재잡기 60 경우(재조향 4·7 s 뒤, 130/300 Nm, 1 s, 80·100·120 km/h) 초과 0 (`v/sim_cc21_r2.txt`, `v/sim_bad_r2.txt`). 재조향 시점·이득 상승은 1 차와 같다.
+- 패널: VM_REJECT_ANCHOR 가 기본 켜짐이라 HEAD 비교 테스트 3 개(test_phase104·108 `test_kill_switch_identical_to_head`, test_phase127 `test_kill_switch_is_head`)가 깨졌다. 이후 단계의 관례대로 `monkeypatch.setattr(P, "VM_REJECT_ANCHOR", False)` 를 넣어 통과. 그 테스트의 open-loop 시나리오(seed 1–8)에서도 strict 프레임은 HEAD 를 넘지 않는다.
+- 테스트: 굳은 대기 해제, strict 프레임 ≤ HEAD(재잡기 포함 전 프레임), 손을 계속 얹으면 이득 0 유지, HEAD 가 대기 중일 때 늦은 재잡기, 무거운 재잡기 뒤 HEAD 테이퍼, 37a 상한 상승, 상수·문서, 킬.
+
+### 2. env-1 상태줄 유지
+
+**수정** (`openpilot/selfdrive/selfdrived/alertmanager.py`). 선택 루프 안에서, lateralPausedStatus 가 켜져 있고 지워지지 않았으면 우선순위가 상태줄 이하이고 문구가 빈 steerOverride / gasPressedOverride 를 건너뛴다. 같은 우선순위의 표시 알림끼리는 예전처럼 새 것이 이긴다. 1 차 수정의 "선택 뒤 바꾸기"를 루프 안 필터로 바꿨다(상태줄 뒤에 생긴 다른 표시 알림이 이기도록).
+
+**검증.** 전 주행 프레임 재생(실제 LateralInfo → Events/EventsSP → AlertManager).
+- c0–cd 보정: HEAD 재생 상태줄 시작 363 회, 로그 444 회.
+- c0–cd 상태줄 재등장: HEAD 274 회(모두 override 뒤) → 11 회. 11 회는 모두 더 높은 우선순위 3 s 알림 뒤라 의도대로다.
+- 전 주행: 재등장 562 → 19 회, 켜져 있는데 가려진 프레임 301,517 → 6,333(6,311 은 표시 알림 때문, 22 는 bc 해제 뒤 재생 한계로 변경과 무관).
+- 조향: alertmanager 를 읽는 제어 경로 없음.
+- 테스트: 상태줄 표시 뒤 steerOverride·gasPressedOverride 시작에도 상태줄 유지, 다른 표시 LOWEST 알림은 그대로 이김, 킬.
+
+### 3. ctl-3 모델 출력 비유한 고장 이벤트
+
+**수정** (`selfdrived.py`, `sunnypilot/selfdrive/selfdrived/events.py`, `cereal/custom.capnp`). modelV2.action.desiredCurvature 가 MODEL_OUTPUT_INVALID_S(0.2 s, 20 프레임) 이상 비유한이면 EventNameSP.modelOutputInvalid(@31). SOFT_DISABLE(문구 'Driving Model Output Invalid', 남은 시간이 0.5 s 미만이면 즉시 해제 문구), 이어지는 동안 NO_ENTRY. 문턱은 controlsd MODEL_NONFINITE_HOLD_S 와 같은 값으로 골랐다: controlsd 가 마지막 유한 명령을 순수하게 유지하는 시간이 끝나고 직진 램프가 시작되는 시점에 알리기 위해서다. 더 짧으면 유지만으로 지나갈 순간 오류에도 해제되고, 더 길면 알림 없이 램프가 진행된다. controlsd 의 유지·램프는 바꾸지 않았다. 손 떼기 경고가 아니다.
+
+**검증.** controlsd 와 같은 신호를 읽는다. 로그 6.63 M 프레임에 비유한 모델 action 0 회 → 오작동 없음. 실제 MADS 상태 머신으로 soft disable 과 NO_ENTRY 확인. 순정 상태 머신은 events_sp 를 보지 않으므로 op 종방향이 켜진 차라면 MADS 횡방향만 꺼진다. 이 차는 순정 크루즈라 해당 없다. 테스트: 문턱 = controlsd 유지, 고장·SOFT_DISABLE·NO_ENTRY 정의, MADS 경로, 킬.
+
+### 4. boot-5 모델 안내 오프로드 알림
+
+**수정** (`sunnypilot/models/tuned_alert.py` 신규, `sunnypilot/models/manager.py`, `selfdrived/alerts_offroad.json`, `common/params_keys.h`). 러너가 stock 이거나 활성 번들 internalName 이 EXPECTED_MODEL('OPM10V3')이 아니면 Offroad_ModelNotTuned 에 'Driving model is <이름>; steering was tuned on OPM10V3.' 를 쓴다(바뀔 때만). 중립 문구라 A/B 시험 중에도 안내만 한다. 모델 선택은 건드리지 않는다. 키는 CLEAR_ON_MANAGER_START.
+- 보호(검증 권고 반영): 모델 관리자 루프에서 알림 갱신이 다운로드 처리·상태 보고 앞에 있어, 쓰기가 예외를 내면(예: params 라이브러리가 새 키 없이 빌드됨) 매초 반복되며 다운로드를 막을 수 있었다. 호출을 따로 try/except 로 감싸 cloudlog 만 남기고, 쓰기 전에 마지막 문구를 저장해 실패한 쓰기는 한 번만 시도한다.
+
+**검증.** MODELS.md 기준 b0·c4·cd 활성 번들은 OPM10V3(tinygrad)라 현재 설정에서는 뜨지 않는다. 테스트: 모델 이름 문구, 바뀔 때만 쓰기, 쓰기 실패 시 3 틱 동안 다운로드·상태 보고 매번 실행·쓰기 1 회, 알림 선언, 킬. 기기에서는 params_keys.h 변경 때문에 다시 빌드해야 한다.
+
+### 5. can-5 (a) CCNC_0x162 끊김 기록
+
+**수정** (`opendbc_repo/opendbc/car/hyundai/carstate.py`, `values.py`). CCNC_0x162(20 Hz, 정상 최대 간격 63 ms)가 수신된 적 없거나 MDPS 시각 기준 0.5 s(CCNC_162_STALE_NS) 넘게 끊기면 carstate.ccnc_162_stale = True, 시작 때 'CCNC_0x162 stale … FAULT_LFA held at …', 복구 때 'received again' 을 한 번씩 기록. LFAHDA_CLUSTER 확인과 같은 방식. fault_lfa 와 제어 경로는 그대로이며 ccnc_162_stale 를 읽는 곳은 없다. 선택지 (b)(굳은 FAULT_LFA 무시)는 적용하지 않았다.
+
+**검증.** 테스트: 0.5 s 끊김 한 번 기록·복구 기록, 63 ms 간격은 조용, 킬. opendbc i6n 안전 테스트 169 통과.
+
+### 6. eng-4 허가 대기 상태줄
+
+**수정** (`sunnypilot/selfdrive/selfdrived/lateral_info.py`). 사유 9(PR_NOT_GRANTED)는 lateralControlPaused 에 포함되지 않아 상태줄 조건을 통과하지 못했다. 상태줄만 paused 가 아니고 사유가 9 이면 대기로 보고 같은 1 s(PAUSED_STATUS_ON_S) 뒤 'Steering Paused: Not Granted' 를 띄운다. 알림음·조향 프롬프트는 예전처럼 lateralControlPaused 만 읽는다.
+
+**검증.** 로그의 사유 9 대기 10 회, 최장 0.248 s(b1), 그다음 ba 0.222·c3 0.179·c7 0.153 s → 변경 후에도 실제로 뜬 프레임 0. 테스트: 1 s 뒤 표시, lateralPaused 이벤트 없음, 킬.
+
+### 7. 문서
+
+CHANGELOG Phase 140, STEERING_RULES §8(표에 허가 대기·모델 출력 비유한 행, 급커브 대기 해제 문단, 공통 문단의 override 문장)과 §9(킬 스위치 6 행).
+
+### 8. 적용하지 않은 것
+
+§163 제안 중 4 번 ctl-4(중간): HOD 상태 1–4 를 모두 손으로 보고 Phase 77(직선 치우침 학습)·83(회피 중 차선 항 해제) 학습을 멈추며, 평소 위치는 멈춘 프레임에서 시작하지 않고 차선 변경·해제·차선 없음 5 s 마다 초기화된다. 학습이 멈춘 시간 비율 c7 23 %, cb 70 %, cc 79 %, cd 96 %(근사 재생). 제안: (a) HOD 그립 단계만 손으로 봄, (b) 손 얹음(토크 HAND_ON 미만) 프레임에서 평소 위치 시작 허용, (c) 10 s 미만 해제에는 _lc_i 유지. 손을 얹고 하는 평소 주행의 차선 중앙 항이 바뀌므로 재생 확인 뒤 소유자 결정이 필요하다. 나머지 eng-5, cc2-3, cc1-2, eng-6, ctl-5, safety-6, safety-2 도 그대로 제안 상태다.
+
+소유자 결정(12-09): §163 제안 중 위 6 건만 적용. 나머지 제안(cc2-3, cc1-2, ctl-4 HOD 학습 정지, ctl-5, eng-5 SCC 고장 시 MADS 유지, eng-6, safety-2, safety-6)과 §164 결정 대기 3 건(최저 조향 속도 0, 도로 끝 차단 밀기 해제, DM 졸음 감지)은 현행 유지.

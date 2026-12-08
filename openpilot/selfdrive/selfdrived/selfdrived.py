@@ -45,6 +45,14 @@ DEVICE_STATE_DEAD_S = 15.0   # i6n: hardwared silent this long -> commIssue (a 7
 # has, give the rest of the pipeline INIT_AFTER_MODEL_S, then fall back to the upstream path so a real failure still
 # surfaces as commIssue. REPLAY keeps the upstream 6 s. Kill: INIT_MODEL_WAIT_MAX_S = 6.0.
 INIT_TIMEOUT_S = 6.0
+# i6n Phase 140 (audit ctl-3): controlsd holds the last command for MODEL_NONFINITE_HOLD_S (0.2 s) when the model action
+# is non-finite and then ramps it to straight - silently, with lateral still shown on. Once the action has been
+# non-finite for MODEL_OUTPUT_INVALID_S (= controlsd MODEL_NONFINITE_HOLD_S: the frame the command stops being the held
+# one and starts to bleed away; a one-frame glitch inside the pure hold stays silent) the fault event
+# modelOutputInvalid is raised: MADS soft-disables, no entry while it lasts. A fault alert, not a hands-off warning;
+# the hold / ramp in controlsd is unchanged. Kill: MODEL_OUTPUT_INVALID_EVENT = False.
+MODEL_OUTPUT_INVALID_EVENT = True
+MODEL_OUTPUT_INVALID_S = 0.20
 INIT_MODEL_WAIT_MAX_S = 30.0
 INIT_AFTER_MODEL_S = 3.0
 # Phase 46 review: card only writes ControlsReady (-> pandad switches the panda out of ELM327) after selfdrived is
@@ -360,8 +368,16 @@ class SelfdriveD(CruiseHelper):
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
 
     self.lateral_info = LateralInfo()   # i6n Phase 75o
+    self.model_nonfinite_frames = 0     # i6n Phase 140 (audit ctl-3): consecutive frames with a non-finite model action
     CruiseHelper.__init__(self, self.CP)
     self.button_state_tracker = ButtonStateTracker()
+
+  def update_model_output_invalid(self):
+    """i6n Phase 140 (audit ctl-3): the model action non-finite for MODEL_OUTPUT_INVALID_S -> the fault event."""
+    nf = bool(self.sm.seen['modelV2']) and not math.isfinite(self.sm['modelV2'].action.desiredCurvature)
+    self.model_nonfinite_frames = getattr(self, 'model_nonfinite_frames', 0) + 1 if nf else 0
+    if MODEL_OUTPUT_INVALID_EVENT and self.model_nonfinite_frames >= round(MODEL_OUTPUT_INVALID_S / DT_CTRL):
+      self.events_sp.add(custom.OnroadEventSP.EventName.modelOutputInvalid)
 
   def update_events(self, CS):
     """Compute onroadEvents from carState"""
@@ -734,6 +750,8 @@ class SelfdriveD(CruiseHelper):
     cs_sp = self.sm['carStateSP'] if (self.sm.alive['carStateSP'] and self.sm.seen['carStateSP']) else None
     for e in self.lateral_info.update(CS, cs_sp, self.sm['carControl'].latActive, bool(self.mads.enabled)):
       self.events_sp.add(e)
+
+    self.update_model_output_invalid()   # i6n Phase 140 (audit ctl-3)
 
     CruiseHelper.update(self, CS, self.events_sp, self.experimental_mode)
 

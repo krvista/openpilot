@@ -8,8 +8,10 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Priority, ET, Alert, \
-  NoEntryAlert, ImmediateDisableAlert, EngagementAlert, NormalPermanentAlert, AlertCallbackType, wrong_car_mode_alert
+  NoEntryAlert, ImmediateDisableAlert, EngagementAlert, NormalPermanentAlert, AlertCallbackType, wrong_car_mode_alert, \
+  SoftDisableAlert
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.selfdrive.selfdrived import lateral_info
@@ -116,6 +118,14 @@ def lateral_paused_status_alert(CP: car.CarParams, CS: car.CarState, sm: messagi
     LATERAL_PAUSED_STATUS_HINT.get(reason, ""),
     AlertStatus.normal, AlertSize.mid if reason in LATERAL_PAUSED_STATUS_HINT else AlertSize.small,
     Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2)
+
+
+def model_output_invalid_soft_disable_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool,
+                                            soft_disable_time: int, personality) -> Alert:
+  # i6n Phase 140 (audit ctl-3): as selfdrive's soft_disable_alert (fault text, not a hands-off warning)
+  if soft_disable_time < int(0.5 / DT_CTRL):
+    return ImmediateDisableAlert("Driving Model Output Invalid")
+  return SoftDisableAlert("Driving Model Output Invalid")
 
 
 class EventsSP(EventsBase):
@@ -298,6 +308,13 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # i6n Phase 75o
   EventNameSP.lateralPaused: {
     ET.WARNING: lateral_paused_alert,
+  },
+
+  # i6n Phase 140 (audit ctl-3): the driving model's action stayed non-finite (a runner fault). A fault, not a hands-off
+  # warning: MADS soft-disables, no entry while it lasts. The command hold / ramp in controlsd is unchanged.
+  EventNameSP.modelOutputInvalid: {
+    ET.SOFT_DISABLE: model_output_invalid_soft_disable_alert,
+    ET.NO_ENTRY: NoEntryAlert("Driving Model Output Invalid"),
   },
 
   # i6n Phase 102

@@ -130,6 +130,7 @@ def test_shipped_values():
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "EARLY_YIELD", False)   # Phase 111 (later) caps the message gain under a hand on straights
   monkeypatch.setattr(P, "LC_HOLD", False)       # Phase 112 (later) holds the gain low through a blinker lane change
+  monkeypatch.setattr(P, "VM_REJECT_ANCHOR", False)  # Phase 140 (later)
   assert scenario_trace() == HEAD_DIGEST
 
 
