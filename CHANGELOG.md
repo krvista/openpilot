@@ -5,6 +5,10 @@ i6nv3 (Ioniq 6 N, CCNC 각도 제어) — 2026-09-11, sunnypilot hkg-angle-steer
 * latcontrol 7a 곡률 트림: 7a-6 데드밴드·누설(Params LatFbTrim7a6), 7a-7 30 km/h 미만 통과(저속 EPS 데드밴드에 감기지 않게), 7c 진입 보조 하한 정렬
 * Phase 39a/39b: 45 km/h 이하 놓은 뒤 권한 회복 0.004→0.012/프레임, 40 km/h 이하 얹은 손 양보 시작 30→60 Nm (실차: 놓은 뒤 갭>3° 68→36 %, 잡기 절반)
 * Phase 40: MDPS 가 요청 속도만 따르는 특성에 맞춘 정지 킥 — 1.5° 를 0.1 s 스텝 뒤 1 °/s 복귀, 에피소드당 4회 (Kill: STALL_KICK_AMPLITUDE_DEG=0)
+* 도구 (12-08, t186, 보고서 §162, tools/i6nv3_bench/MODELS.md): **주행 모델 A/B 준비 — 조향 코드 변경 없음.**
+  - route_extract.py v13: 첫 initData 의 ModelManager_ActiveBundle·ModelRunnerTypeCache 로 주행 모델 이름·ref·러너·선택기 버전을 기록(model_name 등, 옛 npz 는 모름).
+  - model_ab.py: 두 모델 주행을 같은 50 m 격자·진행 방향 칸끼리 짝지어 커브 안쪽·바깥 사건, 차선 여유·넘음, 되감김, 잡음, 경고를 주행 단위 부트스트랩으로 비교. 테스트 test_model_ab.py.
+  - MODELS.md: 현재 모델 OPM10V3, 고를 수 있는 77 개 모델과 특성, A/B 후보(C210M, RDFM, SCM, OMV5), 주행 계획, 분석 명령.
 * Phase 133 (12-07, t181·t182, 보고서 §159): **비 올 때 오버레이가 붙잡는 힘을 되돌리는 속도도 와이퍼 모드 상한을 따름 — 켬.** 비 올 때 메시지 게인이 되돌아 오르는 속도를 비 가중치로 제한합니다.
   - 최종 메시지 게인에 min(게인, 직전 전송 + 속도)을 한 번 겁니다. 0.004 격자에 정상 경로와 같은 방식으로 반올림합니다.
   - 속도: 일반 0.04 + rain_w x (비 표(60/100 km/h: 0.02/0.008) - 0.04), Phase 104 리드 프레임 min(0.02, 비 표) 혼합, Phase 108 프레임 0.12 -> 0.06 혼합.

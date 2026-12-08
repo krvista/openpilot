@@ -128,7 +128,7 @@ def build(v6=True, v8=True, v9=True):
 
 
 V8_NOT_SERIES = ("alerts", "events_sp", "invalid", "commits", "segs", "seg_err", "commit_full", "branch", "dirty",
-                 "git_diff_len", "build_desc", "lane_turn")
+                 "git_diff_len", "build_desc", "lane_turn", "models", *rx.MODEL_KEYS)
 
 
 def at(d, key, rel):
@@ -150,7 +150,7 @@ def route(tmp_path_factory):
 
 
 def test_version_and_grid(route):
-  assert int(route["version"]) == rx.VERSION == 12
+  assert int(route["version"]) == rx.VERSION == 13
   assert len(route["T"]) == N and str(route["commit"]) == "012345678"
   n = len(route["T"])
   for k in route.files:
@@ -410,3 +410,69 @@ def test_v11_log_only_fields_default_to_off(route):
 def test_v12_wiper_defaults_to_unknown(route):
   # the synthetic route has no CCNC_WIPER (0x35C) frames: the v12 wiper field reads -1 (no message) throughout
   assert route["wiper"].dtype.kind == "i" and set(route["wiper"].tolist()) == {-1}
+
+
+def _init(t, params, commit="0123456789abcdef"):
+  e, x = ev(t, "initData"); x.gitCommit = commit
+  if params:
+    pr = x.params.init("entries", len(params))
+    for ent, (k, v) in zip(pr, params.items(), strict=True):
+      ent.key = k; ent.value = v
+  return e
+
+
+OPM = (b'{"index": 65, "internalName": "OPM10V3", "displayName": "OP Model 10 V3 (April 19, 2026)", "models": [], '
+       b'"ref": "7d4c295c27bc3f72727c49ec73b98e45745b588d", "runner": 1}')
+
+
+def _route_with(inits):
+  ex = rx.Extractor()
+  for i, e in enumerate(inits):
+    ex.feed(e.as_reader())
+    cs, _ = ev(T0 + i * 0.01, "carState"); ex.feed(cs.as_reader())
+  return ex.result()
+
+
+def test_v13_model_defaults(route):
+  """v13: the synthetic route's initData has params but no ModelManager_ActiveBundle -> the build's built-in default model;
+  a log without initData params (or without initData) reads unknown ('')."""
+  assert str(route["model_name"]) == "" and str(route["model_src"]) == "default" and int(route["model_runner"]) == -1
+  assert list(route["models"]) == ["default"] and str(route["model_usbgpu"]) == ""
+  d = _route_with([_init(T0 - 0.01, {})])
+  assert str(d["model_name"]) == str(d["model_src"]) == str(d["model_display"]) == str(d["model_ref"]) == ""
+  assert int(d["model_runner"]) == -1 and len(d["models"]) == 0
+  assert rx.model_label(rx.parse_model_params({})) == ""
+
+
+def test_v13_model_bundle_from_params():
+  P = {"ModelManager_ActiveBundle": OPM, "ModelRunnerTypeCache": b"1", "GitDiff": b""}
+  d = _route_with([_init(T0 - 0.01, P)])
+  assert str(d["model_name"]) == "OPM10V3" and str(d["model_display"]).startswith("OP Model 10 V3")
+  assert str(d["model_ref"]).startswith("7d4c295c") and str(d["model_src"]) == "param" and int(d["model_runner"]) == 1
+  assert list(d["models"]) == ["OPM10V3"]
+  # malformed bundle JSON: not the default, not a name -> unknown
+  m = rx.parse_model_params({"ModelManager_ActiveBundle": b"{not json", "GitDiff": b""})
+  assert m["model_name"] == "" and m["model_src"] == "" and rx.model_label(m) == ""
+  assert rx.parse_model_params({"ModelManager_ActiveBundleUSBGPU": b'{"internalName": "LM"}'})["model_usbgpu"] == "LM"
+
+
+def test_v13_reboot_with_a_model_change_lists_both():
+  """The route's model is the first initData's; a later initData (reboot) with another model is listed in models."""
+  d = _route_with([_init(T0 - 0.01, {"GitDiff": b""}), _init(T0 + 0.005, {"ModelManager_ActiveBundle": OPM}, "fedcba9876543210")])
+  assert str(d["model_src"]) == "default" and list(d["models"]) == ["default", "OPM10V3"]
+
+
+def test_v13_bundle_selector_version_and_runner():
+  """The bundle JSON's minimumSelectorVersion and runner are kept: an incompatible version (the device would ignore the
+  bundle and run the built-in default) stays visible; the runner falls back to the bundle's when the cache is absent."""
+  old = OPM.replace(b'"runner": 1}', b'"runner": "tinygrad", "minimumSelectorVersion": 17}')
+  d = _route_with([_init(T0 - 0.01, {"ModelManager_ActiveBundle": old, "GitDiff": b""})])
+  assert str(d["model_name"]) == "OPM10V3" and str(d["model_src"]) == "param"
+  assert int(d["model_min_sel"]) == 17 and int(d["model_bundle_runner"]) == 1 and int(d["model_runner"]) == 1
+  ok = OPM.replace(b'"runner": 1}', b'"runner": 1, "minimumSelectorVersion": 18}')
+  m = rx.parse_model_params({"ModelManager_ActiveBundle": ok, "ModelRunnerTypeCache": b"2"})
+  assert m["model_min_sel"] == 18 and m["model_bundle_runner"] == 1 and m["model_runner"] == 2   # the cache wins when present
+  m = rx.parse_model_params({"ModelManager_ActiveBundle": OPM})
+  assert m["model_min_sel"] == -1 and m["model_runner"] == 1
+  m = rx.parse_model_params({"GitDiff": b""})
+  assert m["model_min_sel"] == -1 and m["model_bundle_runner"] == -1 and m["model_src"] == "default"

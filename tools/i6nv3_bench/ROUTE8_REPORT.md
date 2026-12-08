@@ -5921,3 +5921,88 @@ B. 급커브·루프 안쪽 (t184b/analyse.md, design.md)
   - c7/c8 헤어핀·루프 손 뗌 주행 3 회 이상.
   - OPM10V3 plan.shape 확인.
   - (선택) CD210 번들 A/B.
+
+## §162 주행 모델 교체 검토와 A/B 도구 (t186) — 조향 코드 변경 없음
+
+§149–§161 에서 op 쪽 사후 보정은 모두 기각됐다. 커브 안쪽 쏠림(30–85 km/h 12–21 cm, R < 167 m 약 33 cm)의 원인은 모델 계획이므로, 남은 수단인 모델 교체를 검토했다. 소유자용 정리는 `/home/user/dl/z/t186/models.md`, 웹 조사 원문은 `/home/user/dl/z/t186/web_traits.md` 에 있다.
+
+**현재 모델 확정.**
+- b0(4240b263), c4(aa7d1aa0), cd(6c9de897) 세그먼트 0 의 initData.params:
+  - `ModelManager_ActiveBundle` = OPM10V3, ref 7d4c295c, 카탈로그 ref 와 같음.
+  - `ModelRunnerTypeCache` = 1(tinygrad, modeld_v2).
+  - CameraOffset 0.0, lagd 0.298–0.311 s.
+- OPM10V3 는 lat .0(곡률 평활 없음)이다.
+- 로그 안의 모델 정보:
+  - `modelManagerSP` 는 기록되지 않는다(should_log False). modelV2 에는 모델 이름이 없다.
+  - 모델 정보는 initData params 에만 있다. ActiveBundle 이 없으면 빌드 기본값 CD210(stock 러너)이다.
+
+**선택 가능 모델.**
+- models_v21.json 77 개 모두 이 빌드에서 불러올 수 있다.
+  - 선택기 18 = REQUIRED_JSON_VERSION.
+  - 러너는 모두 tinygrad 단일 chunked 파일이다.
+  - tinygrad 컴파일 ref 66ee3cfb 가 h2 서브모듈과 같다.
+  - big 모델은 없다.
+- `overrides.lat` = LAT_SMOOTH_SECONDS 다. lat .1 모델은 곡률을 0.1 s 평활하고 모델에 넣는 지연도 +0.1 s 늘어난다. 해당 모델:
+  - 2025 전부, Macrostiff, WMIV9, OPM16D.
+  - 딥 RL 과 커스텀 병합 모델 전부.
+- lat .0 모델: C210M, WMIV12, SCM, off-policy, Pop, OP Model 계열.
+- 바꾸는 법: 정차 상태에서 설정 → Models → Small Model 에서 고른다. 내려받기와 해시 검증이 끝나면 ActiveBundle 이 기록되고, 다음 시동부터 쓰인다. 캘리브레이션, 학습값, lagd, CameraOffset 은 그대로 남는다.
+- 웹 조사(일화, 숫자 없음):
+  - 모든 모델이 정도의 차이일 뿐 안쪽에 붙는다고 보고된다.
+  - “CD210 보다 덜 자른다”는 신호가 가장 일관된 것은 RDFM(Ioniq 5 HDA2 포함)이다.
+  - SCM 은 커브에서 중앙, OMV5 는 턴을 넓게 돈다는 보고가 있다.
+  - OPM10V3 는 각도 조향 Rivian 에서 ‘레이싱 라인’이라는 보고가 있다.
+  - CD210 은 WMIV12 와 같은 가중치다.
+
+**A/B 후보(순서).**
+1. C210M(tinygrad 번들). §35 에서 안쪽 −3 cm, lat .0 으로 조건이 같다. 60–80 km/h 잡음 11.8 /분과 차선 확률 하락을 주의한다.
+2. RDFM. lat .1 이고, 각도 조향 차에서 90° 턴 중간 포기 보고가 있어 급커브 바깥 이탈을 확인해야 한다.
+3. SCM. 진입 때 안쪽, 낮과 밤에 차이가 남.
+4. OMV5. 저속에서 약하고 고속에서 흔들림.
+
+예비는 MACROSTI 와 OPM16D 다. 피할 것: OMV4, FM, DSMV2, NNMV2, TCPMV3, DTRV6, OPMV10, OPM8, OPM10V2, RDFMV2, TSFDOM, OPM7.
+
+모델을 바꾸면 다시 점검할 조정(모두 OPM10V3 로 맞춤):
+- Phase 90 트림과 ctrl/model 0.892(덜 안쪽인 모델이면 바깥 이탈 위험).
+- 차선 중앙 항과 적분.
+- 107a 와 되감김.
+- lagd + LAT_SMOOTH(§160 지연 보상 결론).
+- Phase 49 차선 소실, 6g 블렌드, 저확신 반대 파지.
+- roadsim 평면 이득.
+
+**도구 (t186 build, h2 미반영).**
+- `route_extract.py` VERSION 13: 새 필드 model_name, model_display, model_ref, model_src(param/default/빈값), model_runner, model_bundle_runner, model_min_sel, model_usbgpu, models(initData 마다).
+- `model_ab.py`:
+  - 묶음: 모델 필드로 자동 묶음, `--a/--b`, `--pair`, `--tag`.
+  - 정의: cen183 조사 정의와 §153 되감김을 그대로 쓴다.
+  - 같은 도로 비교: GPS 50 m × 방향 8 칸, 노출 최소값 가중, 주행 단위 부트스트랩 90 % 신뢰구간.
+  - 걸러내기: 사본 npz, 순정 LFA 주행, 모델이 섞인 주행은 뺀다. 선택기 불일치 번들은 default 로 다시 분류한다.
+- 시험 53 개 통과.
+- 검증(b0–bf 대 c0–cd, 같은 OPM10V3 기간을 둘로 나눈 무효 비교):
+  - 조사 24 행과 사건 합계 209/79/62/14/2(54.2 분)가 §157 과 일치한다.
+  - 되감김 194 코너 / 72 회가 t175 와 주행마다 일치한다.
+  - 같은 도로 차이:
+
+| 지표 | 공통 격자 | B − A | 90 % 신뢰구간 |
+|---|---|---|---|
+| 손 뗌 커브 안쪽 | 86 | −0.4 cm | [−5.2, +3.5] |
+| 손 뗌 바깥 > 10 cm | 86 | +0.38 /분 | [−1.5, +1.9] |
+| 잡음 | 637 | +0.71 /분 | [+0.04, +1.50] |
+| 코너당 되감김 | 35 | −0.14 | [−0.60, +0.26] |
+
+같은 모델끼리 비교해도 커브 안쪽 신뢰구간이 ±4–5 cm 다. 3 cm 차이를 가리려면 모델마다 손 뗌 커브 20 분 이상, 공통 격자 150 개 이상이 필요하다.
+
+**주행 계획.**
+- 단계 0: 후보마다 출퇴근 한쪽 1 회로 안전을 선별한다.
+- 단계 1: OPM10V3 와 후보 하나를 ABAB 로 날짜를 번갈아 달린다.
+  - 도로: c0/c3 출퇴근 왕복 4 회 이상, c7/c8 헤어핀·c8 루프 손 뗌 3 회 이상, 고속도로 커브 1 구간.
+  - 같게 유지: 마른 노면, 시간대(낮과 밤 따로), ACC/MADS 비율, 빌드와 기타 설정.
+- 판정:
+  - 주 지표: 손 뗌 안쪽 −3 cm 이상이고 신뢰구간이 0 을 넘지 않을 것.
+  - 안전 지표: 바깥 > 10/> 20 cm, 여유 < 0.30 m, 선 넘음이 나빠지지 않을 것.
+  - 부 지표: 잡음, 되감김, 직선 폭, 경고 수.
+
+**남은 일.**
+- 기존 n3 npz 는 모델 필드가 없다. VERSION 12 그대로 `--tag` 로 모델을 붙인다.
+- 새 주행은 VERSION 13 으로 추출한다(models.md §6 ①).
+- route_extract VERSION 13 과 model_ab 를 h2 에 반영할지는 소유자가 결정한다.

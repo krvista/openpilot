@@ -70,10 +70,25 @@ Saved (carState-rate grid, T relative to the first log message):
   flag), os_el / os_er = laneOneSideErrLeftM / RightM (model minus factory line at the car, m; NaN = not comparable);
   mdps_b / mdps_b_n / mdps_b_ok = carStateSP.mdpsZeroOffsetDeg / N / Valid (the MDPS zero offset learned this ignition).
   Older logs read False / 0.
+  v13 (12-08, t186 model A/B): the active driving model, from the FIRST initData's params (loggerd logs every param that is
+  not DONT_LOG; modelManagerSP itself is not logged, should_log False): model_name = ModelManager_ActiveBundle internalName
+  (the models json short_name, e.g. OPM10V3), model_display = its displayName, model_ref = its ref (sunnypilot-models
+  commit), model_src = 'param' (a bundle is selected) / 'default' (params logged but no ActiveBundle: the build's built-in
+  DEFAULT_MODEL, sunnypilot/models/model_name.py, e.g. CD210 at 06e4bce73, stock runner) / '' (no initData params: unknown),
+  model_runner = ModelRunnerTypeCache (0 snpe, 1 tinygrad, 2 stock; -1 unknown; the param is CLEAR_ON_ONROAD_TRANSITION, so
+  at initData it can be absent or racy: when absent, the bundle JSON runner is used), model_bundle_runner = the bundle JSON
+  runner (-1 none / unknown), model_min_sel = the bundle JSON minimumSelectorVersion (-1 none): helpers._parse_active_bundle
+  ignores a bundle whose minimumSelectorVersion != REQUIRED_JSON_VERSION (18 at 06e4bce73) and the device then runs the
+  built-in default, so 'param' alone does not prove the bundle ran (model_ab checks it per commit). model_usbgpu = the
+  ModelManager_ActiveBundleUSBGPU internalName ('' none); caveat: with a USB GPU present the device runs the USBGPU slot,
+  not model_name. models = the model label (model_name, 'default' or '') of every
+  initData that has params, in order of first appearance (a route that spans a reboot after a model change).
+  Older npz files have none of these fields: read them as unknown ('').
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
 import glob
+import json
 import os
 import sys
 import warnings
@@ -82,7 +97,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 12
+VERSION = 13
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -132,6 +147,66 @@ def panda_allowed(panda_states):
   return int(all(ps.controlsAllowed for ps in car)), int(all(getattr(ps, "controlsAllowedLateral", True) for ps in car))
 
 
+MODEL_KEYS = ("model_name", "model_display", "model_ref", "model_src", "model_runner", "model_usbgpu", "model_min_sel",
+              "model_bundle_runner")
+RUNNERS = {"snpe": 0, "tinygrad": 1, "stock": 2}
+
+
+def _bundle_json(raw):
+  try:
+    o = json.loads(raw.decode(errors="replace"))
+    return o if isinstance(o, dict) else {}
+  except Exception:  # noqa: BLE001 - a malformed or non-dict param is unknown
+    return {}
+
+
+def _bundle_field(raw, key):
+  return str(_bundle_json(raw).get(key) or "")
+
+
+def _int_or(x, default=-1, names=None):
+  """int of a JSON value (int, numeric string, or an enum name in names); default if absent / unparsable."""
+  if x is None or x == "":
+    return default
+  if names and isinstance(x, str) and x.strip().lower() in names:
+    return names[x.strip().lower()]
+  try:
+    return int(x)
+  except (TypeError, ValueError):
+    return default
+
+
+def parse_model_params(P):
+  """v13: model identity from an initData params dict {key: bytes} (see the docstring). Empty dict -> unknown."""
+  out = dict(model_name="", model_display="", model_ref="", model_src="", model_runner=-1, model_usbgpu="", model_min_sel=-1,
+             model_bundle_runner=-1)
+  if not P:
+    return out
+  try:
+    out["model_runner"] = int(P.get("ModelRunnerTypeCache", b"").decode().strip() or -1)
+  except ValueError:
+    pass
+  ab = P.get("ModelManager_ActiveBundle", b"")
+  bj = _bundle_json(ab) if ab else {}
+  name = str(bj.get("internalName") or "")
+  if name:
+    out.update(model_name=name, model_display=str(bj.get("displayName") or ""), model_ref=str(bj.get("ref") or ""),
+               model_src="param", model_min_sel=_int_or(bj.get("minimumSelectorVersion")),
+               model_bundle_runner=_int_or(bj.get("runner"), names=RUNNERS))
+    if out["model_runner"] < 0:     # ModelRunnerTypeCache is cleared on the onroad transition: take the bundle's own runner
+      out["model_runner"] = out["model_bundle_runner"]
+  elif not ab or ab.strip() in (b"", b"null", b"{}"):
+    out["model_src"] = "default"
+  usb = P.get("ModelManager_ActiveBundleUSBGPU", b"")
+  out["model_usbgpu"] = _bundle_field(usb, "internalName") if usb else ""
+  return out
+
+
+def model_label(m):
+  """The A/B grouping label of a parse_model_params() result: the bundle short name, 'default' (built-in) or ''."""
+  return m["model_name"] or ("default" if m["model_src"] == "default" else "")
+
+
 class Extractor:
   """feed() every log message in order, then result() -> dict of arrays (None without carState)."""
 
@@ -149,6 +224,7 @@ class Extractor:
     self.pose, self.lln, self.enc = [], [], []   # v9
     self.hod = []   # v10
     self.wiper = []   # v12
+    self.model = parse_model_params({}); self.models = []   # v13
     self.passive = False
     self.events = []; self.prev_ev = set()
     self.t0 = None; self.commit = ""
@@ -247,6 +323,16 @@ class Extractor:
       x = m.initData
       if x.gitCommit not in self.commits:
         self.commits.append(x.gitCommit)
+      try:   # v13: model identity of every initData (the first one is the route's)
+        P0 = {e.key: bytes(e.value) for e in x.params.entries}
+      except Exception:  # noqa: BLE001 - params are optional
+        P0 = {}
+      if P0:
+        mi = parse_model_params(P0)
+        if not self.models:
+          self.model = mi
+        if model_label(mi) not in self.models:
+          self.models.append(model_label(mi))
       if not self.commit:
         self.commit = x.gitCommit[:9]
         b = self.build; b["commit_full"] = x.gitCommit; b["branch"] = x.gitBranch; b["dirty"] = int(bool(x.dirty))
@@ -393,6 +479,8 @@ class Extractor:
       # v11
       os_flag=res(ct, 5, kind="hold") > 0.5, os_el=res(ct, 6, kind="hold"), os_er=res(ct, 7, kind="hold"),
       mdps_b=res(sp, 5, kind="hold"), mdps_b_n=res(sp, 6, kind="hold").astype(np.int64), mdps_b_ok=res(sp, 7, kind="hold") > 0.5,
+      # v13
+      models=np.array(self.models, dtype=str), **{k: np.array(x) for k, x in self.model.items()},
       **{k: np.array(x) for k, x in self.build.items()})
 
 
@@ -436,7 +524,7 @@ def main(r, out, log_dir=LOG_DIR):
       os.remove(tmp)
     raise
   print(f"== {r}: {len(d['T']) / 6000:.1f} min, commit {ex.commit} ({ex.build['branch']}, dirty {ex.build['dirty']}), "
-        f"segments {len(ex.segs)} (truncated {ex.seg_err}), lat active {np.mean(d['lat']) * 100:.0f}%, events {len(d['events'])}")
+        f"model {model_label(ex.model) or '?'}, segments {len(ex.segs)} (truncated {ex.seg_err}), lat active {np.mean(d['lat']) * 100:.0f}%, events {len(d['events'])}")
 
 
 if __name__ == "__main__":
