@@ -800,7 +800,7 @@ class CarControllerParams:
   # DMIC_EscModSta 2 -> 5 and the factory SCC cancels the cruise in the same 10 ms (main stays on, espDisabled stays 0).
   # CarState.esc_mode = DMIC_EscModSta (-1 = not parsed / not received for ESC_MODE_STALE_NS). INPUT ONLY: nothing
   # transmits or answers it, it never gates canValid (alive / counter ignored; its 12-bit CRC is not the CAN-FD one).
-  # Consumer: MADS turns lateral off and blocks it while the ESC mode is not normal (sunnypilot/mads/mads.py).
+  # Consumer: none since Phase 137 (12-08, owner request: the MADS-off reaction was removed); logged via carStateSP only.
   # Kill: ESC_MODE_PARSE = False (no parser entry, esc_mode always -1).
   ESC_MODE_PARSE = True
   ESC_MODE_STALE_NS = int(1.0e9)

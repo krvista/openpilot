@@ -164,7 +164,7 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 | 저속 조건 | 5 km/h 이상에서 2 초 넘게 이어질 때만 | 1 회 |
 | 운전자가 잡음·강하게 잡음 | 표시 안 함 | 없음 |
 | MDPS 각도 제어 고장 (AciFltSig_Lv2, 주행 중 50 ms 이상, Phase 109) | 차량 기본 'Steering Assist Temporarily Unavailable' (조향 해제) | 기존 경고 그대로 |
-| 주행 모드가 ESC 설정을 바꿈 (N2 등 — 순정 크루즈가 바로 해제되는 경우, Phase 117) | 'Steering Off / Drive Mode ESC Setting' 과 함께 MADS 꺼짐. 그 모드인 동안 LFA 버튼을 누르면 'Drive Mode ESC Setting' 으로 켜지지 않음. 일반 모드로 돌아온 뒤 크루즈를 켜거나 LFA 버튼을 누르면 다시 켜짐. N1(ESC 그대로)은 변화 없음 | 꺼질 때 해제음 1 회 |
+| 주행 모드가 ESC 설정을 바꿈 (N2 등 — 순정 크루즈가 바로 해제되는 경우) | 차가 크루즈만 끈다. op 는 반응하지 않는다 — MADS 는 그대로 조향하고 문구도 없다(Phase 117 의 MADS 끄기는 137 에서 삭제, ESC 모드는 기록만) | 없음 |
 
 'take control / turn exceeds limit' (조향 한계 경고): 모델 요청이 op 상한(횡가속 3 m/s², 횡저크 5 m/s³)에 걸리거나 차 쪽 출력이 요청과 2.5° 넘게 벌어진 상태가 0.4 초 쌓이고, 요청 횡가속이 1 m/s² 넘고 실제 곡률이 요청보다 20 % 넘게 모자랄 때 뜬다(최근 2 초 안 누름 판정이 있으면 안 뜸). 운전자가 이미 핸들을 쥐고 있는 경우는 띄우지 않는다: 깜빡이 쪽으로 밀기(Phase 86), 150 Nm 이상으로 쥐기(95), 손 얹음 간격 제한(Phase 58, 손이 얹혀 있으면 요청을 핸들 각도 6° 안으로 묶음)이 묶은 경우(Phase 118 — 요청 2.9 m/s² 미만일 때만, op 상한에 걸린 요청은 손이 있어도 띄움).
 
@@ -202,7 +202,7 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 | 와이퍼 모드 (비·눈) | `RAIN_WIPER_ON_FRAMES = 10**9` | values.py |
 | 비에서 오버레이 복귀 속도 제한 | `RAIN_CLIMB_SCALE = False` | values.py |
 | 차선 소실 알림 손 지시 문구 삭제 / 조향 중 숨김 | `LANE_DROPOUT_NO_HANDS_TEXT = False` / `LANE_DROPOUT_HAND_SUPPRESS = False` | events.py / selfdrived.py |
-| 주행 모드 ESC 설정 시 MADS 끄기 | `ESC_MODE_MADS_OFF = False` (신호 읽기: `ESC_MODE_PARSE = False`) | mads.py / values.py |
+| 주행 모드 ESC 설정 신호 읽기(기록만) | `ESC_MODE_PARSE = False` | values.py |
 | 순정 카메라 차선 읽기 (한쪽 불일치 표시의 입력) | `FCAM_LINES_PARSE = False` | values.py |
 | 순정 카메라 한쪽 불일치 표시 (기록) / 표시 중 차선 중앙 보정 빼기 (출하 꺼짐) | `LANE_ONESIDE_LOG = False` / `LANE_ONESIDE_GATE = False` | controlsd.py |
 | MDPS 영점 차이 b 학습 (기록) | `MDPS_ZERO_LEARN = False` | values.py |

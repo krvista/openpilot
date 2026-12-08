@@ -1,9 +1,9 @@
 """Phase 117 (route c7, 12-05 00:16:00 / 00:16:49): entering N2 moves the drive mode's ESC setting off normal
 (ICSC_02 0x205 DMIC_EscModSta 2 -> 5) and the factory SCC cancels the cruise in the same 10 ms while its main stays on,
 so MADS kept steering. CarState.esc_mode reads it (input only, never gates canValid), card.py mirrors it into
-carStateSP.escModeSta and MADS raises escModeOff while it is known and not 2: lateral off (USER_DISABLE) and kept off
-(NO_ENTRY); the silent retries are dropped. N1 (ESC 2) and an unknown state change nothing.
-Kill: ESC_MODE_PARSE = False (values.py), ESC_MODE_MADS_OFF = False (mads.py)."""
+carStateSP.escModeSta. Phase 137 (12-08, owner request) removed the MADS reaction: entering N2 no longer turns MADS off or
+blocks it (the factory SCC still cancels the cruise itself); the ESC mode is parsed and logged only.
+Kill: ESC_MODE_PARSE = False (values.py)."""
 import types
 
 import pytest
@@ -35,7 +35,7 @@ def parsers(parse=True):
 
 def test_shipped_values():
   assert P.ESC_MODE_PARSE is True and P.ESC_MODE_STALE_NS == int(1.0e9)
-  assert mm.ESC_MODE_MADS_OFF is True and mm.ESC_MODE_NORMAL == 2
+  assert not hasattr(mm, "ESC_MODE_MADS_OFF") and not hasattr(mm.ModularAssistiveDrivingSystem, "esc_mode_off")
 
 
 def test_dbc_message():
@@ -90,60 +90,28 @@ def run(seq, mads=None, sd=None):
   return out, mads, sd
 
 
-def test_n2_turns_mads_off_with_a_chime_and_n1_does_not():
+def test_phase137_n2_keeps_mads_on_without_alert():
   seq = [(2, {})] * 30 + [(2, {'cruise': True})] * 10    # normal, cruising (boot engage alert has ended)
   seq += [(2, {'cruise': True})] * 3                      # N1: ESC stays 2
-  seq += [(5, {'cruise': False})] + [(5, {})] * 20         # N2: SCC cancels
+  seq += [(5, {'cruise': False})] + [(5, {})] * 20         # N2: the factory SCC cancels the cruise
   out, mads, sd = run(seq)
-  assert all(e for e, _ in out[:43])                     # on through normal and N1
-  assert not out[43][0]                                  # off on the first N2 frame
-  assert out[43][1] == ("Steering Off", "Drive Mode ESC Setting")
-  assert not any(e for e, _ in out[43:])
+  assert all(e for e, _ in out)                          # MADS stays on through N1 and N2
+  assert not any(a is not None and "Drive Mode ESC Setting" in a for _, a in out)
 
 
-def test_blocked_while_in_n2_and_lfa_button_shows_why():
-  seq = [(2, {})] * 3 + [(5, {})] * 400 + [(5, {'lkas': True})] + [(5, {})] * 10
-  out, mads, sd = run(seq)
-  assert not any(e for e, _ in out[3:])
-  assert out[-11][1] is not None and out[-11][1][1] == "Drive Mode ESC Setting"   # no-entry text on the button press
+def test_phase137_boot_in_n2_and_lfa_button_enable():
+  out, mads, sd = run([(5, {})] * 5)
+  assert all(e for e, _ in out)                          # boot / main-on engagement works in N2
+  out, mads, sd = run([(5, {})] * 3 + [(5, {'lkas': True})] + [(5, {})] * 5, mads, sd)
+  assert not any(a is not None and "Drive Mode ESC Setting" in a for _, a in out)
 
 
-def test_no_silent_retry_flapping_in_n2():
-  # boot with the car already in N2: never enables; the only text is the reason (once, from the main-on edge), the
-  # silent retries never flap the state or re-raise it
-  out, mads, sd = run([(5, {})] * 400)
-  assert not any(e for e, _ in out)
-  assert {a for _, a in out if a is not None} <= {("openpilot Unavailable", "Drive Mode ESC Setting")}
-  assert out[-1][1] is None
-
-
-def test_back_to_normal_then_cruise_or_button_brings_it_back():
-  seq = [(2, {})] * 3 + [(5, {})] * 5 + [(2, {})] * 5     # N2 then normal: stays off by itself
-  out, mads, sd = run(seq)
-  assert not out[-1][0]
-  out, mads, sd = run([(2, {'cruise': True})] * 3, mads, sd)   # cruise engagement (Phase 75m) re-enables
-  assert out[-1][0]
-
-
-def test_unknown_state_and_kill_switch_change_nothing(monkeypatch):
+def test_unknown_and_stale_esc_change_nothing():
   out, _, _ = run([(2, {})] * 3 + [(-1, {})] * 10)
   assert all(e for e, _ in out)
-  monkeypatch.setattr(mm, "ESC_MODE_MADS_OFF", False)
-  out, _, _ = run([(2, {})] * 3 + [(5, {})] * 10)
-  assert all(e for e, _ in out)
-
-
-def test_stale_car_state_sp_never_acts():
   mads, sd = mk_mads()
   frame(mads, sd, mk_cs())
-  assert mads.enabled
   for _ in range(10):
     sd.sm = SM(5, alive=False)
     frame(mads, sd, mk_cs())
   assert mads.enabled
-
-
-def test_plain_dict_sm_is_safe():
-  mads, sd = mk_mads()            # the 75b harness sm is a plain dict (no alive / seen)
-  frame(mads, sd, mk_cs())
-  assert mads.enabled and not mads.esc_mode_off()

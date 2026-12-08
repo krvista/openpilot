@@ -5,6 +5,7 @@ i6nv3 (Ioniq 6 N, CCNC 각도 제어) — 2026-09-11, sunnypilot hkg-angle-steer
 * latcontrol 7a 곡률 트림: 7a-6 데드밴드·누설(Params LatFbTrim7a6), 7a-7 30 km/h 미만 통과(저속 EPS 데드밴드에 감기지 않게), 7c 진입 보조 하한 정렬
 * Phase 39a/39b: 45 km/h 이하 놓은 뒤 권한 회복 0.004→0.012/프레임, 40 km/h 이하 얹은 손 양보 시작 30→60 Nm (실차: 놓은 뒤 갭>3° 68→36 %, 잡기 절반)
 * Phase 40: MDPS 가 요청 속도만 따르는 특성에 맞춘 정지 킥 — 1.5° 를 0.1 s 스텝 뒤 1 °/s 복귀, 에피소드당 4회 (Kill: STALL_KICK_AMPLITUDE_DEG=0)
+* Phase 137 (12-08): **N 모드(N2)에서 MADS 를 끄던 Phase 117 동작 삭제.** N2 로 ESC 설정이 바뀌어도 MADS 는 꺼지지 않고 'Steering Off / Drive Mode ESC Setting' 문구와 켜기 차단도 없다. 크루즈 해제는 차(순정 SCC)가 하는 것이라 그대로다. ICSC_02 ESC 모드는 carStateSP.escModeSta 로 기록만 한다(escModeOff 이벤트 번호는 남김). 삭제: mads.py ESC_MODE_MADS_OFF·esc_mode_off, events.py escModeOff 알림. 테스트 test_phase117.py 를 삭제 동작 기준으로 고침.
 * 도구 (12-08, t186, 보고서 §162, tools/i6nv3_bench/MODELS.md): **주행 모델 A/B 준비 — 조향 코드 변경 없음.**
   - route_extract.py v13: 첫 initData 의 ModelManager_ActiveBundle·ModelRunnerTypeCache 로 주행 모델 이름·ref·러너·선택기 버전을 기록(model_name 등, 옛 npz 는 모름).
   - model_ab.py: 두 모델 주행을 같은 50 m 격자·진행 방향 칸끼리 짝지어 커브 안쪽·바깥 사건, 차선 여유·넘음, 되감김, 잡음, 경고를 주행 단위 부트스트랩으로 비교. 테스트 test_model_ab.py.

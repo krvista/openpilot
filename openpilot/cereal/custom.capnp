@@ -359,7 +359,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     factoryLfaActive @27;     # the factory LFA is steering instead of openpilot
     lfaHoldOffPaused @28;     # the factory LFA is no longer being switched off (hold-off paused)
     lateralPausedStatus @29;  # i6n Phase 102: persistent status line while the request stays passive
-    escModeOff @30;           # i6n Phase 117: drive mode set the ESC off normal (N2): lateral off and blocked
+    escModeOff @30;           # i6n Phase 117 (removed in Phase 137, 12-08): no longer raised; ordinal kept
   }
 }
 
@@ -499,7 +499,7 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # to hold its learning states; HOD never gates or scales steering.
   handFlags @5 :UInt8;
   # i6n Phase 117: the drive-mode controller's ESC mode (ICSC_02.DMIC_EscModSta: 2 normal, 5 in N2; -1 unknown), mirrored
-  # by card.py from CarState.esc_mode. Read by MADS only: the factory SCC cancels the cruise when it leaves normal.
+  # by card.py from CarState.esc_mode. Log only since Phase 137 (12-08): nothing reads it; the factory SCC cancels the cruise when it leaves normal.
   escModeSta @6 :Int8;
   # i6n Phase 128: the driver pushes toward the one blinker on (+1 left, -1 right, 0 none), computed by card.py at 100 Hz
   # (selfdrive/controls/lib/desire_helper.py SoftLaneChangePush: column torque >= LC_DESIRE_SOFT_NM toward that side for
