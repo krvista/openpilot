@@ -6243,3 +6243,82 @@ CHANGELOG Phase 140, STEERING_RULES §8(표에 허가 대기·모델 출력 비�
 §163 제안 중 4 번 ctl-4(중간): HOD 상태 1–4 를 모두 손으로 보고 Phase 77(직선 치우침 학습)·83(회피 중 차선 항 해제) 학습을 멈추며, 평소 위치는 멈춘 프레임에서 시작하지 않고 차선 변경·해제·차선 없음 5 s 마다 초기화된다. 학습이 멈춘 시간 비율 c7 23 %, cb 70 %, cc 79 %, cd 96 %(근사 재생). 제안: (a) HOD 그립 단계만 손으로 봄, (b) 손 얹음(토크 HAND_ON 미만) 프레임에서 평소 위치 시작 허용, (c) 10 s 미만 해제에는 _lc_i 유지. 손을 얹고 하는 평소 주행의 차선 중앙 항이 바뀌므로 재생 확인 뒤 소유자 결정이 필요하다. 나머지 eng-5, cc2-3, cc1-2, eng-6, ctl-5, safety-6, safety-2 도 그대로 제안 상태다.
 
 소유자 결정(12-09): §163 제안 중 위 6 건만 적용. 나머지 제안(cc2-3, cc1-2, ctl-4 HOD 학습 정지, ctl-5, eng-5 SCC 고장 시 MADS 유지, eng-6, safety-2, safety-6)과 §164 결정 대기 3 건(최저 조향 속도 0, 도로 끝 차단 밀기 해제, DM 졸음 감지)은 현행 유지.
+
+
+## §166 주행 외 기능 감사 (t190) — A 20 건 적용(Phase 141, log-4·dm-2 는 한 수정), B 5 건 제안, 기각 7 건
+
+**범위.** §163·§165 가 다룬 주행 스택(조향·종방향·작동)은 다시 보지 않고, 나머지를 봤다. 대상은 다음과 같다.
+- 화면(onroad 알림 표시, HUD, 상태 색, 오프로드 알림 카드)과 설정(개발자 토글, 모델 패널).
+- 로깅·업로드(loggerd, encoderd, uploader, athenad, sunnylinkd)와 PC 쪽 drivelog.sh.
+- 전원·온도(hardwared, manager, build.py, quickboot)와 브랜치 전환 도구(switch_branch.sh).
+- 재생 도구(process_replay)와 문서·주석.
+
+근거는 코드(e66dc7a1a)와 n3 npz(alerts, events, free_pct, cpu_temp, mem_pct, frame_drop, gps_fix, segs, seg_err 등)다. 작업 트리는 t190(같은 커밋, 커밋 없음)이다.
+
+분류:
+- A: 조향·종방향·작동과 안전 알림의 발생 정책에 영향이 없음. 화면 문구·상태, 죽은 토글, 로깅·업로드·저장, 운전과 무관한 전원 관리, 도구, 문서가 해당한다. 적용했다.
+- B: 주행, 알림 정책, 주행 중 전원 동작을 바꾸거나 소유자가 켜고 끌지 정해야 하는 것. 제안만 한다.
+
+**기기·UI 트리.** comma 4(mici)이므로 화면은 `selfdrive/ui/mici` 트리다. 근거는 세 가지다. hardware 의 get_device_type()=='mici' 경로(vblank_control)가 쓰이고, CHANGELOG Phase 53·70 이 'comma 4 UI 20 fps'와 'comma 4 개발자 화면'을 말하며, 모델 알림이 MiciOffroadAlerts 카드로 그려진다. `selfdrive/ui/layouts`(tici/tizi 큰 UI) 쪽 문제는 이 기기에 보이지 않으므로 낮게 봤다.
+
+**결과.**
+- phase_tests 1761 통과, 실패 0(`/home/user/dl/z/t190/rev3_suite.log`). 그중 test_phase141.py 는 44 통과다.
+- 패치는 `/home/user/dl/z/t190/patch.diff`(26 파일, +1099/−41)이고, 트리 밖 drivelog 패치는 `/home/user/dl/z/t190/log2/drivelog.patch` 다.
+- 2 차 검토 판정은 둘 다 ship 이다.
+- 상류 단위 테스트(selfdrive/ui/tests, system/*/tests)는 이 호스트에 msgq·pyray·opendbc 가 없어 돌리지 못했다.
+- log-1·log-6 의 C++ 는 여기서 컴파일하지 않았다(zstd_writer.cc 만 g++ 로 따로 빌드해 시험했다).
+
+**적용한 A (Phase 141).**
+
+| id | 상황 | 수정 | 킬 |
+|---|---|---|---|
+| ui-1 | comma 4 에서 'Steering Paused: Parking Mode' 같은 한 줄 상태줄이 화면 전체 높이 띠·두 줄+힌트로 그려짐(주행당 140–265 s) | 두 번째 줄이 없는 상태줄(lateralPausedStatus, laneTurnLeft/Right)만 140 px 띠·글자 ≤54. 두 번째 줄이 있는 알림(factoryLfaActive, lfaHoldOffPaused, 힌트 있는 Steering Paused)은 그대로. 상단 아이콘은 상류처럼 알림 중 숨김 | MICI_COMPACT_STATUS_LINE |
+| ui-2 | MADS 조향만 켜진 채(크루즈 꺼짐) selfdrived 가 5 s 넘게 멈춤 | 화면 문구를 soundd 소리와 같은 'TAKE CONTROL IMMEDIATELY / System Unresponsive'로(전에는 'Reboot Device'). 발생·소리 그대로 | TIMEOUT_TEXT_COUNTS_MADS |
+| ui-4 | 허가 대기(사유 9)가 1 s 이어져 'Not Granted' 상태줄이 뜨는데 색은 초록 | 같은 1 s 뒤 화면 색도 일시정지(override). onroad/offroad 전환마다 초기화 | UI_OVERRIDE_ON_NOT_GRANTED |
+| ui-5 | 'Dashcam Mode'가 이유 없이 뜸(0x110 미검출인지 순정 LFA 캡처인지 알 수 없음) | 두 번째 줄에 이유: 'Camera Not Seen at Start: Restart Car' / 'Stock LFA Capture: This Drive Only'. 이벤트 발생 그대로 | DASHCAM_REASON_TEXT |
+| settings-1 | Offroad_ModelNotTuned 카드에 `<b>` 태그가 글자 그대로 보이고 'Driving model' 이 두 번 나옴 | 문구에서 HTML 제거('%1 Select it under Settings > Models …') | — |
+| settings-2 | Developer 'lateral maneuver mode' 를 켜면 안내만 나오고 실제 명령은 없음(controlsd 가 lateralManeuverPlan 을 쓰지 않음) | 토글 숨김, LateralManeuverMode 삭제. 소비자가 생기면 실패하는 테스트 | LAT_MANEUVER_TOGGLE_HIDDEN |
+| settings-5 | 오프로드에서 'stock LFA capture' 문구가 '이번 주행'이라 다음 주행에 적용되는지 모호함 | 오프로드 문구 'next drive only …', 오프로드에서는 재시작 요청 안 함 | — |
+| log-1 | 시동과 함께 전원이 끊겨 매 route 마지막 세그먼트가 잘림(33 개 중 30 개) | loggerd 가 2 s 마다 ZSTD_e_flush + 백그라운드 fdatasync(메인 루프는 디스크를 기다리지 않음) | LOG_DURABLE_FLUSH_S = 0 |
+| log-2 | drivelog.sh 가 잘린 복사본(전송 끊김·기록 중)을 올리고 이름만 비교해 다시 받지 않음 | 복사본 크기가 목록 크기와 다르면 건너뜀. rlog.lock 거르기는 넣지 않음(전원 차단으로 남은 lock 때문에 마지막 세그먼트를 영영 못 받음). 트리 밖 패치 | — |
+| log-3 | hardwared 가 2 Hz 마다 파라미터 2 개를 fsync 쓰기, Offroad_TiciSupport 를 매번 지움 | 바뀔 때만 쓰기(set_offroad_alert_if_changed) | — |
+| log-4, dm-2 | startLocalProxy 가 연결한 뒤에야 포트를 검사하고, sunnylink 는 TLS 검증 없이 토큰을 보냄 | 연결 전에 URI(wss, sunnypilot.ai·sunnylink.ai / comma.ai)와 포트 검사, sunnylink 프록시 CERT_REQUIRED(localhost 개발 백엔드만 예외) | SUNNYLINK_PROXY_PRECHECK, PROXY_PRECHECK |
+| log-5 | 업로드 중 전원이 끊기면 그 요청이 캐시에 없어 재부팅 뒤 사라짐 | 업로드 큐 캐시에 진행 중 항목 포함(id 중복 제거, 완료 항목 제외, 잠금) | CACHE_INFLIGHT_UPLOADS |
+| log-6 | 매 route 첫 GOP(약 1 s) 영상 누락(첫 encodeId 20/15) | encoderd 가 퍼블리셔 생성 뒤 200 ms 기다렸다 첫 프레임 인코딩 | ENCODERD_SUB_WAIT_MS = 0 |
+| power-1 | switch_branch.sh 의 onroad 검사가 없는 키 IsOnroad 를 읽어 늘 통과 | IsOffroad == "0" 이면 중단(PARAMS_D 로 시험 가능) | — |
+| power-2 | 빌드 실패 화면이 E2BIG 등으로 안 뜨면 manager 가 부분 빌드 위에 prebuilt 를 만들어 이후 부팅이 조용히 실패 상태로 감 | 실패 시 .build_failed 표시, manager 는 표시가 있으면 prebuilt 를 만들지 않음, 오류 문구 32 000 자로 자름 | BUILD_FAILED_MARKER_ON |
+| power-3 | 차 안에서는 오프로드 단계가 없음(시동과 함께 전원 차단) | 문서만: MaxTimeOffroad·11.8 V·배터리 용량·DoShutdown 무효, updated·models_manager 는 벤치에서만, 마지막 세그먼트 잘림, mici powerDrawW 0 | — |
+| power-5 | hardware.py 주석이 30 fps·있지도 않은 0–2 affinity 를 말함 | 주석 정정 | — |
+| dm-1 | process_replay 가 card 에 carControlSP·longitudinalPlanSP, controlsd 에 gpsLocationExternal 을 넣지 않아 재생 비교가 기본값 컨트롤러를 돌림 | 입력 추가, 데몬 구독과 입력을 비교하는 테스트 | — |
+| dm-4 | setNavDestination 이 없는 키 NavDestination 을 써서 매번 예외 | {"success": 0, "error": "navigation not supported"} 반환 | — |
+
+**검토에서 고친 점.**
+- ui-1 의 1 차 적용은 두 번째 줄('openpilot Not Steering' 등 누가 조향하는지 알리는 문구)을 지웠고, 상단 MAX 상자가 띠 글자를 덮었다. 두 번째 줄이 없는 상태줄로만 범위를 좁히고 augmented_road_view 는 상류로 되돌렸다.
+- log-2 의 lock 거르기는 빼고 크기 비교만 남겼다.
+- comma 프록시 사전 검사의 포트는 LOCAL_PORT_WHITELIST 로 맞췄다.
+
+**남은 확인(다음 주행 단계 전).**
+- dm-1: 재생 입력이 바뀌었으므로 기준 세그먼트로 acceptance.sh(DRIVELOG_SEG)와 replay_card_parity.py 를 다시 돌려 새 기준을 남긴다.
+- log-1·log-6: 기기 scons 빌드 뒤 route 하나에서 두 가지를 본다. 첫 encodeId 가 0 인지, 마지막 세그먼트 rlog 가 전원 차단 약 2 s 전까지 해독되는지.
+- log-4: sunnylink 원격 SSH 를 한 번 시험한다. 실패하면 SUNNYLINK_PROXY_PRECHECK = False.
+
+**B 제안 (중요도 순, 자세한 내용은 `/home/user/dl/z/t190/proposals_ko.md`).**
+
+| id | 상황 | 영향 | 제안 |
+|---|---|---|---|
+| settings-3 | 개발자 'joystick debug mode' 가 이 브랜치에서 보이고 오프로드에서 켜짐 | controlsd 대신 joystickd 가 MADS 를 무시하고 날 각도를 CCNC 각도 컨트롤러에 보냄. 포크 횡방향 로직 전부 우회 | 토글 숨김·파라미터 삭제(JOYSTICK_TOGGLE_HIDDEN), longitudinal maneuver 토글도 함께 |
+| log-8 | 부팅 때 시계가 OS 빌드 날짜(RTC 없음) → pigeond 가 GNSS 에 시간을 안 줌 | 첫 GPS 고정 100–330 s(29 개 중 25 개), 앞부분 기록 시각 약 4 개월 어긋남 | 마지막 GPS 시각을 저장해 시계가 무효일 때 넓은 tAcc 로 UBX-MGA-INI-TIME 전송. 주차 래치 시점이 달라지므로 재생 확인 |
+| dm-6 | 얼굴이 안 보여 'Touch Steering Wheel' 경고 | 350 Nm 이상 눌러야만 해제(그러면 조향 양보도 걸림). 가벼운 터치로는 못 끔 | HOD(handFlags)를 wheeltouch 응답으로 인정, 킬 DM_HOD_TOUCH |
+| log-7 | 모든 부팅에서 sentry 초기화 | 개인 포크 충돌 기록이 sunnypilot Sentry 로 dongle id·GitHub 사용자명·브랜치와 함께 전송, 끌 수 없음 | SentryEnabled 파라미터(기본 끔) |
+| ui-6 | 비 모드·주차 래치·저속 게이트 등 포크 상태 | 화면에 표시 없음. 비 오는 날 op 유지력이 약한 이유가 안 보임 | 핸들 아이콘 옆 물방울 등(표시만, 킬) |
+
+settings-5 에서 갈라진 질문도 남는다. 오프로드에서 캡처를 미리 켤 수 있게 둘지(Phase 74 에서 없앤 '다음 시동' 경로)는 소유자가 정한다.
+
+**기각 7 건.**
+- ui-3: 20 fps 미달 주장은 측정 근거가 없다. 제안한 시간 기반 건너뛰기는 오히려 15 fps 로 만든다.
+- settings-4: 모델 기본값 버튼은 여러 단계를 거쳐야 하고 오프로드에서만 된다. 캐시도 지우지 않으므로 결함이 아니다.
+- settings-6: 새 키 없이 빌드된 경우에만 생기는데, 지원 배포 경로(updater·switch_branch)에서는 빌드가 항상 돈다.
+- settings-7: km/h 고정 문구는 이 소유자가 metric 이라 보이지 않는다.
+- power-4: log-3 과 같은 대상이다. 비차단 쓰기라 멈춤 원인은 아니다(바뀔 때만 쓰기는 log-3 으로 적용).
+- dm-3: saveParams 는 인증된 백엔드 기능이다. 원격 파라미터 쓰기 차단 목록 확장은 선택 사항이다.
+- dm-5: DM 이 Steering Paused 중에도 계속 세는 것은 상류 의도다. 일시정지 프레임에서 DM 알림이 난 적이 없다.

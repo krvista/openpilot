@@ -175,6 +175,33 @@ def paramsd_invalid_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Sub
 
   return NoEntryAlert(alert_text_1=title, alert_text_2=text)
 
+# Phase 141 (ui-5): the two fork reasons for a passive drive get a second line, so the owner can tell a fingerprint miss
+# (CP.dashcamOnly: the camera's 0x110 not seen at start, an ignition cycle retries) from their own stock-LFA capture.
+# DASHCAM_CAPTURE is set once by selfdrived at init (no Params read per frame). Text only; the events fire as before.
+# Kill: DASHCAM_REASON_TEXT = False.
+DASHCAM_REASON_TEXT = True
+DASHCAM_CAPTURE = False
+
+
+def dashcam_reason_text(CP: car.CarParams) -> str:
+  if not DASHCAM_REASON_TEXT:
+    return ""
+  if CP.dashcamOnly:
+    return "Camera Not Seen at Start: Restart Car"
+  if DASHCAM_CAPTURE:
+    return "Stock LFA Capture: This Drive Only"
+  return ""
+
+
+def dashcam_mode_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  return NormalPermanentAlert("Dashcam Mode", dashcam_reason_text(CP), priority=Priority.LOWEST)
+
+
+def startup_no_control_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  text2 = dashcam_reason_text(CP)
+  return StartupAlert("Dashcam mode", text2) if text2 else StartupAlert("Dashcam mode")
+
+
 def overheat_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   cpu = max(sm['deviceState'].cpuTempC, default=0.)
   gpu = max(sm['deviceState'].gpuTempC, default=0.)
@@ -271,7 +298,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.startupNoControl: {
-    ET.PERMANENT: StartupAlert("Dashcam mode"),
+    ET.PERMANENT: startup_no_control_alert,  # Phase 141 (ui-5)
     ET.NO_ENTRY: NoEntryAlert("Dashcam mode"),
   },
 
@@ -286,8 +313,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.dashcamMode: {
-    ET.PERMANENT: NormalPermanentAlert("Dashcam Mode",
-                                       priority=Priority.LOWEST),
+    ET.PERMANENT: dashcam_mode_alert,  # Phase 141 (ui-5)
   },
 
   EventName.invalidLkasSetting: {

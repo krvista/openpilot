@@ -20,6 +20,8 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
+import openpilot.selfdrive.selfdrived.events as events_mod
+from openpilot.common import stock_lfa_capture
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -358,6 +360,8 @@ class SelfdriveD(CruiseHelper):
       set_offroad_alert("Offroad_CarUnrecognized", True)
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
+    # Phase 141 (ui-5): read once - which reason the Dashcam Mode text names (no Params read in the alert path)
+    events_mod.DASHCAM_CAPTURE = bool(self.CP.passive and stock_lfa_capture.capture_requested(self.params))
 
     self.events_sp = EventsSP()
     self.events_sp_prev = []

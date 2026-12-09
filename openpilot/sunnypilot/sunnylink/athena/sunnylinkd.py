@@ -23,7 +23,8 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware.hw import Paths
 from openpilot.system.athena.athenad import ws_send, jsonrpc_handler, \
-  recv_queue, UploadQueueCache, upload_queue, cur_upload_items, backoff, ws_manage, log_handler, start_local_proxy_shim, upload_handler, stat_handler
+  recv_queue, UploadQueueCache, upload_queue, cur_upload_items, backoff, ws_manage, log_handler, start_local_proxy_shim, upload_handler, stat_handler, \
+  proxy_target_allowed
 from websocket import (ABNF, WebSocket, WebSocketException, WebSocketTimeoutException,
                        create_connection, WebSocketConnectionClosedException)
 
@@ -38,6 +39,11 @@ from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import genera
 SUNNYLINK_ATHENA_HOST = os.getenv('SUNNYLINK_ATHENA_HOST', 'wss://athena.sunnylink.ai')
 HANDLER_THREADS = int(os.getenv('HANDLER_THREADS', "4"))
 LOCAL_PORT_WHITELIST = {8022}
+# Phase 141 (log-4 / dm-2): startLocalProxy sends the sunnylink bearer token to the URI it is given - only to sunnypilot /
+# sunnylink hosts over verified TLS (CERT_NONE stays for a localhost dev backend only, like the main connection), and the
+# port is checked before connecting. Kill: SUNNYLINK_PROXY_PRECHECK = False (HEAD: any URI, CERT_NONE).
+SUNNYLINK_PROXY_PRECHECK = True
+SUNNYLINK_PROXY_DOMAINS = ("sunnypilot.ai", "sunnylink.ai")
 SUNNYLINK_LOG_ATTR_NAME = "user.sunny.upload"
 SUNNYLINK_RECONNECT_TIMEOUT_S = 70  # FYI changing this will also would require a change on sidebar.cc
 DISALLOW_LOG_UPLOAD = threading.Event()
@@ -259,8 +265,17 @@ def startLocalProxy(global_end_event: threading.Event, remote_ws_uri: str, local
   sunnylink_api = SunnylinkApi(sunnylink_dongle_id)
 
   cloudlog.debug("athena.startLocalProxy.starting")
+  sslopt = {"cert_reqs": ssl.CERT_NONE}
+  if SUNNYLINK_PROXY_PRECHECK:
+    if "localhost" in SUNNYLINK_ATHENA_HOST:   # dev backend: as the main connection
+      if local_port not in LOCAL_PORT_WHITELIST | {22}:
+        raise Exception("Requested local port not whitelisted")
+    else:
+      if not proxy_target_allowed(remote_ws_uri, local_port, SUNNYLINK_PROXY_DOMAINS, LOCAL_PORT_WHITELIST | {22}):
+        raise Exception("Proxy target not allowed")
+      sslopt = {"cert_reqs": ssl.CERT_REQUIRED}
   ws = create_connection(
-    remote_ws_uri, header={"Authorization": f"Bearer {sunnylink_api.get_token()}"}, enable_multithread=True, sslopt={"cert_reqs": ssl.CERT_NONE}
+    remote_ws_uri, header={"Authorization": f"Bearer {sunnylink_api.get_token()}"}, enable_multithread=True, sslopt=sslopt
   )
 
   return start_local_proxy_shim(global_end_event, local_port, ws)

@@ -132,6 +132,7 @@ def dev(monkeypatch):
 
 def test_toggle_sets_the_param_and_restarts_openpilot(dev):
   dev.ui_state.params = _Params()
+  dev.ui_state.is_offroad = lambda: False   # car on (Phase 141 settings-5: offroad arms the next drive, no restart)
   dev.restart_needed_callback.reset_mock()
   me = _screen(dev)
   dev.DeveloperLayoutMici._on_stock_capture_toggled(me, True)

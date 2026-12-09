@@ -198,6 +198,17 @@ bool LoggerState::next() {
   return true;
 }
 
+std::vector<int> LoggerState::flush() {
+  std::vector<int> fds;
+  for (auto *w : {rlog.get(), qlog.get()}) {
+    if (!w) continue;
+    w->flush();
+    int fd = dup(w->fd());
+    if (fd >= 0) fds.push_back(fd);
+  }
+  return fds;
+}
+
 void LoggerState::write(uint8_t* data, size_t size, bool in_qlog) {
   rlog->write(data, size);
   if (in_qlog) qlog->write(data, size);

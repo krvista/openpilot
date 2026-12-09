@@ -11,7 +11,10 @@ echo "▶ current: $CUR  ->  target: $TARGET"
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   echo "✖ working tree has tracked modifications — refusing (git status):"; git status --short --untracked-files=no | head; exit 1
 fi
-if [[ -f /data/params/d/IsOnroad ]] && [[ "$(cat /data/params/d/IsOnroad)" == "1" ]]; then
+# Phase 141 (power-1): there is no IsOnroad param (the old guard never fired); manager writes IsOffroad ("0" = onroad).
+# No file = manager not running: proceed.
+PARAMS_D="${PARAMS_D:-/data/params/d}"
+if [[ -f "$PARAMS_D/IsOffroad" ]] && [[ "$(cat "$PARAMS_D/IsOffroad")" == "0" ]]; then
   echo "✖ device is onroad — switch only with ignition off"; exit 1
 fi
 echo "▶ fetch origin/$TARGET"

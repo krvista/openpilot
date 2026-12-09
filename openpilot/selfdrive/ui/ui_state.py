@@ -75,6 +75,7 @@ class UIState(UIStateSP):
     self.started_time: float = 0.0
     self._engaged_prev: bool = False
     self._started_prev: bool = False
+    self._not_granted_since: float | None = None  # Phase 141 (ui-4)
 
     # Core state variables
     self.is_metric: bool = self.params.get_bool("IsMetric")
@@ -193,7 +194,11 @@ class UIState(UIStateSP):
       # presentation if card stops publishing — require a live, valid message.
       cs_sp = (self.sm["carStateSP"]
                if (self.sm.alive["carStateSP"] and self.sm.valid["carStateSP"]) else None)
-      self.status = UIStatus(UIStateSP.update_status(ss, self.sm["selfdriveStateSP"], self.sm["onroadEvents"], cs_sp))
+      # Phase 141 (ui-4): reason 9 (not granted) held for 1 s shows the paused look, like its status line
+      self._not_granted_since, not_granted_held = UIStateSP.not_granted_tick(
+        self._not_granted_since, time.monotonic(), cs_sp, self.sm["selfdriveStateSP"].mads.enabled)
+      self.status = UIStatus(UIStateSP.update_status(ss, self.sm["selfdriveStateSP"], self.sm["onroadEvents"], cs_sp,
+                                                     not_granted_held=not_granted_held))
 
     # Check for engagement state changes
     if self.engaged != self._engaged_prev:
@@ -203,6 +208,7 @@ class UIState(UIStateSP):
 
     # Handle onroad/offroad transition
     if self.started != self._started_prev or self.sm.frame == 1:
+      self._not_granted_since = None  # Phase 141 (ui-4): every drive starts the 1 s dwell afresh
       if self.started:
         self.status = UIStatus.DISENGAGED
         self.started_frame = self.sm.frame

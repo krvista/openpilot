@@ -8,6 +8,13 @@ from openpilot.common.spinner import Spinner
 from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE, AGNOS
 
+# Phase 141 (power-2): a failed build leaves this marker, so manager does not re-create the quickboot marker (prebuilt)
+# over a partial build; the error text shown is capped (one argv element: above 128 KB Popen fails with E2BIG and no
+# error screen is shown at all). A successful build removes the marker. Kill: BUILD_FAILED_MARKER_ON = False.
+BUILD_FAILED_MARKER_ON = True
+BUILD_FAILED_MARKER = os.path.join(BASEDIR, ".build_failed")
+BUILD_ERROR_TEXT_MAX = 32000
+
 def build() -> None:
   spinner = Spinner()
   spinner.update_progress(0, 100)
@@ -52,9 +59,18 @@ def build() -> None:
 
   os.sync()
 
+  if BUILD_FAILED_MARKER_ON and scons.returncode == 0 and os.path.exists(BUILD_FAILED_MARKER):
+    os.remove(BUILD_FAILED_MARKER)
+
   if scons.returncode != 0:
     # Build failed log errors
     error_s = b"\n".join(compile_output).decode('utf8', 'replace')
+    if BUILD_FAILED_MARKER_ON:   # Phase 141 (power-2)
+      try:
+        open(BUILD_FAILED_MARKER, 'w').close()
+      except OSError:
+        pass
+      error_s = error_s[-BUILD_ERROR_TEXT_MAX:]
 
     # Show TextWindow
     spinner.close()

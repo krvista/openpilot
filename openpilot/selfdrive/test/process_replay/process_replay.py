@@ -461,7 +461,8 @@ CONFIGS = [
           # sunnypilot services controlsd subscribes to: selfdriveStateSP carries the MADS state that
           # decides latActive — without it the whole lateral path replays as inactive
           "lateralDelay", "lateralManeuverPlan", "radarState", "selfdriveStateSP",
-          "pandaStates", "carStateSP"],   # i6n Phase 75k / 75l
+          "pandaStates", "carStateSP",   # i6n Phase 75k / 75l
+          "gpsLocationExternal"],        # Phase 141 (dm-1): controlsd_ext (Phase 76) sets carControlSP.gpsFixSeen from it
     subs=["carControl", "controlsState", "carControlSP"],
     ignore=["logMonoTime", ],
     init_callback=get_car_params_callback,
@@ -470,7 +471,9 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="card",
-    pubs=["pandaStates", "carControl", "onroadEvents", "can"],
+    # Phase 141 (dm-1): card feeds carControlSP (MADS / latGranted / lane & corner hints the fork's CarController reads)
+    # and longitudinalPlanSP into CI.apply - without them the replayed controller runs on defaults
+    pubs=["pandaStates", "carControl", "onroadEvents", "can", "carControlSP", "longitudinalPlanSP"],
     subs=["sendcan", "carState", "carParams", "carOutput", "radarTracks"],
     ignore=["logMonoTime", "carState.cumLagMs"],
     init_callback=card_fingerprint_callback,

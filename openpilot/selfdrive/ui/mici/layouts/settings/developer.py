@@ -46,6 +46,14 @@ STOCK_LFA_CAPTURE_PARAM = "StockLfaCapture"            # this drive
 STOCK_LFA_CAPTURE_MAX_SPEED_MS = 0.3                   # "capture" only switches while the car is stopped
 STOCK_LFA_CAPTURE_REFRESH_FRAMES = 20                  # ~1 s at the comma 4 UI rate
 STOCK_LFA_CAPTURE_TEXT = {False: "this drive only: factory LFA steers, logs kept", True: "on: ends when the ignition goes off"}
+# Phase 141 (settings-5): offroad there is no current drive - an arming applies to the NEXT drive (cleared at ignition off)
+STOCK_LFA_CAPTURE_TEXT_OFFROAD = {False: "next drive only: factory LFA steers, logs kept",
+                                  True: "on: next drive, ends when the ignition goes off"}
+
+# Phase 141 (settings-2): "lateral maneuver mode" is dead on this fork - controlsd only lists lateralManeuverPlan in its
+# SubMaster and never applies it, yet the mode ran lateral_maneuversd and showed maneuver prompts. Hidden and its param
+# dropped. Kill: LAT_MANEUVER_TOGGLE_HIDDEN = False.
+LAT_MANEUVER_TOGGLE_HIDDEN = True
 
 
 class DeveloperLayoutMici(NavScroller):
@@ -145,6 +153,9 @@ class DeveloperLayoutMici(NavScroller):
     # Hide non-release toggles on release builds
     for item in release_blocked_toggles:
       item.set_visible(not ui_state.is_release)
+    if LAT_MANEUVER_TOGGLE_HIDDEN:   # Phase 141 (settings-2)
+      self._lat_maneuver_toggle.set_visible(False)
+      ui_state.params.remove("LateralManeuverMode")
 
     # Disable toggles that require offroad
     for item in onroad_blocked_toggles:
@@ -178,7 +189,8 @@ class DeveloperLayoutMici(NavScroller):
 
   def _show_stock_capture(self):
     on = ui_state.params.get_bool(STOCK_LFA_CAPTURE_PARAM)
-    for tog, checked, text in ((self._stock_capture_toggle, on, STOCK_LFA_CAPTURE_TEXT[on]),):
+    texts = STOCK_LFA_CAPTURE_TEXT_OFFROAD if ui_state.is_offroad() else STOCK_LFA_CAPTURE_TEXT   # Phase 141 (settings-5)
+    for tog, checked, text in ((self._stock_capture_toggle, on, texts[on]),):
       tog.set_checked(checked)
       if tog.get_value() != text:   # the label is laid out again on every change of the text only
         tog.set_value(text)
@@ -227,7 +239,8 @@ class DeveloperLayoutMici(NavScroller):
 
   def _on_stock_capture_toggled(self, state: bool):
     ui_state.params.put_bool(STOCK_LFA_CAPTURE_PARAM, state, block=True)
-    restart_needed_callback()   # car on: openpilot restarts into (or out of) the passive session right away
+    if not ui_state.is_offroad():   # Phase 141 (settings-5): offroad there is no session to restart
+      restart_needed_callback()   # car on: openpilot restarts into (or out of) the passive session right away
     self._show_stock_capture()
 
   def _on_quickboot_toggled(self, state: bool):

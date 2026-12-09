@@ -130,3 +130,16 @@ bash tools/i6nv3_bench/switch_branch.sh i6nv2 && sudo reboot
 - i6n 알림 스키마 추가(벤더링으로 가능; 알림 카운터→드라이버 연결)
 - 모델 11 실 CarSpecs(wb 2.965/sr 14.96) 전환 — 벤치 통과 후 의식적 결정
 - i6nv2에도 존재하는 LDW 쿨다운 25초 결함(보수 방향) 반영 여부
+
+## 차량 전원과 오프로드 기능 (Phase 141 (power-3))
+
+이 차에서 장치 전원은 시동과 함께 끊긴다: 시동을 끄면 장치가 아직 onroad 인 상태에서 하네스 전원이 내려가고
+(마지막 pandaStates 는 ignitionLine=True, deviceState.started=True), 매니저의 오프로드 전환·정상 종료가 일어나지 않는다.
+그 결과 차 안에서는:
+
+* 오프로드 전원 관리가 동작하지 않는다 — MaxTimeOffroad, 11.8 V 충전 중지(VBATT_PAUSE_CHARGING), CarBatteryCapacity
+  적산, DoShutdown. comma 4(mici) 는 deviceState.powerDrawW 가 0.0 으로 읽혀 배터리 용량 기준도 원래 동작할 수 없다.
+* 오프로드 전용 프로세스(updated, models_manager, backup_manager, chestnut 플래시)는 벤치/오프로드 세션에서만 돈다.
+* 각 주행의 마지막 세그먼트는 기록 중에 잘린다(route_extract 의 seg_err = 마지막 세그먼트는 예상된 것). Phase 141 (log-1)
+  부터 loggerd 가 2 s 마다 rlog/qlog 를 zstd 블록 경계까지 내보내고 fdatasync 하므로, 잃는 꼬리는 몇 초 이내다.
+* 주행당 UptimeOnroad 최대 60 s 가 저장되지 않는다.

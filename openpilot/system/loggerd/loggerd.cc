@@ -1,6 +1,10 @@
 #include <sys/xattr.h>
+#include <unistd.h>
 
+#include <condition_variable>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -12,6 +16,60 @@
 #include "system/loggerd/video_writer.h"
 
 ExitHandler do_exit;
+
+// Phase 141 (log-1): on this car the device loses power with the ignition while loggerd is still running, so the end of
+// every route used to be lost (the zstd frame unterminated, up to 128 KB of cache plus the page cache). Every
+// LOG_DURABLE_FLUSH_S seconds the rlog/qlog are flushed to a decodable zstd block boundary (main thread, cheap) and
+// fdatasync()ed on a background thread (dup()ed fds, so a rotation cannot close them under it; the main loop never waits
+// on the disk). Logging I/O only. Kill: LOG_DURABLE_FLUSH_S = 0.
+constexpr double LOG_DURABLE_FLUSH_S = 2.0;
+
+class DurableSyncer {
+public:
+  DurableSyncer() : thread_([this] { run(); }) {}
+  ~DurableSyncer() {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      exit_ = true;
+    }
+    cv_.notify_one();
+    thread_.join();
+    for (int fd : fds_) close(fd);
+  }
+  // hand over fds to sync; if the previous batch is still being synced, these are closed unsynced (the next one covers them)
+  void submit(std::vector<int> fds) {
+    std::lock_guard<std::mutex> lk(m_);
+    for (int fd : fds_) close(fd);
+    fds_ = std::move(fds);
+    cv_.notify_one();
+  }
+
+private:
+  void run() {
+    std::unique_lock<std::mutex> lk(m_);
+    while (true) {
+      cv_.wait(lk, [this] { return exit_ || !fds_.empty(); });
+      if (exit_) return;
+      std::vector<int> fds = std::move(fds_);
+      fds_.clear();
+      lk.unlock();
+      for (int fd : fds) {
+#ifdef __APPLE__
+        fsync(fd);
+#else
+        fdatasync(fd);
+#endif
+        close(fd);
+      }
+      lk.lock();
+    }
+  }
+  std::mutex m_;
+  std::condition_variable cv_;
+  std::vector<int> fds_;
+  bool exit_ = false;
+  std::thread thread_;
+};
 
 struct LoggerdState {
   LoggerState logger;
@@ -275,7 +333,15 @@ void loggerd_thread() {
 
   uint64_t msg_count = 0, bytes_count = 0;
   double start_ts = millis_since_boot();
+  std::unique_ptr<DurableSyncer> syncer;               // Phase 141 (log-1)
+  if (LOG_DURABLE_FLUSH_S > 0) syncer = std::make_unique<DurableSyncer>();
+  double last_durable_flush = millis_since_boot();
   while (!do_exit) {
+    if (syncer && millis_since_boot() - last_durable_flush >= LOG_DURABLE_FLUSH_S * 1000.) {
+      last_durable_flush = millis_since_boot();
+      syncer->submit(s.logger.flush());
+    }
+
     // poll for new messages on all sockets
     for (auto sock : poller->poll(1000)) {
       if (do_exit) break;

@@ -264,6 +264,7 @@ def test_the_next_start_arming_is_gone_everywhere():
 
 def test_screen_shows_the_capture_state_only(dev):
   dev.ui_state.params = _Params({"StockLfaCapture": True})
+  dev.ui_state.is_offroad = lambda: False   # car on (Phase 141 settings-5: offroad shows the next-drive text)
   me = _screen(dev)
   dev.DeveloperLayoutMici._show_stock_capture(me)
   assert me._stock_capture_toggle.checked is True and me._stock_capture_toggle.value == dev.STOCK_LFA_CAPTURE_TEXT[True]

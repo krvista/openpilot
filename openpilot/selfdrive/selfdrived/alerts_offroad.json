@@ -38,9 +38,9 @@
     "severity": 0
   },
   "Offroad_ModelNotTuned": {
-    "text": "<b>Driving model</b> - %1 Select it under Settings > Models if this is not intended.",
+    "text": "%1 Select it under Settings > Models if this is not intended.",
     "severity": 0,
-    "_comment": "i6n Phase 140 (audit boot-5). Set extra field to the sentence naming the active model."
+    "_comment": "i6n Phase 140 (audit boot-5). Set extra field to the sentence naming the active model. Phase 141 (settings-1): no HTML - the comma 4 card draws it as plain text."
   },
   "Offroad_DriverMonitoringUncertain": {
     "text": "Poor visibility detected for driver monitoring. Ensure the device has a clear view of the driver. This can be checked in the device settings. Extreme lighting conditions and/or unconventional mounting positions may also trigger this alert.",

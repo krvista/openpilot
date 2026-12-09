@@ -21,6 +21,13 @@ MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemSt
 ONROAD_BRIGHTNESS_TIMER_PAUSED = -1
 GW_SOLO_LFA_ACTIVE = (1 << 4) | (1 << 2)   # carStateSP.gatewayFlags: GW_SOLO | GW_LFA_ACTIVE (opendbc hyundai carcontroller.py)
 
+# Phase 141 (ui-4): while MADS is on and the panda has not granted lateral (carStateSP.lateralPausedReason 9) for
+# NOT_GRANTED_HOLD_S, selfdrived shows 'Steering Paused: Not Granted' (Phase 140 eng-4); the screen colour now shows the
+# same paused/override look instead of the green engaged one. Display only. Kill: UI_OVERRIDE_ON_NOT_GRANTED = False.
+UI_OVERRIDE_ON_NOT_GRANTED = True
+PR_NOT_GRANTED = 9            # sunnypilot lateral_info.PR_NOT_GRANTED
+NOT_GRANTED_HOLD_S = 1.0      # lateral_info.PAUSED_STATUS_ON_S: the status line's own dwell
+
 
 class OnroadTimerStatus(Enum):
   NONE = 0
@@ -110,7 +117,15 @@ class UIStateSP:
     return self.onroad_brightness in (OnroadBrightness.AUTO, OnroadBrightness.AUTO_DARK)
 
   @staticmethod
-  def update_status(ss, ss_sp, onroad_evt, cs_sp=None) -> str:
+  def not_granted_tick(since, now, cs_sp, mads_enabled) -> tuple[float | None, bool]:
+    """Phase 141 (ui-4): the reason-9 dwell. Returns (new since, held for NOT_GRANTED_HOLD_S)."""
+    if cs_sp is not None and mads_enabled and int(getattr(cs_sp, "lateralPausedReason", 0)) == PR_NOT_GRANTED:
+      since = now if since is None else since
+      return since, now - since >= NOT_GRANTED_HOLD_S - 1e-6
+    return None, False
+
+  @staticmethod
+  def update_status(ss, ss_sp, onroad_evt, cs_sp=None, not_granted_held=False) -> str:
     state = ss.state
     mads = ss_sp.mads
     mads_state = mads.state
@@ -138,6 +153,9 @@ class UIStateSP:
     # same presentation; the text comes from selfdrived (factoryLfaActive / lfaHoldOffPaused alerts)
     if (cs_sp is not None and mads.available and mads.enabled
         and (int(getattr(cs_sp, "gatewayFlags", 0)) & GW_SOLO_LFA_ACTIVE) == GW_SOLO_LFA_ACTIVE):
+      return "override"
+    # Phase 141 (ui-4): lateral on but not granted by the panda for 1 s - the status line says paused, so does the colour
+    if UI_OVERRIDE_ON_NOT_GRANTED and not_granted_held and mads.available and mads.enabled:
       return "override"
 
     # MADS specific statuses

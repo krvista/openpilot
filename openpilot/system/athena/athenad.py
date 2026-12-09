@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import gzip
+import urllib.parse
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -162,6 +163,13 @@ class AbortTransferException(Exception):
   pass
 
 
+# Phase 141 (log-5): the cache also keeps the items being uploaded right now (reset to not-current, progress 0), so a
+# power cut mid-upload (every drive on this car ends in one) does not drop the request; de-duplicated by id, and a
+# finished item is cleared from cur_upload_items before the cache is rewritten. Kill: CACHE_INFLIGHT_UPLOADS = False.
+CACHE_INFLIGHT_UPLOADS = True
+_upload_cache_lock = threading.Lock()
+
+
 class UploadQueueCache:
 
   @staticmethod
@@ -177,9 +185,18 @@ class UploadQueueCache:
   @staticmethod
   def cache(upload_queue: Queue[UploadItem]) -> None:
     try:
-      queue: list[UploadItem | None] = list(upload_queue.queue)
-      items = [asdict(i) for i in queue if i is not None and (i.id not in cancelled_uploads)]
-      Params().put("AthenadUploadQueue", items, block=True)
+      with _upload_cache_lock:
+        queue: list[UploadItem | None] = list(upload_queue.queue)
+        if CACHE_INFLIGHT_UPLOADS:
+          queue += [replace(i, current=False, progress=0) for i in list(cur_upload_items.values()) if i is not None]
+        seen: set[str] = set()
+        items = []
+        for i in queue:
+          if i is None or i.id in cancelled_uploads or i.id in seen:
+            continue
+          seen.add(i.id)
+          items.append(asdict(i))
+        Params().put("AthenadUploadQueue", items, block=True)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
 
@@ -318,6 +335,7 @@ def upload_handler(end_event: threading.Event) -> None:
           else:
             cloudlog.event("athena.upload_handler.success", fn=fn, sz=sz, network_type=network_type, metered=metered)
 
+        cur_upload_items[tid] = None   # Phase 141 (log-5): done (or re-queued by retry_upload): not cached as in flight
         UploadQueueCache.cache(upload_queue)
       except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.SSLError):
         cloudlog.event("athena.upload_handler.timeout", fn=fn, sz=sz, network_type=network_type, metered=metered)
@@ -386,16 +404,10 @@ def getVersion() -> dict[str, str]:
 
 
 @dispatcher.add_method
-def setNavDestination(latitude: int = 0, longitude: int = 0, place_name: str | None = None, place_details: str | None = None) -> dict[str, int]:
-  destination = {
-    "latitude": latitude,
-    "longitude": longitude,
-    "place_name": place_name,
-    "place_details": place_details,
-  }
-  Params().put("NavDestination", json.dumps(destination))
-
-  return {"success": 1}
+def setNavDestination(latitude: int = 0, longitude: int = 0, place_name: str | None = None,
+                      place_details: str | None = None) -> dict[str, int | str]:
+  # Phase 141 (dm-4): this fork has no navd / NavDestination param (the put raised UnknownKeyName on every call)
+  return {"success": 0, "error": "navigation not supported"}
 
 
 def scan_dir(path: str, prefix: str, base: str | None = None) -> list[str]:
@@ -736,8 +748,31 @@ def setRouteViewed(route: str) -> dict[str, int | str]:
   return {"success": 1}
 
 
+# Phase 141 (log-4 / dm-2): startLocalProxy sends the device's token to the URI it is given, and the local-port whitelist
+# used to be checked only after that connection was made. Check both first: only wss:// to the expected domains, only the
+# whitelisted SSH port. Kill: PROXY_PRECHECK = False.
+PROXY_PRECHECK = True
+COMMA_PROXY_DOMAINS = ("comma.ai",)
+
+
+def proxy_target_allowed(remote_ws_uri: str, local_port: int, domains: Iterable[str], ports: Iterable[int]) -> bool:
+  """True when the proxy URI is wss:// to one of domains (or a subdomain) and local_port is one of ports."""
+  if local_port not in ports:
+    return False
+  try:
+    u = urllib.parse.urlsplit(remote_ws_uri)
+    host = (u.hostname or "").lower()
+  except ValueError:
+    return False
+  if u.scheme != "wss" or not host or u.username is not None or u.password is not None:
+    return False
+  return any(host == d or host.endswith("." + d) for d in domains)
+
+
 def startLocalProxy(global_end_event: threading.Event, remote_ws_uri: str, local_port: int) -> dict[str, int]:
   cloudlog.debug("athena.startLocalProxy.starting")
+  if PROXY_PRECHECK and not proxy_target_allowed(remote_ws_uri, local_port, COMMA_PROXY_DOMAINS, tuple(LOCAL_PORT_WHITELIST)):
+    raise Exception("Proxy target not allowed")
   dongle_id = Params().get("DongleId")
   identity_token = Api(dongle_id).get_token()
   ws = create_connection(remote_ws_uri, cookie="jwt=" + identity_token, enable_multithread=True)

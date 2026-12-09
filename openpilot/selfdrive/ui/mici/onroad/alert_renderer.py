@@ -27,6 +27,18 @@ ALERT_FONT_BIG = 88 - 40
 SELFDRIVE_STATE_TIMEOUT = 5  # Seconds
 SELFDRIVE_UNRESPONSIVE_TIMEOUT = 10  # Seconds
 
+# Phase 141 (ui-2): the stale-selfdriveState text counts MADS lateral (cruise off) as engaged, like soundd and ui_state.engaged
+# do, so the take-control sound and the screen agree. Text only. False = HEAD (ss.enabled only).
+TIMEOUT_TEXT_COUNTS_MADS = True
+
+# Phase 141 (ui-1): the fork's silent one-line status alerts draw as a short band (no full-height gradient) when they
+# have no second line. An alert with text2 (e.g. 'openpilot Not Steering', a resume hint) keeps the full-height layout
+# and its text2: no text is ever dropped. The HUD top icons stay hidden as upstream does for its small bands (the MAX
+# box would overlap the band's text). factoryLfaActive / lfaHoldOffPaused always carry text2, so they are not listed.
+# Display only. False = HEAD (full-height alert).
+MICI_COMPACT_STATUS_LINE = True
+COMPACT_STATUS_EVENTS = ('lateralPausedStatus', 'laneTurnLeft', 'laneTurnRight')
+
 # Constants
 ALERT_COLORS = {
   AlertStatus.normal: rl.Color(0, 0, 0, 255),
@@ -90,6 +102,17 @@ ALERT_CRITICAL_REBOOT = Alert(
 )
 
 
+def event_name(alert_type: str) -> str:
+  # alert_type format is "EventName/eventType" (e.g., "preLaneChangeLeft/warning")
+  return alert_type.split('/', 1)[0] if alert_type else ''
+
+
+def compact_status(alert: 'Alert | None') -> bool:
+  """Phase 141 (ui-1): True for the fork's one-line status alerts with no text2, which render compact."""
+  return bool(MICI_COMPACT_STATUS_LINE and alert is not None and not alert.text2 and
+              event_name(alert.alert_type) in COMPACT_STATUS_EVENTS)
+
+
 class AlertRenderer(Widget, SpeedLimitAlertRenderer):
   def __init__(self):
     Widget.__init__(self)
@@ -139,7 +162,8 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       if COMMA_HARDWARE and not waiting_for_startup:
         ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
         if ss_missing > SELFDRIVE_STATE_TIMEOUT:
-          if ss.enabled and (ss_missing - SELFDRIVE_STATE_TIMEOUT) < SELFDRIVE_UNRESPONSIVE_TIMEOUT:
+          engaged = ss.enabled or (TIMEOUT_TEXT_COUNTS_MADS and sm['selfdriveStateSP'].mads.enabled)  # Phase 141 (ui-2)
+          if engaged and (ss_missing - SELFDRIVE_STATE_TIMEOUT) < SELFDRIVE_UNRESPONSIVE_TIMEOUT:
             return ALERT_CRITICAL_TIMEOUT
           return ALERT_CRITICAL_REBOOT
 
@@ -296,6 +320,8 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       bg_height = small_alert_height
     elif event_name == 'laneChangeBlocked':
       bg_height = medium_alert_height
+    elif compact_status(alert):  # Phase 141 (ui-1)
+      bg_height = small_alert_height
     else:
       bg_height = int(self._rect.height)
 
@@ -320,6 +346,10 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
 
     if icon_side is not None:
       font_size -= 10
+
+    compact = compact_status(alert)  # Phase 141 (ui-1): one status line (text2 is empty)
+    if compact:
+      font_size = min(font_size, 54)
 
     color = rl.Color(255, 255, 255, int(255 * 0.9 * self._alpha_filter.x))
 

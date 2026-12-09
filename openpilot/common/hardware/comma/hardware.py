@@ -363,9 +363,10 @@ class HardwareComma(HardwareBase):
     # *** GPU config ***
     # https://github.com/commaai/agnos-kernel-sdm845/blob/master/arch/arm64/boot/dts/qcom/sdm845-gpu.dtsi#L216
     # i6n: display + touch IRQ work off core 5 (selfdrived / plannerd / radard live there; with them
-    # on 5 it was the busiest core of the drive, 87 % mean on route 00000007) onto LITTLE core 1,
-    # which holds only sensord + the encoder/sensor IRQs. The pool daemons are kept off core 1's
-    # neighbours by the 0-2 affinity below, and the UI renders at 30 fps on comma 4.
+    # on 5 it was the busiest core of the drive, 87 % mean on route 00000007) onto LITTLE core 1
+    # (sensord, SCHED_FIFO, + the encoder/sensor IRQs above). Note (Phase 141, power-5): manager's
+    # inherited {0, 1, 2} affinity mask (manager.py) lets unpinned daemons share core 1 too; the UI
+    # renders at 20 fps on comma 4 since Phase 53 (system/ui/lib/application.py).
     affine_irq(1, "fts_ts")    # touch
     affine_irq(1, "msm_drm")   # display
     sudo_write("1", "/sys/class/kgsl/kgsl-3d0/min_pwrlevel")

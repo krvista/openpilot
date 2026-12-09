@@ -5,6 +5,27 @@ i6nv3 (Ioniq 6 N, CCNC 각도 제어) — 2026-09-11, sunnypilot hkg-angle-steer
 * latcontrol 7a 곡률 트림: 7a-6 데드밴드·누설(Params LatFbTrim7a6), 7a-7 30 km/h 미만 통과(저속 EPS 데드밴드에 감기지 않게), 7c 진입 보조 하한 정렬
 * Phase 39a/39b: 45 km/h 이하 놓은 뒤 권한 회복 0.004→0.012/프레임, 40 km/h 이하 얹은 손 양보 시작 30→60 Nm (실차: 놓은 뒤 갭>3° 68→36 %, 잡기 절반)
 * Phase 40: MDPS 가 요청 속도만 따르는 특성에 맞춘 정지 킥 — 1.5° 를 0.1 s 스텝 뒤 1 °/s 복귀, 에피소드당 4회 (Kill: STALL_KICK_AMPLITUDE_DEG=0)
+* Phase 141 (12-09, t190): **주행 외 감사(UI·설정·로깅·업로드·전원·도구) A 등급 수정 — 조향·종방향·작동 정책 변경 없음.** 테스트 phase_tests/test_phase141.py(id 별 1 건 이상).
+  - ui-1: comma 4(mici) 에서 포크의 조용한 상태줄('Steering Paused: …', laneTurnLeft/Right) 중 두 번째 줄이 없는 것만 짧은 띠(140 px)·글자 ≤54 로 그림. 두 번째 줄이 있는 알림(factoryLfaActive 'openpilot Not Steering', lfaHoldOffPaused 'Factory LFA May Steer', 재개 힌트가 있는 'Steering Paused')은 HEAD 그대로 전체 높이·두 줄 — 누가 조향하는지 문구를 지우지 않음. 상단 아이콘(설정 속도/MAX)은 상류처럼 알림 중 숨김(MAX 상자가 띠 글자를 덮기 때문). 표시만. 킬: MICI_COMPACT_STATUS_LINE = False (mici/onroad/alert_renderer.py).
+  - ui-2: selfdriveState 가 끊겼을 때(>5 s) MADS 조향만 켜져 있어도(크루즈 꺼짐) 화면 문구가 soundd 소리와 같은 'TAKE CONTROL IMMEDIATELY / System Unresponsive'(전에는 'Reboot Device'). 문구만, 발생·소리 그대로. 킬: TIMEOUT_TEXT_COUNTS_MADS = False.
+  - ui-4: 허가 대기(사유 9)가 1 s 이어지면 화면 색도 일시정지(override) 모양 — 'Steering Paused: Not Granted' 상태줄과 일치. 1 s 대기는 onroad/offroad 전환마다 새로 시작. 끌 때 지연(히스테리시스)은 없음(상태줄 0.5 s 꼬리와 잠깐 어긋날 수 있음). 표시만. 킬: UI_OVERRIDE_ON_NOT_GRANTED = False (sunnypilot/ui_state.py).
+  - ui-5: 'Dashcam Mode' 두 번째 줄에 이유 — CP.dashcamOnly(0x110 미검출, Phase 138 safety-1) 'Camera Not Seen at Start: Restart Car', 순정 LFA 캡처 'Stock LFA Capture: This Drive Only'. 캡처 여부는 selfdrived 시작 시 한 번 읽음. 문구만. mici 는 StartupAlert 를 small 로 그리지만 두 번째 줄도 그려짐(상류 test_alerts 의 'small 이면 text2 없음' 규칙과 어긋남 — 의도, 대시캠 세션 한정). 큰 UI 에서는 'Always keep hands on wheel…' 대신 이유가 보임. 킬: DASHCAM_REASON_TEXT = False (events.py).
+  - settings-1: Offroad_ModelNotTuned 문구의 HTML(<b>) 제거 — mici 카드가 태그를 그대로 그리던 문제.
+  - settings-2: Developer 'lateral maneuver mode' 숨김·파라미터 삭제 — controlsd 가 lateralManeuverPlan 을 구독만 하고 쓰지 않아, 켜면 'Lateral Maneuver Mode' 안내만 나오고 아무것도 명령되지 않았음. 킬: LAT_MANEUVER_TOGGLE_HIDDEN = False.
+  - settings-5: 오프로드에서 'stock LFA capture' 문구를 'next drive only …' 로(다음 주행에 적용되고 시동을 끄면 해제), 오프로드에서는 재시작 요청 안 함.
+  - log-1: loggerd 가 2 s 마다 rlog/qlog 를 zstd 블록 경계까지 내보내고(ZSTD_e_flush) 백그라운드 스레드에서 fdatasync — 시동과 함께 전원이 끊겨도 마지막 세그먼트가 몇 초 전까지 해독됨(전에는 128 KB 캐시·페이지 캐시 손실). 킬: LOG_DURABLE_FLUSH_S = 0 (loggerd.cc).
+  - log-2(drivelog.sh, 이 트리 밖 ccnc-drivelog 브랜치): 복사본 크기가 목록 크기와 다르면(기록 중이라 커졌거나 전송이 끊김) 올리지 않음. rlog.lock 으로는 거르지 않음 — 시동과 함께 전원이 끊겨 마지막 세그먼트의 lock 이 남고 지울 주체가 없어, 거르면 그 세그먼트를 영영 못 받음. 패치만 작성(/home/user/dl/z/t190/log2/drivelog.patch).
+  - log-3: hardwared 가 GithubRunnerSufficientVoltage·NetworkMetered 를 값이 바뀔 때만 쓰고 Offroad_TiciSupport 도 바뀔 때만 — 2 Hz 매번 fsync 4 회 제거.
+  - log-4 / dm-2: startLocalProxy 가 연결 전에 URI(wss://, sunnypilot.ai·sunnylink.ai / comma.ai)와 포트를 검사, sunnylink 프록시는 TLS 검증(CERT_REQUIRED, localhost 개발 백엔드만 예외). comma 쪽 사전 검사 포트는 LOCAL_PORT_WHITELIST(22)만(연결 후 검사와 일치, 8022 는 연결 전에 거부). 배포 후 기기에서 sunnylink 원격 SSH 한 번 확인 — 실패하면 SUNNYLINK_PROXY_PRECHECK = False. 킬: SUNNYLINK_PROXY_PRECHECK / PROXY_PRECHECK = False.
+  - log-5: athenad 업로드 큐 캐시에 업로드 중인 항목도 포함(id 중복 제거, 완료 항목은 제외) — 업로드 중 전원이 끊겨도 요청이 남음. 킬: CACHE_INFLIGHT_UPLOADS = False.
+  - log-1·log-6 은 여기서 컴파일하지 않음: 기기 scons 빌드 후 route 하나로 첫 encodeId 0, 마지막 세그먼트 rlog 가 전원 차단 약 2 s 전까지 해독되는지 확인.
+  - log-6: encoderd 가 퍼블리셔를 만든 뒤 200 ms 기다렸다 첫 프레임을 인코딩 — loggerd 가 재연결 전에 첫 키프레임을 놓쳐 매 route 의 첫 GOP(약 1 s) 영상이 빠지던 문제. 킬: ENCODERD_SUB_WAIT_MS = 0.
+  - power-1: switch_branch.sh 의 onroad 검사가 존재하지 않는 IsOnroad 대신 IsOffroad("0" = onroad)를 읽음.
+  - power-2: 빌드 실패 시 .build_failed 표시를 남겨 manager 가 부분 빌드 위에 quickboot(prebuilt)를 만들지 않음, 오류 화면 문구는 32 KB 로 자름(128 KB 초과 시 E2BIG 로 화면 없이 넘어가던 문제). 성공하면 표시 삭제. 킬: BUILD_FAILED_MARKER_ON = False (build.py).
+  - power-3: 문서만 — 시동과 함께 전원이 끊겨 오프로드 전원 관리(MaxTimeOffroad, 11.8 V, 배터리 용량, DoShutdown)와 오프로드 전용 프로세스가 차 안에서는 동작하지 않음(tools/i6nv3_bench/README.md).
+  - power-5: hardware.py 코어 배치 주석 정정(UI 20 fps, manager 의 {0,1,2} 마스크가 코어 1 포함).
+  - dm-1: process_replay 의 card 입력에 carControlSP·longitudinalPlanSP, controlsd 입력에 gpsLocationExternal 추가 — 재생 비교 도구(replay_card_parity, process_replay_check)가 기본값 컨트롤러를 돌리던 문제(도구만). 입력이 바뀌어 이전 단계의 재생 결과와 바로 비교할 수 없음 — 다음 주행 단계 전에 기준 세그먼트로 acceptance.sh(DRIVELOG_SEG)와 replay_card_parity.py 를 다시 돌려 새 기준을 남길 것.
+  - dm-4: athenad setNavDestination 은 {"success": 0, "error": "navigation not supported"} 반환(NavDestination 파라미터가 없어 매번 예외).
 * Phase 140 (12-09, t189, 보고서 §163 B 등급 중 소유자 승인 6 건): **감사 제안 적용 — cc2-1, env-1, ctl-3, boot-5, can-5(a), eng-4.** 테스트 phase_tests/test_phase140.py.
   - cc2-1: 급커브 대기(PR_VM_REJECT)가 천천히 풀며 놓으면 끝나지 않던 문제. 대기 중 요청을 휠에 앵커(VM_REJECT_ANCHOR) → 휠이 한계 안이면 73b 테이퍼로 재조향. 예전이라면 대기로 남았을 경우, HEAD 가 아직 대기에 묶여 있을 동안(vmr_head_stuck: 시간 제한 없음, HEAD 자신의 앵커 — 무거운 그립·다른 대기 — 나 조향 꺼짐으로만 해제)과 그 앵커 / 대기 종료 / 마지막 손 프레임 뒤 VM_REJECT_AFTER_FRAMES(300) 동안 손 프레임 이득 0, 이후 37a 상한으로 상승(121/124 방식). 실제 CarController: 100 km/h 25° 뒤 천천히 풀기, HEAD 10 s 넘게 대기 → 약 1.4 s 뒤 재조향(경우별 0.65–4.7 s). strict 프레임 이득·이득×|와이어−휠| ≤ HEAD: 재검증 시뮬 332 경우 + 재잡기 60 경우(재조향 4 s·7 s 뒤 130/300 Nm 포함) 위반 0 (1 차 리뷰: 고정 3 s 창이라 늦게 돌아온 손에서 4,969 프레임 위반 → 수정). 킬 시 HEAD 와 메시지 비트 동일. 킬: VM_REJECT_ANCHOR = False.
   - env-1: 'Steering Paused' 상태줄이 켜져 있으면 내용 없는 steerOverride / gasPressedOverride 알림(우선순위가 같거나 낮은)을 선택 후보에서 뺌 → 상태줄 또는 같은 우선순위의 더 새 표시 알림이 이김(표시만). 킬: KEEP_PAUSED_STATUS = False (alertmanager.py).

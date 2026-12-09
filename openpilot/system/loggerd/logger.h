@@ -3,6 +3,7 @@
 #include <cassert>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/util.h"
@@ -24,6 +25,9 @@ public:
   inline const std::string& routeName() const { return route_name; }
   inline void write(kj::ArrayPtr<kj::byte> bytes, bool in_qlog) { write(bytes.begin(), bytes.size(), in_qlog); }
   inline void setExitSignal(int signal) { exit_signal = signal; }
+  // Phase 141 (log-1): make rlog/qlog decodable up to now; returns dup()ed fds of both files for a background fdatasync
+  // (the caller closes them), empty before the first segment.
+  std::vector<int> flush();
 
 protected:
   int part = -1, exit_signal = 0;

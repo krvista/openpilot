@@ -20,6 +20,12 @@
 
 ExitHandler do_exit;
 
+// Phase 141 (log-6): creating the encoders' publishers invalidates loggerd's already-connected subscribers; loggerd only
+// re-registers on its next poll, after encoderd's first packet - the keyframe - was written, so it dropped the whole first
+// GOP (first encodeId 20 / qcamera 15 on every route). Wait this long after creating the publishers, before the first
+// frame, so loggerd (woken constantly by its other services) is reconnected. Video logging only. Kill: 0.
+constexpr int ENCODERD_SUB_WAIT_MS = 200;
+
 struct EncoderdState {
   int max_waiting = 0;
 
@@ -96,6 +102,8 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
       if (auto thumbnail_name = cam_info.encoder_infos[0].thumbnail_name) {
         jpeg_encoder = std::make_unique<JpegEncoder>(thumbnail_name, buf_info.width / 4, buf_info.height / 4);
       }
+
+      if (ENCODERD_SUB_WAIT_MS > 0) util::sleep_for(ENCODERD_SUB_WAIT_MS);   // Phase 141 (log-6)
     }
 
     bool lagging = false;

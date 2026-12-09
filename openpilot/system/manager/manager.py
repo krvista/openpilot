@@ -21,8 +21,11 @@ from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_I
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.basedir import BASEDIR
 
 from openpilot.sunnypilot.system.params_migration import run_migration
+
+BUILD_FAILED_MARKER = os.path.join(BASEDIR, ".build_failed")   # Phase 141 (power-2): written by build.py
 
 
 def manager_init() -> None:
@@ -61,10 +64,14 @@ def manager_init() -> None:
   # every later boot skips the scons check. Deploy is push-only on this branch, so on-device edits
   # needing a rebuild are not a concern. Stock behaviour needs BOTH QuickBootToggle=0 and QuickBootAuto=0
   # (the developer-panel Quickboot switch clears both; Phase 138, audit boot-4).
-  if (params.get_bool("QuickBootToggle") or params.get_bool("QuickBootAuto")) and not PC:
+  # Phase 141 (power-2): not over a failed build (build.py's .build_failed marker): the next boot builds again
+  build_failed = os.path.exists(BUILD_FAILED_MARKER)
+  if (params.get_bool("QuickBootToggle") or params.get_bool("QuickBootAuto")) and not PC and not build_failed:
     prebuilt_path = "/data/openpilot/prebuilt"
     if not os.path.exists(prebuilt_path):
       open(prebuilt_path, 'x').close()
+  elif build_failed:
+    cloudlog.error("quickboot: last build failed, prebuilt marker not created")
 
 
   # Create folders needed for msgq
