@@ -186,7 +186,9 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
       # steeringPressed threshold is 120 column-torque units and 49% of active, not-pressed frames
       # carried 40-120 units of driver torque, which credits the driver's assist to the EPS command
       # and biases latAccelFactor low. 40 = one third of that threshold (column-torque units).
-      self.raw_points["steer_override"].append(msg.steeringPressed or abs(msg.steeringTorque) > DRIVER_TORQUE_LEARN_MAX)
+      # Chrysler only: steeringTorque units and pressed thresholds differ by brand (Honda 1200, Toyota 100, ...).
+      hand_torque = self.CP.brand == 'chrysler' and abs(msg.steeringTorque) > DRIVER_TORQUE_LEARN_MAX
+      self.raw_points["steer_override"].append(msg.steeringPressed or hand_torque)
     elif which == "liveCalibration":
       self.calibrator.feed_live_calib(msg)
     elif which == "liveDelay":

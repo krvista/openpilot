@@ -1,7 +1,7 @@
 import numpy as np
 
 from cereal import car, log
-from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, MAX_LAT_ACCEL, PARAM, read_camera_offset, read_enabled
+from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, MAX_LAT_ACCEL, PARAM, TOGGLE_DIR, read_camera_offset, read_enabled
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 
@@ -108,6 +108,20 @@ class TestCurveCentering:
     assert not read_enabled(p)
     (tmp_path / PARAM).write_text("1")
     assert read_enabled(p)
+
+  def test_toggle_survives_params_clear(self, tmp_path):
+    # Params.clearAll deletes unknown keys from the params directory: the switch also lives next to it
+    d = tmp_path / "params" / "d"
+    d.mkdir(parents=True)
+    class P:
+      def get_param_path(self, key=""):
+        return str(d / key)
+    assert read_enabled(P())
+    (tmp_path / "params" / TOGGLE_DIR).mkdir()
+    (tmp_path / "params" / TOGGLE_DIR / PARAM).write_text("0")
+    assert not read_enabled(P())
+    (d / PARAM).write_text("1")  # the persistent switch wins over a stale params-directory file
+    assert not read_enabled(P())
 
   def test_camera_offset_shrinks_inside_allowance(self):
     # model frame shifted 0.07 m left: 0.05 m inside is within the 0.08 m deadband unshifted, 0.04 m past it shifted

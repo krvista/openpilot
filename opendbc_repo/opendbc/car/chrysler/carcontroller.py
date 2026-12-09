@@ -109,7 +109,10 @@ class CarController(CarControllerBase, MadsCarController, CarControllerExt, Inte
       if not lkas_active or not lkas_control_bit:
         # No wind-down while the EPS reports a temporary LKAS fault: it is rejecting torque and
         # the ramp only prolongs the fault (seen on a WK2 override-induced fault).
-        if lkas_control_bit and not CS.out.steeringPressed and not CS.out.steerFaultTemporary \
+        # Only while openpilot or MADS is still engaged (e.g. lateral paused below the low-speed floor): after a full
+        # disengage panda no longer allows lateral and blocks any non-zero torque frame, so cut to zero at once there.
+        lateral_allowed = CC.enabled or CC_SP.mads.enabled
+        if lateral_allowed and lkas_control_bit and not CS.out.steeringPressed and not CS.out.steerFaultTemporary \
             and self.apply_torque_last != 0:
           # Assist deactivated without driver override (e.g. speed dropped below the
           # min-steer-speed hold window mid-corner): wind torque down at STEER_DELTA_DOWN

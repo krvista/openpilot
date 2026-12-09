@@ -1,3 +1,4 @@
+import os
 import math
 import numpy as np
 
@@ -50,16 +51,29 @@ TAU = 0.5                   # s, smoothing of the correction
 PARAM = "CurveLaneCentering"
 
 
+TOGGLE_DIR = "wk2_toggles"  # next to the params directory: /data/params/wk2_toggles/<key>
+
+
+def toggle_path(params, key: str) -> str:
+  # Params.clearAll (manager start, onroad and offroad transitions) deletes every file in the params directory
+  # that the prebuilt params library does not know, so a switch written there is gone by the next drive.
+  params_dir = os.path.dirname(os.path.normpath(params.get_param_path(key)))
+  return os.path.join(os.path.dirname(params_dir), TOGGLE_DIR, key)
+
+
 def read_enabled(params, key: str = PARAM) -> bool:
   # Release branches run the prebuilt params library, which does not know keys added to params_keys.h
   # after it was built: Params.get_bool(PARAM) raised UnknownKeyName at controlsd start, so nothing
-  # sent LKAS commands and the car showed its lane-sense fault. Read the file directly (the path lookup
-  # does not check the key); missing or unreadable means on.
-  try:
-    with open(params.get_param_path(key)) as f:
-      return f.read().strip() not in ("0", "false", "False")
-  except Exception:
-    return True
+  # sent LKAS commands and the car showed its lane-sense fault. Read a plain file instead, from TOGGLE_DIR
+  # (survives clearAll; e.g. echo 0 > /data/params/wk2_toggles/CurveLaneCentering), else the params
+  # directory as before; missing or unreadable means on.
+  for path in (toggle_path(params, key), params.get_param_path(key)):
+    try:
+      with open(path) as f:
+        return f.read().strip() not in ("0", "false", "False")
+    except Exception:
+      continue
+  return True
 
 
 def read_camera_offset(params) -> float:

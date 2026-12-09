@@ -24,7 +24,7 @@ from openpilot.common.swaglog import cloudlog
 # fault on a confirmed value (not during a driver override, and only within STEP of it) raises it one STEP and stops
 # the search too. A fault on a trial counts even with the driver overriding (most low entries are made with a hand on
 # the wheel; a refusal there must not repeat every drive), it only costs the search, never the confirmed values.
-# State lives in STATE_FILE (delete it to start over). Turn the whole thing off: echo 0 > /data/params/d/LowSpeedReengage
+# State lives in STATE_FILE (delete it to start over). Turn the whole thing off: echo 0 > /data/params/wk2_toggles/LowSpeedReengage
 # (read every 5 s; missing = on; off = hold to minSteerSpeed - 3.0, entry at minSteerSpeed).
 PARAM = "LowSpeedReengage"
 STATE_FILE = "low_speed_lateral.json"
@@ -74,11 +74,8 @@ EPS_ = 1e-3
 
 def read_toggle(params, key: str = PARAM) -> bool:
   # file read like curve_centering.read_enabled (prebuilt params library does not know new keys); missing = on
-  try:
-    with open(params.get_param_path(key)) as f:
-      return f.read().strip() not in ("0", "false", "False")
-  except Exception:
-    return True
+  from openpilot.selfdrive.controls.lib.curve_centering import read_enabled
+  return read_enabled(params, key)
 
 
 def default_state_path() -> str:

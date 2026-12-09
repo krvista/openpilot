@@ -22,7 +22,9 @@ MAX_VOLUME = 1.0
 MIN_VOLUME = 0.1
 ALERT_RAMP_TIME = 4 # seconds to ramp to max volume for warningImmediate
 SELFDRIVE_STATE_TIMEOUT = 5 # 5 seconds
-MAX_STREAM_FAILURES = 12  # ~1-7 min of silent retries (get_stream retries up to 30 s each) before surfacing it
+MAX_STREAM_FAILURES = 3  # stream failures without a healthy stream in between before exiting (~15-105 s of silence)
+STREAM_HEALTHY_SECONDS = 30.  # a stream that ran this long counts as recovered
+SOUND_PRESSURE_TIMEOUT = 5.  # no soundPressure (micd down) for this long: play alerts at MAX_VOLUME
 FILTER_DT = 1. / (micd.SAMPLE_RATE / micd.FFT_SAMPLES)
 
 AMBIENT_DB = 24 # DB where MIN_VOLUME is applied
@@ -177,7 +179,9 @@ class Soundd(QuietMode):
     while True:
       try:
         with self.get_stream(sd) as stream:
-          consecutive_failures = 0
+          # only a stream that keeps running resets the failure count: a stream that opens and then
+          # dies right away must still reach MAX_STREAM_FAILURES instead of looping silently forever
+          stream_start = time.monotonic()
           rk = Ratekeeper(20)
 
           cloudlog.info(f"soundd stream started: {stream.samplerate=} {stream.channels=} {stream.dtype=} {stream.device=}, {stream.blocksize=}")
@@ -190,6 +194,10 @@ class Soundd(QuietMode):
             if sm.updated['soundPressure']:
               self.spl_filter_weighted.update(sm["soundPressure"].soundPressureWeightedDb)
               self.current_volume = self.calculate_volume(float(self.spl_filter_weighted.x))
+            elif time.monotonic() - max(sm.recv_time['soundPressure'], stream_start) > SOUND_PRESSURE_TIMEOUT:
+              # micd is not running (selfdrived ignores its exit): the ambient level is unknown, so
+              # do not leave alerts at the last (possibly minimum) volume
+              self.current_volume = MAX_VOLUME
 
             self.get_audible_alert(sm)
 
@@ -202,11 +210,13 @@ class Soundd(QuietMode):
             rk.keep_time()
 
             assert stream.active
+            if consecutive_failures and time.monotonic() - stream_start > STREAM_HEALTHY_SECONDS:
+              consecutive_failures = 0
       except Exception:
         consecutive_failures += 1
         cloudlog.exception(f"soundd stream failed; restarting after backoff ({consecutive_failures}/{MAX_STREAM_FAILURES})")
         if consecutive_failures >= MAX_STREAM_FAILURES:
-          # Audible alerts have been gone for minutes with no way to tell the driver. Exit so the
+          # Audible alerts have been gone for a while with no way to tell the driver. Exit so the
           # manager reports processNotRunning and selfdrived raises a visible alert; the manager
           # relaunches soundd and the recovery loop resumes.
           raise

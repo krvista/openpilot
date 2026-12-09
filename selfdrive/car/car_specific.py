@@ -2,6 +2,7 @@ from cereal import car, log
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
+from opendbc.car.chrysler.values import RAM_DT
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -11,11 +12,10 @@ GearShifter = structs.CarState.GearShifter
 EventName = log.OnroadEvent.EventName
 NetworkLocation = structs.CarParams.NetworkLocation
 
-# Chrysler belowSteerSpeed is shown (with its prompt chime) for this long per low-speed episode.
-# Any other alert that preempts it (lane-turn desire, standstill) re-displays it and replays the
-# chime: WK2 drivelog 5df4f4a, 219 belowSteerSpeed chimes in 2.6 h onroad, 64 of them in 43 min
-# of city driving that never reached 63 km/h.
-BELOW_STEER_SPEED_ALERT_SECONDS = 5.
+# Chrysler belowSteerSpeed: the text stays up for as long as steering is unavailable at low speed (the driver must
+# know it is off), but the prompt chime plays at most once per episode, see below. Upstream re-displayed it, with the
+# chime, after every alert that preempted it: WK2 drivelog 5df4f4a, 219 belowSteerSpeed chimes in 2.6 h onroad, 64 of
+# them in 43 min of city driving that never reached 63 km/h.
 # Shown only once the condition has lasted this long, and with the chime only if the last chime was at least
 # BELOW_STEER_SPEED_CHIME_COOLDOWN ago (otherwise silent, belowSteerSpeedSilent). WK2 drivelog 8f-9b: every lateral drop at
 # the low-speed floor (~48 km/h) raised it, mostly in stop-and-go: 16 chimes per hour of driving overall, 56-60 per hour
@@ -72,7 +72,7 @@ class CarSpecificEvents:
         pass  # not displayed at standstill (drivelog), and that time neither counts as waiting nor uses up the window
       elif self.below_steer_speed_wait_frames < BELOW_STEER_SPEED_ALERT_DELAY / DT_CTRL:
         self.below_steer_speed_wait_frames += 1
-      elif self.below_steer_speed_alert_frames < BELOW_STEER_SPEED_ALERT_SECONDS / DT_CTRL:
+      else:
         if self.below_steer_speed_alert_frames == 0:
           dropped = self.frames_since_lat <= BELOW_STEER_SPEED_DROP_SECONDS / DT_CTRL
           self.below_steer_speed_audible = dropped and self.frames_since_chime >= BELOW_STEER_SPEED_CHIME_COOLDOWN / DT_CTRL
@@ -82,7 +82,8 @@ class CarSpecificEvents:
         self.below_steer_speed_alert_frames += 1
         if chime:
           events.add(EventName.belowSteerSpeed)
-        else:
+        elif self.CP.carFingerprint not in RAM_DT:
+          # RAM_DT replaces belowSteerSpeed with its own gear-based logic (sunnypilot CarSpecificEventsSP)
           self.below_steer_speed_silent = True
 
     elif self.CP.brand == 'honda':
