@@ -1,0 +1,60 @@
+--- drivelog.sh.orig	2026-12-09 07:58:06.456362320 +0000
++++ drivelog.sh	2026-12-09 08:44:11.386816057 +0000
+@@ -745,7 +745,7 @@
+   kf="$(known_files)"
+   log "원격 기준 처리 완료: $(printf '%s\n' "$kf" | count_lines) 개 (보관 $(remote_files | count_lines) + 정리 $(pruned_list | count_lines))"
+ 
+-  local todo_name=() todo_src=()
++  local todo_name=() todo_src=() todo_size=()
+   if [ -n "$FROM_DIR" ]; then
+     [ -d "$FROM_DIR" ] || die "디렉터리 없음: $FROM_DIR"
+     local f b
+@@ -755,6 +755,7 @@
+       route_matches "$(route_of "$b")" || continue
+       todo_name+=("$b")
+       todo_src+=("local:$f")
++      todo_size+=("$(stat -c %s "$f" 2>/dev/null || echo 0)")
+     done < <(find "$FROM_DIR" -type f -name '*rlog.zst' | sort)
+   else
+     [ -n "$SSH_TARGET" ] || die "프로필 '$PROFILE' 에 SSH 대상이 없다. drivelog.conf 확인."
+@@ -774,6 +775,7 @@
+       route_matches "$(seg_route "$s")" || continue
+       todo_name+=("$name")
+       todo_src+=("ssh:$s")
++      todo_size+=("${sz:-0}")
+       todo_bytes=$((todo_bytes + ${sz:-0}))
+     done < <(device_segments_sized | sort)
+     [ "$todo_bytes" -gt 0 ] && log "받아올 총 용량: $(human "$todo_bytes")"
+@@ -810,7 +812,7 @@
+   while [ "$i" -lt "$total" ]; do
+     bn=$((bn + 1))
+     : > "$WORK/batch.list"
+-    local bytes=0 j=0 name src sz
++    local bytes=0 j=0 name src sz want
+     while [ "$j" -lt "$BATCH_FILES" ] && [ "$i" -lt "$total" ]; do
+       name="${todo_name[$i]}"
+       src="${todo_src[$i]}"
+@@ -827,13 +829,16 @@
+       esac
+       sz="$(stat -c %s "$WORK/stage/$name" 2>/dev/null || echo 0)"
+ 
+-      # 기기의 rlog.zst 가 0 바이트인 경우가 있다. 세그먼트는 닫힐 때 최종
+-      # 기록되므로, 아직 기록 중이거나 전원이 끊겨 중단된 세그먼트가 그렇다.
+-      # 예전에는 여기서 전체를 중단했는데, 그러면 파일 하나 때문에 나머지가
+-      # 전부 막힌다. 건너뛰고 계속한 뒤 끝에서 모아 보고한다.
+-      # 기기에 원본이 남아 있으므로 나중에 다시 실행하면 그때 올라간다.
+-      if [ "${sz:-0}" -le 0 ]; then
+-        log "  건너뜀: $name (기기 원본이 비어 있음 — 기록 중이거나 중단된 세그먼트)"
++      # rlog.zst 는 기록 중에 128 KB 단위로 계속 커진다(세그먼트가 닫힐 때 한 번에
++      # 쓰이는 것이 아니다). 복사본이 0 바이트이거나 목록에서 본 크기와 다르면
++      # (아직 기록 중이라 커졌거나 전송이 중간에 끊김) 올리지 않는다. rlog.lock 으로
++      # 거르지 않는다: 이 차는 시동을 끄면 전원이 바로 끊겨 마지막 세그먼트의 lock 이
++      # 남고, 그것을 지울 주체가 없어 그 세그먼트를 영영 못 받게 되기 때문이다. 이름만으로 이미 올라간 것을 판단하므로 잘린 파일이
++      # 한 번 올라가면 다시 바뀌지 않기 때문이다. 기기에 원본이 남아 있으므로
++      # 나중에 다시 실행하면 그때 올라간다.
++      want="${todo_size[$i]:-0}"
++      if [ "${sz:-0}" -le 0 ] || { [ "$want" -gt 0 ] && [ "$sz" -ne "$want" ]; }; then
++        log "  건너뜀: $name (복사본 ${sz:-0} B, 기기 원본 ${want} B — 비었거나 전송이 끊김)"
+         printf '%s\n' "$name" >> "$WORK/skipped"
+         rm -f "$WORK/stage/$name" 2>/dev/null || true
+         i=$((i + 1))
