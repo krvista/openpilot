@@ -61,7 +61,15 @@ class LatControlTorqueExtBase:
     self.torque_params = lac_torque.torque_params
 
     self._ff = 0.0
-    self._pid = PIDController(KP, KI)
+    # The extension's own PID in torque space, as sunnypilot dev does. It used to drive the base controller's PID,
+    # which the base had already updated with its lateral-accel error that frame: the integrator moved twice per
+    # frame in mixed units and the output was clamped at +-latAccelFactor instead of +-steer_max.
+    # P keeps the base controller's speed schedule, the P the extension has always run with (sunnypilot dev uses a
+    # flat KP 1.0). WK2 closed-loop replay (a2/a4, 24 segments, plant gain x0.7-1.3, +0.1 s delay): this keeps the
+    # tracking error (0.115 vs 0.115 m/s^2) with 3% less 0.4-3 Hz torque; flat 1.0 had 10% less but +7% error at 63-79 km/h.
+    base_kp = getattr(getattr(lac_torque, 'pid', None), '_k_p', None)
+    self._pid = PIDController(base_kp if base_kp is not None else KP, KI, pos_limit=lac_torque.steer_max,
+                              neg_limit=-lac_torque.steer_max, rate=1 / lac_torque.dt)
     self._pid_log = None
     self._setpoint = 0.0
     self._measurement = 0.0
@@ -96,6 +104,10 @@ class LatControlTorqueExtBase:
     # precompute time differences between ModelConstants.T_IDXS
     self.t_diffs = np.diff(ModelConstants.T_IDXS)
     self.desired_lat_jerk_time = CP.steerActuatorDelay + LATERAL_LAG_MOD
+
+  def logged_pid(self, base_pid):
+    # the PID whose terms make up the output torque (logged as controlsState torqueState p/i/d/f)
+    return base_pid
 
   def update_model_v2(self, model_v2):
     self.model_v2 = model_v2

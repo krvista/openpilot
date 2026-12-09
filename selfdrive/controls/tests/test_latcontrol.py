@@ -255,11 +255,22 @@ class TestLatControl:
     controller, VM = make(CHRYSLER.JEEP_GRAND_CHEROKEE_2019)
     assert controller.extension.has_nn_model
     run(controller, VM, 5, active=False)
-    assert controller.pid.i == 0.
+    nn_pid = controller.extension._pid
+    assert nn_pid.i == 0.
     lac_log = run(controller, VM, 1)
     assert controller.extension._nnlc_enabled and abs(lac_log.i - 0.12) < 0.01
-    controller.pid.i = 0.
+    nn_pid.i = 0.
     assert abs(run(controller, VM, 1).i) < 0.01
+
+    # NNLC runs its own torque-space PID (sunnypilot dev): the base controller's PID is a separate object, the
+    # output clamp is +-steer_max (not +-latAccelFactor), P keeps the base speed schedule, and one frame moves
+    # NNLC's integrator once, by KI * dt * error
+    assert nn_pid is not controller.pid
+    assert nn_pid.pos_limit == controller.steer_max and nn_pid.neg_limit == -controller.steer_max
+    assert nn_pid._k_p == controller.pid._k_p
+    nn_pid.i = 0.
+    lac_log = run(controller, VM, 1)
+    assert abs(lac_log.i - nn_pid.k_i * DT_CTRL * lac_log.error) < 1e-9
     # another car with an NN model: no seed
     controller, VM = make(CHRYSLER.JEEP_GRAND_CHEROKEE)
     assert controller.extension.has_nn_model

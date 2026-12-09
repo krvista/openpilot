@@ -117,10 +117,11 @@ class LatControlTorque(LatControl):
                                                      desired_curvature, measured_curvature, steer_limited_by_safety, output_torque)
 
       pid_log.active = True
-      pid_log.p = float(self.pid.p)
-      pid_log.i = float(self.pid.i)
-      pid_log.d = float(self.pid.d)
-      pid_log.f = float(self.pid.f)
+      pid = self.extension.logged_pid(self.pid)  # NNLC's own PID when it drives the output
+      pid_log.p = float(pid.p)
+      pid_log.i = float(pid.i)
+      pid_log.d = float(pid.d)
+      pid_log.f = float(pid.f)
       pid_log.output = float(-output_torque) # TODO: log lat accel?
       pid_log.actualLateralAccel = float(measurement)
       pid_log.desiredLateralAccel = float(setpoint)

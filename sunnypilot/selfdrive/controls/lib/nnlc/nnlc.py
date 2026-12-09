@@ -74,6 +74,9 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
   def _nnlc_enabled(self):
     return self.enabled and self.model_valid and self.has_nn_model
 
+  def logged_pid(self, base_pid):
+    return self._pid if self._nnlc_enabled else base_pid
+
   def update_limits(self):
     if not self._nnlc_enabled:
       return
@@ -107,7 +110,7 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
       return
 
     if not self.integrator_seeded:
-      # once per process, on the shared torque PID; never reset afterwards (LatControl.reset leaves i alone)
+      # once per process, on NNLC's own torque PID; never reset afterwards (LatControl.reset leaves i alone)
       self.integrator_seeded = True
       if self.integrator_seed:
         self._pid.i = self.integrator_seed
