@@ -17,6 +17,12 @@ from openpilot.sunnypilot.sunnylink.api import UNREGISTERED_SUNNYLINK_DONGLE_ID
 
 CRASHES_DIR = Paths.crash_log_root()
 
+# i6n Phase 142 (log-7, owner decision): crash reporting to the sunnypilot Sentry project is OFF on this fork, with no
+# switch in params or UI. sentry_sdk.init is never called and nothing is captured or sent (exceptions, tombstones,
+# fingerprints); crashes stay local exactly as before: cloudlog, the crash-log files (save_exception) and tombstoned's
+# local tombstone copies. Kill (restore upstream reporting): SENTRY_REPORTING_ENABLED = True.
+SENTRY_REPORTING_ENABLED = False
+
 
 class SentryProject(Enum):
   # python project
@@ -27,6 +33,8 @@ class SentryProject(Enum):
 
 def report_tombstone(fn: str, message: str, contents: str) -> None:
   cloudlog.error({'tombstone': message})
+  if not SENTRY_REPORTING_ENABLED:
+    return
 
   with sentry_sdk.configure_scope() as scope:
     set_user()
@@ -41,6 +49,8 @@ def capture_exception(*args, **kwargs) -> None:
 
   try:
     save_exception(traceback.format_exc())
+    if not SENTRY_REPORTING_ENABLED:
+      return
 
     set_user()
     sentry_sdk.capture_exception(*args, **kwargs)
@@ -73,6 +83,8 @@ def save_exception(content: str) -> None:
 
 
 def capture_fingerprint_mock() -> None:
+  if not SENTRY_REPORTING_ENABLED:
+    return
   try:
     set_user()
     message = "car doesn't match any fingerprints"
@@ -83,6 +95,8 @@ def capture_fingerprint_mock() -> None:
 
 
 def capture_fingerprint(candidate: str, car_name: str) -> None:
+  if not SENTRY_REPORTING_ENABLED:
+    return
   try:
     set_user()
     sentry_sdk.set_tag("carFingerprint", candidate)
@@ -96,10 +110,13 @@ def capture_fingerprint(candidate: str, car_name: str) -> None:
 
 
 def set_tag(key: str, value: str) -> None:
-  sentry_sdk.set_tag(key, value)
+  if SENTRY_REPORTING_ENABLED:
+    sentry_sdk.set_tag(key, value)
 
 
 def set_user() -> None:
+  if not SENTRY_REPORTING_ENABLED:
+    return
   dongle_id, git_username, _ = get_properties()
   sentry_sdk.set_user({"id": dongle_id, "name": git_username})
 
@@ -115,6 +132,9 @@ def get_properties() -> tuple[str, str, str]:
 
 
 def init(project: SentryProject) -> bool:
+  if not SENTRY_REPORTING_ENABLED:
+    # no client: nothing leaves the device. True keeps tombstoned's crash handling (local copies) as before.
+    return True
   build_metadata = get_build_metadata()
 
   env = build_metadata.channel_type

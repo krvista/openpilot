@@ -10,8 +10,11 @@ def dmonitoringd_thread():
 
   params = Params()
   pm = messaging.PubMaster(['driverMonitoringState'])
+  # i6n Phase 142 (dm-6): carStateSP for the HOD hand bit (wheeltouch policy only). It never gates DM: a missing / stale
+  # carStateSP reads as no hand (policy.hod_hand_on) and is left out of the all_checks validity.
   sm = messaging.SubMaster(['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2',
-                            'carControl'], poll='driverStateV2')
+                            'carControl', 'carStateSP'], poll='driverStateV2',
+                           ignore_alive=['carStateSP'], ignore_avg_freq=['carStateSP'], ignore_valid=['carStateSP'])
 
   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
   demo_mode=False

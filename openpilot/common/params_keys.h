@@ -50,6 +50,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"GithubSshKeys", {PERSISTENT | BACKUP, STRING}},
     {"GithubUsername", {PERSISTENT | BACKUP, STRING}},
     {"GitRemote", {PERSISTENT, STRING}},
+    // i6n Phase 142 (log-8): last good GNSS fix (UTC time + position) for pigeond's boot-time assist. On the device only:
+    // DONT_LOG keeps the owner's position out of every route's initData params, and it is not BACKUP (sunnylink).
+    {"GnssLastFix", {PERSISTENT | DONT_LOG, JSON}},
     {"GsmApn", {PERSISTENT | BACKUP, STRING}},
     {"GsmMetered", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"GsmRoaming", {PERSISTENT | BACKUP, BOOL}},

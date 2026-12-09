@@ -1811,16 +1811,6 @@
               "title": "Enable SSH"
             },
             {
-              "key": "JoystickDebugMode",
-              "widget": "toggle",
-              "title": "Joystick Debug Mode",
-              "enablement": [
-                {
-                  "type": "offroad_only"
-                }
-              ]
-            },
-            {
               "key": "AlphaLongitudinalEnabled",
               "widget": "toggle",
               "needs_onroad_cycle": true,

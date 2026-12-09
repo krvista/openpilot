@@ -32,6 +32,13 @@ DESCRIPTIONS = {
 }
 
 
+# i6n Phase 142 (settings-3, owner decision): joystick debug mode cannot be enabled on this fork (process_config ignores
+# JoystickDebugMode; manager removes it at start): toggle hidden. Longitudinal maneuver mode needs openpilot longitudinal,
+# which this car does not use: hidden too. Kill: JOYSTICK_TOGGLE_HIDDEN / LONG_MANEUVER_TOGGLE_HIDDEN = False.
+JOYSTICK_TOGGLE_HIDDEN = True
+LONG_MANEUVER_TOGGLE_HIDDEN = True
+
+
 class DeveloperLayout(Widget):
   def __init__(self):
     super().__init__()
@@ -123,6 +130,12 @@ class DeveloperLayout(Widget):
     # TODO: we can do an onroad cycle, but alpha long toggle requires a deinit function to re-enable radar and not fault
     for item in (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle):
       item.set_visible(not self._is_release)
+    if JOYSTICK_TOGGLE_HIDDEN:   # Phase 142 (settings-3)
+      self._joystick_toggle.set_visible(False)
+      self._params.remove("JoystickDebugMode")
+    if LONG_MANEUVER_TOGGLE_HIDDEN:
+      self._long_maneuver_toggle.set_visible(False)
+      self._params.remove("LongitudinalManeuverMode")
 
     # CP gating
     if ui_state.CP is not None:
@@ -167,6 +180,9 @@ class DeveloperLayout(Widget):
     self._params.put_bool("SshEnabled", state, block=True)
 
   def _on_joystick_debug_mode(self, state: bool):
+    if JOYSTICK_TOGGLE_HIDDEN:   # Phase 142: never writes True
+      state = False
+      self._joystick_toggle.action_item.set_state(False)
     self._params.put_bool("JoystickDebugMode", state, block=True)
     self._params.put_bool("LongitudinalManeuverMode", False, block=True)
     self._long_maneuver_toggle.action_item.set_state(False)
@@ -174,6 +190,9 @@ class DeveloperLayout(Widget):
     self._lat_maneuver_toggle.action_item.set_state(False)
 
   def _on_long_maneuver_mode(self, state: bool):
+    if LONG_MANEUVER_TOGGLE_HIDDEN:   # Phase 142
+      state = False
+      self._long_maneuver_toggle.action_item.set_state(False)
     self._params.put_bool("LongitudinalManeuverMode", state, block=True)
     self._params.put_bool("JoystickDebugMode", False, block=True)
     self._joystick_toggle.action_item.set_state(False)

@@ -13,6 +13,7 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import system_time_valid
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
@@ -34,6 +35,26 @@ IGNORED_SAFETY_MODES = (structs.CarParams.SafetyModel.silent, structs.CarParams.
 GW_SOLO_LFA_ACTIVE = (1 << 4) | (1 << 2)   # carStateSP.gatewayFlags: GW_SOLO | GW_LFA_ACTIVE (opendbc hyundai carcontroller.py)
 GW_SOLO_FOLLOW = (1 << 4) | (1 << 6)       # GW_SOLO | GW_FOLLOW: the follow band holds the request on the wheel (icon 2 / 3)
 PAUSED_WHILE_FOLLOW_BAND = True            # Phase 75k kill switch for the follow-band term
+# Phase 142 (log-8): the boot-time GNSS assist (pigeond) can bring the first fix forward. 'No GPS fix yet since start' is a
+# parking-latch signature (Phase 76) that arms the latch ~3 s after the car controller starts at a departure (route
+# logs: 8-12 s into the route on all 7 GPS-only departures b0-cd). So that an earlier fix can never remove a latch that
+# today arms on it, gpsFixSeen only latches on a frame with a fix once more than GPS_FIX_SEEN_MIN_FRAMES controlsd frames
+# have passed since start (a fix before that counts on the first frame with a fix after it). On every recorded route
+# this changes nothing (the latch armed before the first fix, or on P / R / 300 deg). It can only keep the latch's
+# signature on longer: no steering authority is added. Kill: GPS_FIX_SEEN_MIN_FRAMES = 0 (HEAD).
+# The guard only applies when the assist could have run for this start: pigeond sends it only while the system clock is
+# invalid (a cold boot), so the guard is armed only if the clock is invalid when controlsd starts. On a start with a
+# valid clock (an OnroadCycleRequested cycle, e.g. the stock-LFA-capture toggle, or a manager / controlsd restart
+# mid-drive) a fix counts on its first frame, exactly as HEAD, so no extra GPS-only latch arm on a warm restart.
+GPS_FIX_SEEN_MIN_FRAMES = 1500             # 15 s at 100 Hz
+
+
+def gps_fix_guard_frames() -> int:
+  """Phase 142: GPS_FIX_SEEN_MIN_FRAMES when the clock is invalid now (the GNSS assist can run), else 0 (HEAD)"""
+  try:
+    return GPS_FIX_SEEN_MIN_FRAMES if not system_time_valid() else 0
+  except Exception:  # cannot tell: keep the guard (it can only keep the latch signature on longer)
+    return GPS_FIX_SEEN_MIN_FRAMES
 
 
 def _fresh(sm, service: str) -> bool:
@@ -58,6 +79,8 @@ class ControlsExt(ModelStateBase):
     self.sm_services_ext = ['radarState', 'selfdriveStateSP', 'pandaStates', 'carStateSP',   # Phase 75: + pandaStates, carStateSP
                             'gpsLocationExternal']                                        # Phase 76
     self._gps_fix_seen = False
+    self._gps_frames = 0                   # Phase 142: controlsd frames since start (capped)
+    self._gps_fix_guard = gps_fix_guard_frames()   # Phase 142: 1500 on a cold boot (clock invalid), else 0
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):
@@ -147,6 +170,18 @@ class ControlsExt(ModelStateBase):
     _lead.radar = src.radar
     _lead.radarTrackId = src.radarTrackId
 
+  def update_gps_fix_seen(self, sm) -> bool:
+    """Phase 76: latched 'GPS has had a fix since start'; Phase 142: on a start with an invalid clock a fix counts only
+    once more than GPS_FIX_SEEN_MIN_FRAMES frames (calls) have passed since start. Call once per controlsd frame."""
+    self._gps_frames = min(getattr(self, '_gps_frames', 0) + 1, 10**9)
+    try:
+      if (sm.seen['gpsLocationExternal'] and sm['gpsLocationExternal'].hasFix
+          and self._gps_frames > getattr(self, '_gps_fix_guard', GPS_FIX_SEEN_MIN_FRAMES)):
+        self._gps_fix_seen = True
+    except Exception:  # a missing service leaves the signature on until the latch's own exits
+      pass
+    return bool(getattr(self, '_gps_fix_seen', False))
+
   def state_control_ext(self, sm: messaging.SubMaster) -> custom.CarControlSP:
     CC_SP = custom.CarControlSP.new_message()
 
@@ -180,12 +215,7 @@ class ControlsExt(ModelStateBase):
     CC_SP.latGranted = self.get_lat_granted(sm)
 
     # Phase 76: latched 'GPS has had a fix since start' for the parking-mode signature
-    try:
-      if sm.seen['gpsLocationExternal'] and sm['gpsLocationExternal'].hasFix:
-        self._gps_fix_seen = True
-    except Exception:  # noqa: BLE001 - a missing service leaves the signature on until the latch's own exits
-      pass
-    CC_SP.gpsFixSeen = bool(getattr(self, '_gps_fix_seen', False))
+    CC_SP.gpsFixSeen = ControlsExt.update_gps_fix_seen(self, sm)   # explicit: also on a bare test stand-in for self
 
     # Phase 106: how far the car controller may move its wire off the request toward the wheel (controlsd.py PRESS_*)
     fade = float(getattr(self, 'press_fade_deg', 0.0))

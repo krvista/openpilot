@@ -520,6 +520,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   mdpsZeroOffsetDeg @12 :Float32;
   mdpsZeroOffsetN @13 :UInt32;
   mdpsZeroOffsetValid @14 :Bool;
+  # i6n Phase 142 (ui-6): the car controller's rain-mode weight rain_w (0 dry .. 1 full rain; wiper-driven, Phase 37a /
+  # 133), mirrored by card.py. Display only: the mici onroad UI draws a droplet next to the steering icon while it is > 0.
+  rainWeight @15 :Float32;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

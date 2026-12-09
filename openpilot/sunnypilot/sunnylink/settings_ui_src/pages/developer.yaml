@@ -23,11 +23,6 @@ sections:
     widget: toggle
     blocked: true
     title: Enable SSH
-  - key: JoystickDebugMode
-    widget: toggle
-    title: Joystick Debug Mode
-    enablement:
-    - $ref: '#/macros/offroad'
   - key: AlphaLongitudinalEnabled
     widget: toggle
     needs_onroad_cycle: true

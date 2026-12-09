@@ -17,6 +17,25 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 def to_percent(v):
   return int(min(max(v * 100., 0.), 100.))
 
+# i6n Phase 142 (dm-6, owner decision): under the wheeltouch policy only (no face / model uncertain), the car's capacitive
+# hands-on-detection (carStateSP.handFlags HAND_HOD: HOD state 1-4 touch / grip, set by card.py) counts as a driver
+# response, exactly like carState.steeringPressed. On this car a steeringPressed needs ~350 Nm (also yielding the
+# steering), so a resting hand never cleared 'Touch Steering Wheel'. carStateSP must be alive, valid and seen; anything
+# else (missing service, old logs, stale) reads as no hand. Under the vision policy nothing changes. Alert policy only:
+# no steering path reads this. Kill: DM_HOD_TOUCH = False.
+DM_HOD_TOUCH = True
+HAND_HOD = 4   # carStateSP.handFlags bit (selfdrive/car/card.py; controlsd.HAND_HOD)
+
+
+def hod_hand_on(sm) -> bool:
+  """the car's capacitive HOD reports a hand, from a fresh and valid carStateSP; False when missing / stale / invalid"""
+  try:
+    if not (sm.alive['carStateSP'] and sm.valid['carStateSP'] and sm.seen['carStateSP']):
+      return False
+    return bool(int(sm['carStateSP'].handFlags) & HAND_HOD)
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return False
+
 # ******************************************************************************************
 #  NOTE: To fork maintainers.
 #  Disabling or nerfing safety features will get you and your users banned from our servers.
@@ -458,6 +477,10 @@ class DriverMonitoring:
       demo_mode=demo,
       steering_angle_deg=steering_angle_deg,
     )
+
+    # Phase 142 (dm-6): HOD touch is a response under the wheeltouch policy only (the policy was just set above)
+    if DM_HOD_TOUCH and not demo and self.active_policy == MonitoringPolicy.wheeltouch and hod_hand_on(sm):
+      driver_engaged = True
 
     # Update distraction events
     self._update_events(

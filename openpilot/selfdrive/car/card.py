@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import os
 import time
 import threading
@@ -268,6 +269,9 @@ class Car:
     _b, _n, _ok = getattr(self.CI.CS, 'mdps_zero', (0.0, 0, False))
     CS_SP.mdpsZeroOffsetDeg, CS_SP.mdpsZeroOffsetN = float(_b), max(0, min(int(_n), 2 ** 32 - 1))
     CS_SP.mdpsZeroOffsetValid = bool(_ok)
+    # i6n Phase 142 (ui-6): the rain-mode weight of the last control step, for the UI droplet (display only)
+    _rw = float(getattr(self.CI.CC, 'rain_w', 0.0) or 0.0)
+    CS_SP.rainWeight = min(1.0, max(0.0, _rw)) if math.isfinite(_rw) else 0.0
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

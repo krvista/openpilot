@@ -20,6 +20,36 @@ CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 
+# i6n Phase 142 (ui-6, owner decision): a small droplet next to the steering wheel icon while the car controller's rain
+# mode is on (carStateSP.rainWeight > 0, wiper-driven Phase 37a / 133: lower gains and climb rates). Its opacity follows
+# the weight (and the wheel icon's own fade). Display only. A missing / stale / invalid carStateSP or an old log without
+# the field reads 0 (no droplet). Kill: RAIN_DROPLET_SHOWN = False.
+RAIN_DROPLET_SHOWN = True
+RAIN_DROPLET_MIN_W = 0.02        # below this the droplet is not drawn (the weight decays exponentially toward 0)
+RAIN_DROPLET_RADIUS = 9          # px, the round part
+RAIN_DROPLET_SPACING = 12        # px between the wheel icon and the droplet
+RAIN_DROPLET_COLOR = (110, 185, 255)
+
+
+def rain_weight(sm) -> float:
+  """carStateSP.rainWeight clamped to 0..1; 0 when carStateSP is missing, stale, invalid or has no such field."""
+  try:
+    if not (sm.alive['carStateSP'] and sm.valid['carStateSP']):
+      return 0.0
+    w = float(getattr(sm['carStateSP'], 'rainWeight', 0.0))
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return 0.0
+  if not math.isfinite(w):
+    return 0.0
+  return min(1.0, max(0.0, w))
+
+
+def rain_droplet_alpha(w: float, wheel_alpha: float) -> int:
+  """0..255 opacity of the droplet for rain weight w and the wheel icon's alpha (0..255); 0 = not drawn"""
+  if not RAIN_DROPLET_SHOWN or not (w >= RAIN_DROPLET_MIN_W):
+    return 0
+  return int(max(0.0, min(255.0, (0.35 + 0.65 * w) * wheel_alpha)))
+
 
 @dataclass(frozen=True)
 class FontSizes:
@@ -268,12 +298,34 @@ class HudRenderer(Widget):
     color = rl.Color(255, 255, 255, int(self._wheel_alpha_filter.x))
     rl.draw_texture_pro(wheel_txt, src_rect, dest_rect, origin, rotation, color)
 
+    droplet_x = pos_x + wheel_txt.width / 2 + RAIN_DROPLET_SPACING + RAIN_DROPLET_RADIUS
     if self._show_wheel_critical:
       # Draw exclamation point icon
       EXCLAMATION_POINT_SPACING = 10
       exclamation_pos_x = pos_x - self._txt_exclamation_point.width / 2 + wheel_txt.width / 2 + EXCLAMATION_POINT_SPACING
       exclamation_pos_y = pos_y - self._txt_exclamation_point.height / 2
       rl.draw_texture_ex(self._txt_exclamation_point, rl.Vector2(exclamation_pos_x, exclamation_pos_y), 0.0, 1.0, rl.WHITE)
+      droplet_x += self._txt_exclamation_point.width + EXCLAMATION_POINT_SPACING
+
+    self._draw_rain_droplet(droplet_x, pos_y, rain_droplet_alpha(rain_weight(ui_state.sm), self._wheel_alpha_filter.x))
+
+  @staticmethod
+  def _draw_rain_droplet(cx: float, cy: float, alpha: int) -> None:
+    """Phase 142 (ui-6): a droplet (round bottom, pointed top) centred at (cx, cy); nothing when alpha is 0"""
+    if alpha <= 0:
+      return
+    r = RAIN_DROPLET_RADIUS
+    color = rl.Color(*RAIN_DROPLET_COLOR, alpha)
+    ccy = cy + 0.3 * r                                  # centre of the round part
+    # the tip 1.5 r above that centre; the sides touch the circle at +-(0.745 r, -0.667 r) (-41.8 / 221.8 deg). The
+    # kite tip / tangents / centre plus the lower sector between the tangents tile the shape without overlap, so a
+    # translucent droplet has one even opacity.
+    tip = rl.Vector2(cx, ccy - 1.5 * r)
+    left, right = rl.Vector2(cx - 0.745 * r, ccy - 0.667 * r), rl.Vector2(cx + 0.745 * r, ccy - 0.667 * r)
+    centre = rl.Vector2(cx, ccy)
+    rl.draw_triangle(tip, left, right, color)
+    rl.draw_triangle(right, left, centre, color)
+    rl.draw_circle_sector(centre, r, -41.8, 221.8, 24, color)
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""

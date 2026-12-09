@@ -38,20 +38,37 @@ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
     params.put_bool("UbloxAvailable", use_ublox, block=True)
   return started and use_ublox
 
+# i6n Phase 142 (settings-3, owner decision): joystick debug mode cannot be enabled on this fork. joystickd + joystick_control
+# would replace controlsd, bypassing every fork lateral gate (MADS, yield / anchor states, model-fault hold), and that path
+# was never tested here. The param is ignored even when set (ssh, sunnylink, a stale file): controlsd always runs and
+# joystickd only runs for notCar (comma body), as upstream. manager_init also removes the param. Kill (restore upstream):
+# JOYSTICK_DEBUG_DISABLED = False.
+JOYSTICK_DEBUG_DISABLED = True
+
+def joystick_debug_requested(params: Params) -> bool:
+  return (not JOYSTICK_DEBUG_DISABLED) and params.get_bool("JoystickDebugMode")
+
 def joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return started and params.get_bool("JoystickDebugMode")
+  return started and joystick_debug_requested(params)
 
 def not_joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return started and not params.get_bool("JoystickDebugMode")
+  return started and not joystick_debug_requested(params)
+
+# i6n Phase 142 (settings-3 follow-up): the longitudinal maneuver test replaces plannerd with maneuversd. Upstream only
+# checks the param, so with the param set (ssh / sunnylink) and NO openpilot longitudinal, plannerd would stop and an
+# empty driverAssistance (no lane-departure curvature hold) plus a synthetic longitudinalPlan would be published. Gate it
+# on openpilot longitudinal so it really is inert on this car (stock SCC); with op long it behaves as upstream.
+def long_maneuver_requested(params: Params, CP: car.CarParams) -> bool:
+  return bool(CP.openpilotLongitudinalControl) and params.get_bool("LongitudinalManeuverMode")
 
 def long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return started and params.get_bool("LongitudinalManeuverMode")
+  return started and long_maneuver_requested(params, CP)
 
 def lat_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("LateralManeuverMode")
 
 def not_long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return started and not params.get_bool("LongitudinalManeuverMode")
+  return started and not long_maneuver_requested(params, CP)
 
 def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()

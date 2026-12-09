@@ -55,6 +55,13 @@ STOCK_LFA_CAPTURE_TEXT_OFFROAD = {False: "next drive only: factory LFA steers, l
 # dropped. Kill: LAT_MANEUVER_TOGGLE_HIDDEN = False.
 LAT_MANEUVER_TOGGLE_HIDDEN = True
 
+# Phase 142 (settings-3, owner decision): "joystick debug mode" cannot be enabled on this fork (process_config ignores
+# JoystickDebugMode; manager removes it at start), so its toggle is hidden and the param dropped. "longitudinal maneuver
+# mode" is hidden too: it needs openpilot longitudinal, which this car does not use (the toggle was already disabled).
+# Kill: JOYSTICK_TOGGLE_HIDDEN / LONG_MANEUVER_TOGGLE_HIDDEN = False.
+JOYSTICK_TOGGLE_HIDDEN = True
+LONG_MANEUVER_TOGGLE_HIDDEN = True
+
 
 class DeveloperLayoutMici(NavScroller):
   def __init__(self):
@@ -156,6 +163,12 @@ class DeveloperLayoutMici(NavScroller):
     if LAT_MANEUVER_TOGGLE_HIDDEN:   # Phase 141 (settings-2)
       self._lat_maneuver_toggle.set_visible(False)
       ui_state.params.remove("LateralManeuverMode")
+    if JOYSTICK_TOGGLE_HIDDEN:   # Phase 142 (settings-3)
+      self._joystick_toggle.set_visible(False)
+      ui_state.params.remove("JoystickDebugMode")
+    if LONG_MANEUVER_TOGGLE_HIDDEN:
+      self._long_maneuver_toggle.set_visible(False)
+      ui_state.params.remove("LongitudinalManeuverMode")
 
     # Disable toggles that require offroad
     for item in onroad_blocked_toggles:
@@ -257,6 +270,9 @@ class DeveloperLayoutMici(NavScroller):
     ui_state.params.put_bool("QuickBootAuto", state, block=True)  # Phase 138 (audit boot-4): "off" must survive the next boot
 
   def _on_joystick_debug_mode(self, state: bool):
+    if JOYSTICK_TOGGLE_HIDDEN:   # Phase 142: never writes True (the toggle is hidden; this guards a stray callback)
+      state = False
+      self._joystick_toggle.set_checked(False)
     ui_state.params.put_bool("JoystickDebugMode", state, block=True)
     ui_state.params.put_bool("LongitudinalManeuverMode", False, block=True)
     self._long_maneuver_toggle.set_checked(False)
@@ -264,6 +280,9 @@ class DeveloperLayoutMici(NavScroller):
     self._lat_maneuver_toggle.set_checked(False)
 
   def _on_long_maneuver_mode(self, state: bool):
+    if LONG_MANEUVER_TOGGLE_HIDDEN:   # Phase 142
+      state = False
+      self._long_maneuver_toggle.set_checked(False)
     ui_state.params.put_bool("LongitudinalManeuverMode", state, block=True)
     ui_state.params.put_bool("JoystickDebugMode", False, block=True)
     self._joystick_toggle.set_checked(False)

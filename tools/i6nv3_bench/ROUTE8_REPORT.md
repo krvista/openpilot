@@ -6322,3 +6322,63 @@ settings-5 에서 갈라진 질문도 남는다. 오프로드에서 캡처를 �
 - power-4: log-3 과 같은 대상이다. 비차단 쓰기라 멈춤 원인은 아니다(바뀔 때만 쓰기는 log-3 으로 적용).
 - dm-3: saveParams 는 인증된 백엔드 기능이다. 원격 파라미터 쓰기 차단 목록 확장은 선택 사항이다.
 - dm-5: DM 이 Steering Paused 중에도 계속 세는 것은 상류 의도다. 일시정지 프레임에서 DM 알림이 난 적이 없다.
+
+
+## §167 주행 외 감사 소유자 결정 적용 (t191)
+
+**배경.** §166(t190)의 B 제안 5 건과 질문 1 건에 대한 소유자 결정을 Phase 142 로 적용했다. 작업 트리는 t191(2027e019e, 커밋 없음)이고 근거 제안서는 `nondriving_proposals_141.md` 다. 조향·종방향 명령은 바꾸지 않았다. 단, log-8 은 GPS 로 걸리는 주차 모드의 시점에 닿을 수 있어 아래에 따로 정량화했다.
+
+**소유자 결정.**
+
+| id | 결정 |
+|---|---|
+| settings-3 (조이스틱 디버그) | 아예 켤 수 없게 비활성화 |
+| log-8 (GNSS 보조) | 마지막 GPS 시각과 위치를 저장해 다음 부팅에 보조로 사용 |
+| dm-6 (DM 의 HOD) | 제안대로 — wheeltouch 정책에서 HOD 손을 운전자 응답으로 |
+| log-7 (Sentry) | 데이터 전송 기본 꺼짐, 별도 스위치 없음 |
+| ui-6 (비 표시) | 제안대로 물방울 아이콘 |
+| 질문: 오프로드 순정 LFA 캡처 | 지금 그대로 — 변경 없음 |
+
+**변경.**
+
+| id | 수정 | 킬 |
+|---|---|---|
+| settings-3 | process_config 가 JoystickDebugMode 를 무시(차량에서는 controlsd 항상, joystickd·joystick_control 시작 안 함, notCar 는 상류대로). manager_init 이 JoystickDebugMode·LongitudinalManeuverMode 삭제. mici·큰 UI(sunnypilot 포함) 개발자 토글 두 개 숨김(콜백은 False 만 씀). sunnylink 원격 설정에서 조이스틱 토글 제거(developer.yaml → settings_ui.json 재생성). 종방향 기동 모드는 process_config 에서 op 종방향일 때만 따름(순정 SCC 인 이 차에서는 plannerd 만, maneuversd 안 돎) | JOYSTICK_DEBUG_DISABLED, JOYSTICK_TOGGLE_HIDDEN, LONG_MANEUVER_TOGGLE_HIDDEN |
+| log-8 | pigeond 가 좋은 측위(수평 ≤50 m 등)의 UTC 시각·위도·경도·타원체 고도·정확도를 GnssLastFix(PERSISTENT·DONT_LOG·JSON)에 저장 — 첫 좋은 측위, 이후 60 s 이상 간격. 시계가 무효인 부팅에서만 알마낙 복원 직후 UBX-MGA-INI-TIME_UTC(저장 시각+65535 s, tAccS 65535 s → 저장 후 약 36 h 창)·UBX-MGA-INI-POS_LLH(posAcc 100 km) 송신, ACK 대기 각 0.5 s, 하나가 실패해도 다른 하나는 보냄, 손상·없음이면 보내지 않음. sunnylinkd 원격 읽기·쓰기에서 제외. controlsd_ext 는 시계 무효로 시작한 부팅에서만 gpsFixSeen 을 15 s(1500 프레임) 뒤 측위 프레임에서 래치 | GNSS_ASSIST_SAVED, GPS_FIX_SEEN_MIN_FRAMES = 0 |
+| dm-6 | wheeltouch 정책에서만 carStateSP.handFlags HOD 비트(신선·유효)를 steeringPressed 와 같은 응답으로. carStateSP 는 ignore 구독(없어도 DM invalid 아님) | DM_HOD_TOUCH |
+| log-7 | sentry.init·전송 없음(로컬 cloudlog·crash 파일·tombstone 사본 유지, init 은 True). 파라미터·UI 없음 | SENTRY_REPORTING_ENABLED (모듈 상수) |
+| ui-6 | CarStateSP.rainWeight(@15) 추가(card.py 가 rain_w 를 0..1 로 복사). mici 핸들 아이콘 오른쪽에 물방울, 불투명도 (0.35+0.65·w)×아이콘 알파, 0.02 미만·필드 없음·끊김이면 안 그림. 표시만 | RAIN_DROPLET_SHOWN |
+
+UBX 이유: 이 기기는 RTC 백업이 없어 시동마다 시계가 무효로 시작한다. 저장 시각은 '적어도 이 시각 이후'라는 하한일 뿐이라(주차 기간을 모름) tAccS 를 필드 최대값(18.2 h)으로 두고 중심을 저장 시각+18.2 h 로 옮겨 [저장, 저장+36.4 h] 를 덮었다(장보기·하룻밤·근무일). 위치는 주차 중 움직이지 않으므로 100 km 로 넉넉히 잡았다.
+
+**검증.**
+- phase_tests 전체: 1836 통과, 실패 0, 경고 1(기존), 490 s (`/home/user/dl/z/t191/suite_final.log`). test_phase142.py 75 건 통과. 1 차 구현 1830 통과, 검증 단계 1830 통과(`verify/suite_verify.log`).
+- 패치: `/home/user/dl/z/t191/patch.diff` (19 파일, +1130/−40, CHANGELOG·STEERING_RULES 포함).
+- UBX 두 메시지를 독립 파서(pyubx2 1.4.2, 체크섬 검증)로 디코드: 필드·단위·길이(24/20)·체크섬이 u-blox M8 프로토콜과 일치.
+- 손상·누락 파라미터 15 경우 모두 예외 없이 None, 수신기 무응답 시 0.50 s 뒤 포기·init 재실행 없음.
+- 저장 빈도: 1 시간 시뮬에서 58 회, 첫 좋은 측위에서 첫 저장, 간격 ≥60 s.
+- DM(wheeltouch, 얼굴 없음): HOD 손이면 최대 경고 0·awareness 1.0, 손 없음·끊김·invalid·다른 비트·킬이면 HEAD 와 같은 최대 경고 3. vision 정책은 HOD 유무와 무관하게 동일. 상류 test_monitoring 20/20 통과(파라미터 shim).
+- Sentry: 접근하면 실패하는 SDK 대역으로 모든 진입점이 SDK 를 건드리지 않음, 로컬 기록은 남음.
+- 물방울: raylib 6.2(Xvfb)로 실제 그리기 함수 렌더 — 알파 255·128 에서 균일한 색, 알파 0 이면 안 그림(`verify/droplet.png`). 예전 스키마 메시지는 rainWeight 0.0.
+- ruff 깨끗, params.cc clang++ -fsyntax-only 깨끗, capnp compile(log·custom·deprecated) 통과. system/ubloxd/tests/test_pigeond.py 는 하드웨어 전용이라 돌리지 않음.
+- 리뷰 2 회, 최종 판정 둘 다 ship. 리뷰에서 고친 점: 종방향 기동 모드가 op 종방향 없이도 프로세스 선택을 바꾸던 문제(이제 op long 일 때만), 15 s 보호가 시계 유효한 재시작에도 걸리던 문제(콜드 부팅만), 시각 메시지 타임아웃이 위치 메시지를 빠뜨리던 문제, sunnylink 원격 읽기로 위치가 나갈 수 있던 문제.
+
+**GPS 시점 영향 (log-8).** n3 29 route(`/home/user/dl/z/t191/gps_latch.py`, 검증 `verify/scripts`).
+- GPS 를 쓰는 곳: 주차 모드 'GPS 미수신' 조건(controlsd_ext gpsFixSeen → carcontroller, 101a)만 조향과 관련. timed(시계 설정이 빨라짐), pigeond 알마낙 저장·AssistNow, hardwared 위치·개발자 화면·mapd 는 표시·기록만. selfdrived 의 GPS 검사는 측위가 아니라 메시지 주기를 본다.
+- 현재 첫 측위: 시작 후 3–327 s(보통 100–215 s). 출발 때 주차 모드가 걸린 25 route 모두 7–12 s 에 걸림. 그중 GPS 미수신만으로 걸린 것(P·R·300° 없음)은 9 건(b1·b6·bc·c3·c4·c6·c9·ca·cd), 첫 측위 전.
+- 보호 없이 첫 측위가 10 s 안으로 빨라지면 9 건 모두 주차 모드가 걸리지 않았을 것 — 주차 모드는 조향을 대기시키므로 권한 증가. 그래서 콜드 부팅 15 s 보호를 넣었다. 보호 후: 기록된 걸림은 모두 유지(보호 끝 약 3 s 전에 걸림), 측위는 걸린 주차 모드를 풀지 않으며, 측위가 있는 프레임에서만 래치(strict 프레임 규칙 유지). 남는 차이는 300 m 안에서 일찍 풀렸다가 GPS 조건만으로 다시 걸리는 경우로, 데이터에서 0 회.
+- 여유를 더 원하면 GPS_FIX_SEEN_MIN_FRAMES 를 2000–3000 으로 올릴 수 있다(주차 모드를 더 오래 유지할 수만 있음).
+- 첫 측위 단축 폭은 측정하지 않았다(실차 필요).
+
+**질문(오프로드 순정 LFA 캡처).** 소유자 결정대로 현재 동작(141 settings-5: 오프로드에서 'next drive only', 재시작 요청 없음)을 그대로 둔다. 코드 변경 없음.
+
+**그대로 켜져 있는 외부 전송(목록만, 변경 없음).** comma: athenad, uploader(crash/ 포함), statsd, registration, pigeond AssistNow 다운로드. sunnylink: sunnylinkd, registration, statsd_sp, backup_manager(BACKUP 파라미터), sunnylink_uploader(켜져 있고 비계량망일 때). 기타: updated(git fetch), mapd_installer(sentry.io 연결 확인 포함), copyparty(로컬망 8080).
+
+**범위 밖 참고(변경 없음).** LateralManeuverMode 는 sunnylink Test Maneuvers 페이지와 큰 UI 에서 아직 켤 수 있다. 상류 LastGPSPosition·LastGPSPositionLLK 는 DONT_LOG 가 아니어서 initData 와 sunnylink 읽기에 나갈 수 있다.
+
+**실차 확인.**
+- 시동 직후 첫 측위 시각(gpsLocationExternal.hasFix 첫 프레임)을 HEAD 의 100–330 s 와 비교. 특히 36 h 넘게 세워둔 뒤(주말) 첫 주행에서 더 늦으면 GNSS_ASSIST_SAVED = False.
+- 출발 때 주차 모드가 예전처럼 걸리는지('Steering Paused: Parking Mode'), 특히 P·R 없이 나가는 경우.
+- 와이퍼를 5 초 넘게 켜면 핸들 아이콘 옆 물방울이 보이고, 끄고 약 60–70 초 뒤 사라지는지.
+- 얼굴이 안 보이는 상태(wheeltouch)에서 핸들에 손만 얹어도 DM 경고가 풀리는지.
+- 개발자 화면에 조이스틱·종방향 기동 토글이 없는지.

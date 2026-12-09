@@ -16,7 +16,7 @@ from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
-from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.process_config import managed_processes, JOYSTICK_DEBUG_DISABLED
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -38,6 +38,12 @@ def manager_init() -> None:
   params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
   params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
   params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
+  # i6n Phase 142 (settings-3): joystick debug mode is disabled on this fork (process_config ignores the param anyway);
+  # drop it explicitly so no flag outlives a boot even if its CLEAR_ON_MANAGER_START flag changes upstream
+  if JOYSTICK_DEBUG_DISABLED:
+    params.remove("JoystickDebugMode")
+  # the maneuver test toggles are hidden in both UIs; never carry the flag across a boot
+  params.remove("LongitudinalManeuverMode")
   # if build_metadata.release_channel:
   #   params.clear_all(ParamKeyFlag.DEVELOPMENT_ONLY)
 

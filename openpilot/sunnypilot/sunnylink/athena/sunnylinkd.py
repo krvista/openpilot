@@ -61,6 +61,13 @@ BLOCKED_PARAMS = {
   "HasAcceptedTermsSP",
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
+  "GnssLastFix",           # i6n Phase 142: device-written GNSS assist fix (a remote value would mislead the receiver)
+}
+
+# i6n Phase 142: parameters that are never returned remotely (getParams / getParamsAllKeys). GnssLastFix holds the
+# owner's last GPS position for the boot-time GNSS assist; it stays on the device.
+READ_BLOCKED_PARAMS = {
+  "GnssLastFix",
 }
 
 
@@ -172,7 +179,7 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  return keys
+  return [k for k in keys if k not in READ_BLOCKED_PARAMS]
 
 
 @dispatcher.add_method
@@ -213,7 +220,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
       ParamKeyType.BYTES.value: b"",
     }
 
-    param_keys_validated = [key for key in params_keys if key in available_keys]
+    param_keys_validated = [key for key in params_keys if key in available_keys and key not in READ_BLOCKED_PARAMS]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
     for key in param_keys_validated:
       value = get_param_as_byte(key)
