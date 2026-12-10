@@ -48,6 +48,14 @@ MAX_FRACTION = 0.5          # of the model's own lateral accel
 MIN_LANE_PROB = 0.7
 LANE_WIDTH = (2.7, 4.3)     # m
 TAU = 0.5                   # s, smoothing of the correction
+# Yield to the driver. All 35 WK2 routes (81-a4, 6.6 h lateral): in 125 curve presses where the driver steered
+# inward the correction kept pushing outward (median 0.09, p75 0.26 m/s^2) and after release took the car from
+# 0.20 to 0.05 m inside within 2.5 s; curve_more_entry was the most common firm override (57 of 262 without a
+# blinker). While the driver presses against it the correction fades out (YIELD_TAU) and comes back over
+# YIELD_RAMP after release. Replayed on those routes: outward push during inward presses 0.109 -> 0.025 m/s^2,
+# hands-off curve centering 0.073 -> 0.070, outward presses (correction ~0, same direction) untouched.
+YIELD_TAU = 0.3             # s
+YIELD_RAMP = 2.0            # s, 0 -> 1 after release
 PARAM = "CurveLaneCentering"
 
 
@@ -93,17 +101,30 @@ class CurveCentering:
     self.lat_accel = 0.0     # filtered outward correction, signed like curvature * v^2
     self.target = 0.0
     self.inside = 0.0        # last measured inside offset of the plan (m, model frame), for logging/tests
+    self.direction = 0.0     # curve direction of the last target, + = right
+    self.gate = 1.0          # 1 = full correction, faded while the driver steers against it
     self.alpha = DT_CTRL / (TAU + DT_CTRL)
+    self.yield_alpha = DT_CTRL / (YIELD_TAU + DT_CTRL)
 
   def reset(self):
     self.lat_accel = 0.0
     self.target = 0.0
+    self.direction = 0.0
+    self.gate = 1.0
+
+  def _driver_opposes(self, CS) -> bool:
+    # steeringTorque has the opposite sign of curvature: the driver steers right (+ curvature) with - torque
+    if not CS.steeringPressed:
+      return False
+    torque = CS.steeringTorque
+    return torque * self.lat_accel > 0. or torque * self.target > 0. or torque * self.direction < 0.
 
   def set_camera_offset(self, camera_offset: float):
     self.camera_offset = float(camera_offset)
 
   def _target(self, model, CS) -> float:
     v = CS.vEgo
+    self.direction = 0.0
     if v < MIN_SPEED or CS.leftBlinker or CS.rightBlinker or model.meta.laneChangeState != LaneChangeState.off:
       return 0.0
 
@@ -122,6 +143,7 @@ class CurveCentering:
     if curve <= 0.:
       return 0.0
     direction = 1. if model_lat_accel > 0 else -1.  # + = right, as curvature and model y
+    self.direction = direction
 
     # lane-centre offset of the planned path at the lookahead point (+ = right of centre)
     px = np.interp(LOOKAHEAD_T, ModelConstants.T_IDXS, model.position.x)
@@ -164,4 +186,8 @@ class CurveCentering:
         cloudlog.exception("curve centering failed")
         self.target = 0.0
     self.lat_accel += self.alpha * (self.target - self.lat_accel)
-    return self.lat_accel / max(CS.vEgo, MIN_SPEED) ** 2
+    if self._driver_opposes(CS):
+      self.gate -= self.yield_alpha * self.gate
+    else:
+      self.gate = min(1.0, self.gate + DT_CTRL / YIELD_RAMP)
+    return self.gate * self.lat_accel / max(CS.vEgo, MIN_SPEED) ** 2

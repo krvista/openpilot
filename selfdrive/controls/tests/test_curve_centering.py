@@ -169,3 +169,36 @@ class TestCurveCentering:
     cc = CurveCentering()
     assert settle(cc, make_model(25., 1.2, 0.3, car_offset=0.2), make_cs(25.)) < 0.
     assert abs(cc.inside - 0.2) < 0.02
+
+  def _run(self, cc, md, cs, n):
+    k = 0.
+    for i in range(n):
+      k = cc.update(True, md, i % 5 == 0, cs)
+    return k * cs.vEgo ** 2
+
+  def test_yields_to_driver_steering_inward(self):
+    # right-hand curve, car inside: the correction pushes left (-); the driver steers right (- torque) against it
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    full = self._run(cc, md, make_cs(25.), 500)
+    assert full < -0.2
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, -200.
+    assert abs(self._run(cc, md, press, 150)) < 0.1 * abs(full)
+    # back over YIELD_RAMP after release, not at once
+    assert abs(self._run(cc, md, make_cs(25.), 50)) < 0.5 * abs(full)
+    assert abs(self._run(cc, md, make_cs(25.), 200) - full) < 0.01
+
+  def test_driver_steering_outward_keeps_correction(self):
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    full = self._run(cc, md, make_cs(25.), 500)
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, 200.
+    assert abs(self._run(cc, md, press, 150) - full) < 0.01
+
+  def test_inward_press_before_correction_builds(self):
+    # driver turns in while the car is still centred: no correction yet, and none may build while pressed
+    cc = CurveCentering()
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, -200.
+    self._run(cc, make_model(25., 1.2, 0.3, car_offset=0.0), press, 100)
+    assert abs(self._run(cc, make_model(25., 1.2, 0.3), press, 100)) < 0.05
