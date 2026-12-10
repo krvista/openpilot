@@ -1202,7 +1202,7 @@ phase_tests 392(46-1 테스트 3 건 제거), modeld_v2 테스트 99 통과.
 
 **새 로그.** ccnc-drivelog 추가분은 43(07:37 출근, 43 seg)·45(18:42 퇴근, 38 seg)뿐, 44 는 없음. 둘 다 cb10ad78(Phase 49·47 로그 축소·경고 문구), dirty=False, OP Model 10 V3(modeld_tinygrad). 더 오래된 미업로드 주행은 트리에 나타나지 않았다.
 
-**강우 모드(37a) — 정상.** 43: CCNC_WIPER FRONT_WIPER_ON 이 Auto 위치에서 94 % 켜짐(스위치 상태를 반영, 개별 스윕이 아님), 디바운스(ON 5 s / OFF 60 s) 재구성 결과 rain_active 74 s → 2513 s = 주행 중 95.6 %. 주차 전 OFF 뒤 60 s 에 해제. `probes/rain_mode_check.py`.
+**강우 모드(37a) — 정상.** 43: CCNC_WIPER FRONT_WIPER_ON 이 Auto 위치에서 94 % 켜짐(스위치 상태를 반영, 개별 스윕이 아님), 디바운스(ON 5 s / OFF 60 s) 재구성 결과 rain_active 74 s → 2513 s = 주행 중 95.6 %. 주차 전 OFF 뒤 60 s 에 해제. `probes/rain_mode_check.py`. **(§168 정정: "스위치 상태를 반영"은 틀림. 이 비트는 와이퍼 작동 상태라 AUTO 에서 빗물 센서가 닦기를 요청하지 않으면 스위치가 AUTO 인 채로 0 이 된다 — 12-07 cc 비 주행에서 92·195·297 초 꺼짐. 43 의 94 % 는 그 주행에서 와이퍼가 거의 계속 돌았다는 뜻일 뿐이다.)**
 
 **큰 경고음 — 차량의 전방 충돌 경고(FCA), openpilot 아님.** 45 의 openpilot 소리는 'prompt'(사각지대 1, 차로 변경 확인)뿐. 차량 CCNC_0x161 에서 ALERTS_1 = 1("WARNING_ONLY_CAR_CENTER") + SOUNDS_1 = 3("FAST BEEP")이 407 s(13 km/h 제동), 829 s(25), 835 s(27 → 14 km/h 제동), 1248 s(44 km/h) 4 회. 종방향은 순정 SCC 라 op 와 무관한 정상 경고. carState.stockFcw 는 이 신호를 받지 않는다(관찰 항목). `probes/alert_sounds.py`.
 - "TAKE CONTROL IMMEDIATELY / System Lagging"(selfdrivedLagging, 863.8 s): selfdrived 루프가 1 회 120 ms 멈춤(Ratekeeper 100 프레임 평균 > 11.1 ms 에 걸림). 차로 변경 시작 틱과 일치. 소리 없음, 측면 제어 유지(lat 1, tx_active 2), controlsd·card 간격 정상(p99 19 ms). 20 주행 중 1 회. 원인 미확정(ui 가 같은 코어 5, FPS 24 상시). 관찰 항목; 재발 시 ui·selfdrived 코어 분리.

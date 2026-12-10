@@ -673,12 +673,12 @@ def test_ui_6_old_log_field_default():
 
 
 def test_ui_6_alpha(hud, monkeypatch):
-  assert hud.rain_droplet_alpha(0.0, 230) == 0
-  assert hud.rain_droplet_alpha(0.01, 230) == 0
-  assert 0 < hud.rain_droplet_alpha(0.1, 230) < hud.rain_droplet_alpha(1.0, 230) <= 230
-  assert hud.rain_droplet_alpha(1.0, 0) == 0                    # follows the wheel icon's fade
+  # Phase 143 (ui-7): the droplet follows rainActive (full opacity after the 3 s on-blend), no longer the wheel fade;
+  # the details are in test_phase143
+  assert hud.rain_droplet_alpha(False, 1.0) == 0
+  assert 0 < hud.rain_droplet_alpha(True, 0.1) < hud.rain_droplet_alpha(True, 1.0) == 255
   monkeypatch.setattr(hud, "RAIN_DROPLET_SHOWN", False)
-  assert hud.rain_droplet_alpha(1.0, 230) == 0
+  assert hud.rain_droplet_alpha(True, 1.0) == 0
 
 
 def test_ui_6_draw(hud):
@@ -686,7 +686,8 @@ def test_ui_6_draw(hud):
   hud.HudRenderer._draw_rain_droplet(100, 200, 0)
   assert not hud.rl.draw_triangle.called and not hud.rl.draw_circle_sector.called
   hud.HudRenderer._draw_rain_droplet(100, 200, 180)
-  assert hud.rl.draw_triangle.call_count == 2 and hud.rl.draw_circle_sector.call_count == 1
+  # Phase 143: outline + fill (two kites and two sectors) and a highlight
+  assert hud.rl.draw_triangle.call_count == 4 and hud.rl.draw_circle_sector.call_count == 2
   # the round part's centre, radius and the sector between the two tangent points
   c, r, a0, a1, _seg, _col = hud.rl.draw_circle_sector.call_args[0]
   assert r == hud.RAIN_DROPLET_RADIUS and (a0, a1) == (-41.8, 221.8)
@@ -694,7 +695,7 @@ def test_ui_6_draw(hud):
 
 
 def test_ui_6_wheel_draws_droplet(hud, monkeypatch):
-  """_draw_steering_wheel draws the droplet with the weight from carStateSP and nothing when it is missing"""
+  """_draw_steering_wheel draws the droplet from carStateSP and nothing when it is missing (Phase 143: rainActive)"""
   calls = []
   monkeypatch.setattr(hud.HudRenderer, "_draw_rain_droplet", staticmethod(lambda x, y, a: calls.append((x, y, a))))
   me = hud.HudRenderer.__new__(hud.HudRenderer)
@@ -707,8 +708,11 @@ def test_ui_6_wheel_draws_droplet(hud, monkeypatch):
   me._has_blind_spot_detected = lambda: False
   hud.gui_app.sunnypilot_ui = lambda: False
   hud.ui_state.status = object()
+  hud.rl.get_time = lambda: 100.0
   rect = types.SimpleNamespace(x=0, y=0, width=536, height=240)
   for sm, want in ((RainSM(w=1.0), True), (RainSM(sp="missing"), False), (RainSM(sp="nofield"), False)):
+    if "carStateSP" in sm and hasattr(sm["carStateSP"], "rainWeight"):
+      sm["carStateSP"].rainActive = True
     sm["carState"] = types.SimpleNamespace(steeringAngleDeg=0.0)
     hud.ui_state.sm = sm
     calls.clear()

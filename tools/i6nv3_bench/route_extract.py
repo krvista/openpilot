@@ -84,6 +84,12 @@ Saved (carState-rate grid, T relative to the first log message):
   not model_name. models = the model label (model_name, 'default' or '') of every
   initData that has params, in order of first appearance (a route that spans a reboot after a model change).
   Older npz files have none of these fields: read them as unknown ('').
+  v14 (12-10, t192 Phase 143 rain latch): wiper_b18 = the whole CCNC_WIPER byte 18 (bit 0 FRONT_WIPER_ON, the wiper-OPERATING
+  state - 0 in AUTO between rain-sensor demands; bit 6 WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick that re-arms
+  the rain latch; bit 3 never seen), wiper_cnt = byte 2 (a change counter: +1 only when the payload changes); both -1
+  before the first frame. rain_w / rain_act = carStateSP.rainWeight (Phase 142) / rainActive (Phase 143): the car
+  controller's rain weight and flag; logs before those phases read 0 / False - reconstruct them from wiper / wiper_b18
+  with CarController._update_rain. The 5 Hz frames are sample-and-held on the grid, so a 0.3 s bit-6 pulse is kept.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -97,7 +103,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 13
+VERSION = 14
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -255,7 +261,8 @@ class Extractor:
       self.sp.append((t, getattr(m.carStateSP, "steerFlags", 0), getattr(m.carStateSP, "gatewayFlags", 0),
                       getattr(m.carStateSP, "lateralControlPaused", False), getattr(m.carStateSP, "lateralPausedReason", 0),
                       getattr(m.carStateSP, "mdpsZeroOffsetDeg", 0.0), getattr(m.carStateSP, "mdpsZeroOffsetN", 0),
-                      getattr(m.carStateSP, "mdpsZeroOffsetValid", False)))   # v11
+                      getattr(m.carStateSP, "mdpsZeroOffsetValid", False),   # v11
+                      getattr(m.carStateSP, "rainWeight", 0.0), getattr(m.carStateSP, "rainActive", False)))   # v14
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1)))
     elif w == "selfdriveStateSP":
@@ -383,7 +390,7 @@ class Extractor:
         elif c.address == 0x208 and c.src == 1 and len(c.dat) >= 11:
           self.hod.append((t, c.dat[10] & 7))
         elif c.address == 0x35C and c.src == 1 and len(c.dat) >= 19:   # v12 CCNC_WIPER
-          self.wiper.append((t, c.dat[18] & 1))
+          self.wiper.append((t, c.dat[18] & 1, c.dat[18], c.dat[2]))   # v14: + whole byte 18, byte 2 change counter
       if nrej:
         self.rj.append((t, nrej))
     elif w == "sendcan":
@@ -476,6 +483,10 @@ class Extractor:
       # v10
       hod=res(self.hod, 1, -1.0, kind="since").astype(np.int64),
       wiper=res(self.wiper, 1, -1.0, kind="since").astype(np.int64),
+      # v14
+      wiper_b18=res(self.wiper, 2, -1.0, kind="since").astype(np.int64),
+      wiper_cnt=res(self.wiper, 3, -1.0, kind="since").astype(np.int64),
+      rain_w=res(sp, 8, kind="since"), rain_act=res(sp, 9, kind="since") > 0.5,
       # v11
       os_flag=res(ct, 5, kind="hold") > 0.5, os_el=res(ct, 6, kind="hold"), os_er=res(ct, 7, kind="hold"),
       mdps_b=res(sp, 5, kind="hold"), mdps_b_n=res(sp, 6, kind="hold").astype(np.int64), mdps_b_ok=res(sp, 7, kind="hold") > 0.5,

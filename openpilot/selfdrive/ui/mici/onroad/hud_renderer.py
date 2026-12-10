@@ -20,15 +20,24 @@ CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 
-# i6n Phase 142 (ui-6, owner decision): a small droplet next to the steering wheel icon while the car controller's rain
-# mode is on (carStateSP.rainWeight > 0, wiper-driven Phase 37a / 133: lower gains and climb rates). Its opacity follows
-# the weight (and the wheel icon's own fade). Display only. A missing / stale / invalid carStateSP or an old log without
-# the field reads 0 (no droplet). Kill: RAIN_DROPLET_SHOWN = False.
+# i6n Phase 142 (ui-6, owner decision): a droplet next to the steering wheel icon while the car controller's rain mode is
+# on (wiper-driven Phase 37a / 133 / 143: lower gains and climb rates). Display only. A missing / stale / invalid
+# carStateSP or an old log without the fields reads 'off' (no droplet). Kill: RAIN_DROPLET_SHOWN = False.
+# Phase 143 (owner 12-10: "too small to see"): 2.5x larger (44 x 55 px, was 18 x 22), bright sky-blue fill with a white
+# highlight and a dark outline so it reads on sky, road and wet glare alike; drawn while carStateSP.rainActive is set, at
+# FULL opacity once the 3 s on-blend is over (rainWeight >= RAIN_DROPLET_FULL_W = the weight after one up tau), from 40 %
+# at the first frame; no longer tied to the wheel icon's fade (it stays while disengaged); moved to the bottom-right
+# corner (droplet_center) where nothing else is drawn except two transient icons it yields to. Off as soon as rain mode
+# ends (Phase 142 kept it through the 10 s weight decay).
 RAIN_DROPLET_SHOWN = True
-RAIN_DROPLET_MIN_W = 0.02        # below this the droplet is not drawn (the weight decays exponentially toward 0)
-RAIN_DROPLET_RADIUS = 9          # px, the round part
-RAIN_DROPLET_SPACING = 12        # px between the wheel icon and the droplet
-RAIN_DROPLET_COLOR = (110, 185, 255)
+RAIN_DROPLET_RADIUS = 22         # px, the round part (the droplet is 2 r wide, 2.5 r tall)
+RAIN_DROPLET_EGPU_HOLD_S = 0.2   # the droplet stays hidden this long after the eGPU model icon was last drawn
+RAIN_DROPLET_OUTLINE = 3         # px dark outline
+RAIN_DROPLET_COLOR = (90, 190, 255)
+RAIN_DROPLET_OUTLINE_COLOR = (0, 20, 45)
+RAIN_DROPLET_HIGHLIGHT_COLOR = (235, 248, 255)
+RAIN_DROPLET_START_ALPHA = 0.4   # opacity on the first rain-mode frame
+RAIN_DROPLET_FULL_W = 1.0 - math.exp(-1.0)   # rain_w after one RAIN_RAMP_UP_TAU_S (3 s): full opacity from here
 
 
 def rain_weight(sm) -> float:
@@ -44,11 +53,45 @@ def rain_weight(sm) -> float:
   return min(1.0, max(0.0, w))
 
 
-def rain_droplet_alpha(w: float, wheel_alpha: float) -> int:
-  """0..255 opacity of the droplet for rain weight w and the wheel icon's alpha (0..255); 0 = not drawn"""
-  if not RAIN_DROPLET_SHOWN or not (w >= RAIN_DROPLET_MIN_W):
+def rain_active(sm) -> bool:
+  """Phase 143: carStateSP.rainActive; False when carStateSP is missing, stale, invalid or has no such field (old log)."""
+  try:
+    if not (sm.alive['carStateSP'] and sm.valid['carStateSP']):
+      return False
+    return getattr(sm['carStateSP'], 'rainActive', False) is True
+  except (KeyError, AttributeError, TypeError):
+    return False
+
+
+def rain_droplet_alpha(active: bool, w: float) -> int:
+  """0..255 opacity of the droplet: 0 unless rain mode is active; ramps from RAIN_DROPLET_START_ALPHA to 255 during the
+  on-blend (rain weight 0 .. RAIN_DROPLET_FULL_W, the first 3 s), then 255"""
+  if not RAIN_DROPLET_SHOWN or not active:
     return 0
-  return int(max(0.0, min(255.0, (0.35 + 0.65 * w) * wheel_alpha)))
+  w = w if math.isfinite(w) else 0.0
+  f = RAIN_DROPLET_START_ALPHA + (1.0 - RAIN_DROPLET_START_ALPHA) * min(1.0, max(0.0, w) / RAIN_DROPLET_FULL_W)
+  return int(round(255 * min(1.0, f)))
+
+
+def droplet_center(rect, wheel_w: float, wheel_h: float):
+  """Phase 143: the droplet's bounding-box centre at the mici resolution: the bottom-right corner of the camera view, the
+  mirror image of the wheel icon (21 px from the side, its box bottom 14 px from the bottom). The other places were
+  taken: the top left (set-speed box, DM icon, alert text), above / beside the wheel (alert text, set-speed box 'MAX', the
+  lane-change arrow band, the critical exclamation point, the torque bar from x ~107 at full torque). Here it is clear of
+  the torque bar (bottom centre, right end x ~392 of the 476 px view), the alert icons (top) and the rounded corner;
+  it shares the corner only with the eGPU model icon and the sunnypilot right blind-spot indicator, and is hidden while
+  either is up."""
+  cx = int(rect.x + rect.width - 21 - wheel_w / 2)
+  bottom = int(rect.y + rect.height - 14) - RAIN_DROPLET_OUTLINE
+  return cx, bottom - 1.25 * RAIN_DROPLET_RADIUS
+
+
+def droplet_points(cx: float, cy: float, r: float):
+  """the droplet's outline pieces for a round part of radius r: (tip, left tangent, right tangent, circle centre).
+  The shape's bounding box (2 r x 2.5 r) is centred on (cx, cy); the tip is 1.5 r above the circle centre and the sides
+  touch the circle at +-(0.745 r, -0.667 r) (-41.8 / 221.8 deg)."""
+  ccy = cy + 0.25 * r
+  return ((cx, ccy - 1.5 * r), (cx - 0.745 * r, ccy - 0.667 * r), (cx + 0.745 * r, ccy - 0.667 * r), (cx, ccy))
 
 
 @dataclass(frozen=True)
@@ -159,6 +202,7 @@ class HudRenderer(Widget):
     self._txt_egpu_orange: rl.Texture = gui_app.texture('icons_mici/egpu_orange.png', 60, 44)
     self._txt_egpu_crossed: rl.Texture = gui_app.texture('icons_mici/egpu_crossed.png', 60, 52)
     self._egpu_icon: rl.Texture | None = None
+    self._egpu_drawn_t: float = -1e9   # Phase 143: when the eGPU model icon was last drawn (the rain droplet yields)
 
     self._wheel_alpha_filter = FirstOrderFilter(0, 0.05, 1 / gui_app.target_fps)
     self._wheel_y_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
@@ -256,6 +300,7 @@ class HudRenderer(Widget):
     alpha = self._egpu_alpha_filter.update(loading or 0 < rl.get_time() - self._egpu_fade_time < SET_SPEED_PERSISTENCE)
     if alpha < 1e-2:
       return
+    self._egpu_drawn_t = rl.get_time()   # Phase 143: the rain droplet shares this corner and yields
 
     pos = rl.Vector2(rect.x + rect.width - 10 - icon.width,
                      rect.y + rect.height - 14 - (self._txt_wheel.height + icon.height) / 2)
@@ -298,34 +343,35 @@ class HudRenderer(Widget):
     color = rl.Color(255, 255, 255, int(self._wheel_alpha_filter.x))
     rl.draw_texture_pro(wheel_txt, src_rect, dest_rect, origin, rotation, color)
 
-    droplet_x = pos_x + wheel_txt.width / 2 + RAIN_DROPLET_SPACING + RAIN_DROPLET_RADIUS
     if self._show_wheel_critical:
       # Draw exclamation point icon
       EXCLAMATION_POINT_SPACING = 10
       exclamation_pos_x = pos_x - self._txt_exclamation_point.width / 2 + wheel_txt.width / 2 + EXCLAMATION_POINT_SPACING
       exclamation_pos_y = pos_y - self._txt_exclamation_point.height / 2
       rl.draw_texture_ex(self._txt_exclamation_point, rl.Vector2(exclamation_pos_x, exclamation_pos_y), 0.0, 1.0, rl.WHITE)
-      droplet_x += self._txt_exclamation_point.width + EXCLAMATION_POINT_SPACING
 
-    self._draw_rain_droplet(droplet_x, pos_y, rain_droplet_alpha(rain_weight(ui_state.sm), self._wheel_alpha_filter.x))
+    # Phase 143: yields to the blind-spot indicator and the eGPU model icon (both drawn in its corner)
+    egpu_up = rl.get_time() - getattr(self, '_egpu_drawn_t', -1e9) < RAIN_DROPLET_EGPU_HOLD_S
+    alpha = 0 if (bsm_detected or egpu_up) else rain_droplet_alpha(rain_active(ui_state.sm), rain_weight(ui_state.sm))
+    self._draw_rain_droplet(*droplet_center(rect, wheel_txt.width, wheel_txt.height), alpha)
 
   @staticmethod
   def _draw_rain_droplet(cx: float, cy: float, alpha: int) -> None:
-    """Phase 142 (ui-6): a droplet (round bottom, pointed top) centred at (cx, cy); nothing when alpha is 0"""
+    """Phase 142 / 143: a droplet (round bottom, pointed top) whose bounding box is centred at (cx, cy): a dark outline
+    (the same shape RAIN_DROPLET_OUTLINE px larger), the sky-blue fill, a white highlight; nothing when alpha is 0.
+    The kite (tip / tangents / centre) plus the lower sector between the tangents tile each shape without overlap."""
     if alpha <= 0:
       return
-    r = RAIN_DROPLET_RADIUS
-    color = rl.Color(*RAIN_DROPLET_COLOR, alpha)
-    ccy = cy + 0.3 * r                                  # centre of the round part
-    # the tip 1.5 r above that centre; the sides touch the circle at +-(0.745 r, -0.667 r) (-41.8 / 221.8 deg). The
-    # kite tip / tangents / centre plus the lower sector between the tangents tile the shape without overlap, so a
-    # translucent droplet has one even opacity.
-    tip = rl.Vector2(cx, ccy - 1.5 * r)
-    left, right = rl.Vector2(cx - 0.745 * r, ccy - 0.667 * r), rl.Vector2(cx + 0.745 * r, ccy - 0.667 * r)
-    centre = rl.Vector2(cx, ccy)
-    rl.draw_triangle(tip, left, right, color)
-    rl.draw_triangle(right, left, centre, color)
-    rl.draw_circle_sector(centre, r, -41.8, 221.8, 24, color)
+    r, o = RAIN_DROPLET_RADIUS, RAIN_DROPLET_OUTLINE
+    for rr, col in ((r + o, rl.Color(*RAIN_DROPLET_OUTLINE_COLOR, int(alpha * 0.9))), (r, rl.Color(*RAIN_DROPLET_COLOR, alpha))):
+      # the outline shape shares the fill's circle centre, so its edge is o px out all round (1.5 o at the tip)
+      tip, left, right, centre = (rl.Vector2(x, y) for x, y in droplet_points(cx, cy - 0.25 * (rr - r), rr))
+      rl.draw_triangle(tip, left, right, col)
+      rl.draw_triangle(right, left, centre, col)
+      rl.draw_circle_sector(centre, rr, -41.8, 221.8, 32, col)
+    # highlight: a small bright spot on the upper left of the round part
+    _, _, _, (ccx, ccy) = droplet_points(cx, cy, r)
+    rl.draw_circle(int(ccx - 0.38 * r), int(ccy - 0.30 * r), max(2.0, 0.24 * r), rl.Color(*RAIN_DROPLET_HIGHLIGHT_COLOR, alpha))
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""

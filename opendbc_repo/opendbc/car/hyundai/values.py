@@ -1193,6 +1193,15 @@ class CarControllerParams:
   RAIN_STALE_NS          = int(1.0e9)
   RAIN_RAMP_UP_TAU_S     = 3.0
   RAIN_RAMP_DN_TAU_S     = 10.0
+  # Phase 143 RAIN LATCH (owner report 12-10 "wiper in AUTO, not moving -> droplet off"; t192): no switch-POSITION signal
+  # exists on the device buses (51 segments, every bit of buses 0/1/2), and FRONT_WIPER_ON is the wiper-OPERATING state
+  # (0 in AUTO between rain-sensor demands: cc 12-07 OFF runs 92 / 195 / 297 s in rain). Once active, rain mode is held
+  # until FRONT_WIPER_ON has been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s); a WIPER_STALK_PULSE (mist) while active
+  # re-arms it. A lost message (stale > 1 s) for RAIN_WIPER_OFF_FRAMES (60 s) still ends it (the old unknown -> 'not rain'
+  # fallback). Offline (real _update_rain, cc / cd): rain mode after the first 5 s ON 70.7 -> 100 % / 98.6 -> 100 %,
+  # releases in the drive 3 -> 0 / 1 -> 0; dry segments never set. Limit: nothing before the first wipe of a drive. Kill: RAIN_LATCH = False.
+  RAIN_LATCH             = True
+  RAIN_LATCH_HOLD_FRAMES = 60000
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s

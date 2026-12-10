@@ -635,6 +635,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 37a rain mode: wiper debounce counters and the ramped weight 0..1
     self.wiper_on_frames = 0
     self.wiper_off_frames = 0
+    self.wiper_stale_frames = 0   # Phase 143: consecutive frames with the CCNC_WIPER message lost (stale / never seen)
     # Phase 51: HOD-touch debounce (frames of continuous driver torque above the yield start), refractory and arm
     self.hod_touch_frames = 0
     self.hod_touch_clear_frames = 10**6
@@ -916,6 +917,43 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     pulse = self._lfa_hold_pulse()
     self.lfa_handoff_tries += pulse
     return pulse
+
+  def _update_rain(self, CS) -> None:
+    """Phase 37a / 143 rain mode: CCNC_WIPER -> debounced flag rain_active -> ramped weight rain_w (tau up 3 s, down 10 s).
+
+    Phase 37a: FRONT_WIPER_ON (0x35c byte 18 bit 0) ON for RAIN_WIPER_ON_FRAMES (5 s) sets the flag; not-ON (bit 0, or
+    the message stale > 1 s) for RAIN_WIPER_OFF_FRAMES (60 s) clears it.
+    Phase 143 (owner report 12-10: "AUTO wiper, not moving -> droplet off"; t192 signal search): the device's buses carry
+    no front-wiper switch POSITION (OFF / AUTO / LOW / HIGH); FRONT_WIPER_ON is the body controller's wiper-OPERATING state,
+    which in AUTO drops to 0 whenever the rain sensor stops asking for wipes (cc 12-07: OFF runs of 92 / 195 / 297 s in
+    rain, all slow city driving; four bit-6 mist flicks, all inside those OFF runs). With RAIN_LATCH, once rain mode is on it is
+    held until the bit has been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s; the longest in-rain gap seen is 195 s), i.e. the
+    60 s off-delay now runs from the wiper's last operation, not from the switch leaving AUTO, which the car does not
+    report. A mist pulse (bit 6) while active re-arms the hold; it never starts rain mode (a washer / mist flick in dry
+    weather). A LOST message keeps the old rule: rain mode ends once the message has been stale for RAIN_WIPER_OFF_FRAMES
+    (60 s), so an unknown input still falls back to 'not rain' after 60 s. The 5 s on-debounce is unchanged.
+    Kill: RAIN_LATCH = False -> exactly the Phase 37a logic.
+    """
+    stale = bool(getattr(CS, "wiper_stale", True))
+    wiper_on = bool(getattr(CS, "wiper_front_on", False)) and not stale
+    if wiper_on:
+      self.wiper_on_frames = min(self.wiper_on_frames + 1, 10**6); self.wiper_off_frames = 0
+    else:
+      self.wiper_off_frames = min(self.wiper_off_frames + 1, 10**6); self.wiper_on_frames = 0
+    if CarControllerParams.RAIN_LATCH:
+      self.wiper_stale_frames = min(self.wiper_stale_frames + 1, 10**6) if stale else 0
+      if self.rain_active and not stale and bool(getattr(CS, "wiper_mist_pulse", False)):
+        self.wiper_off_frames = 0                      # mist / single-wipe flick in rain: re-arm the hold
+      release = (self.wiper_off_frames >= CarControllerParams.RAIN_LATCH_HOLD_FRAMES
+                 or self.wiper_stale_frames >= CarControllerParams.RAIN_WIPER_OFF_FRAMES)
+    else:
+      release = self.wiper_off_frames >= CarControllerParams.RAIN_WIPER_OFF_FRAMES
+    if self.wiper_on_frames >= CarControllerParams.RAIN_WIPER_ON_FRAMES:
+      self.rain_active = True
+    elif release:
+      self.rain_active = False
+    _rt = CarControllerParams.RAIN_RAMP_UP_TAU_S if self.rain_active else CarControllerParams.RAIN_RAMP_DN_TAU_S
+    self.rain_w += (DT_CTRL / (_rt + DT_CTRL)) * ((1.0 if self.rain_active else 0.0) - self.rain_w)
 
   def _rain_climb_rates(self, v_kph: float) -> None:
     """Phase 133 (values.py RAIN_CLIMB_SCALE): this frame's climb rates of the message gain in rain. climb_cap = 0.04 +
@@ -1657,19 +1695,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if self.lc_released:
       blinker_concession = False
     self.blinker_concession = blinker_concession
-    # Phase 37a rain mode: front-wiper switch (CCNC_WIPER) -> debounced flag
-    # -> ramped weight. Unknown/stale input counts as OFF (conservative).
-    wiper_on = bool(getattr(CS, "wiper_front_on", False)) and not bool(getattr(CS, "wiper_stale", True))
-    if wiper_on:
-      self.wiper_on_frames = min(self.wiper_on_frames + 1, 10**6); self.wiper_off_frames = 0
-    else:
-      self.wiper_off_frames = min(self.wiper_off_frames + 1, 10**6); self.wiper_on_frames = 0
-    if self.wiper_on_frames >= CarControllerParams.RAIN_WIPER_ON_FRAMES:
-      self.rain_active = True
-    elif self.wiper_off_frames >= CarControllerParams.RAIN_WIPER_OFF_FRAMES:
-      self.rain_active = False
-    _rt = CarControllerParams.RAIN_RAMP_UP_TAU_S if self.rain_active else CarControllerParams.RAIN_RAMP_DN_TAU_S
-    self.rain_w += (DT_CTRL / (_rt + DT_CTRL)) * ((1.0 if self.rain_active else 0.0) - self.rain_w)
+    self._update_rain(CS)
     self._rain_climb_rates(v_ego_safe * CV.MS_TO_KPH)   # Phase 133
     # Phase 30: frames since driver torque was last at/above the fire level —
     # the one-shot dump only makes sense at the release edge.

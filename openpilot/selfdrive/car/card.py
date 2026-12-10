@@ -272,6 +272,7 @@ class Car:
     # i6n Phase 142 (ui-6): the rain-mode weight of the last control step, for the UI droplet (display only)
     _rw = float(getattr(self.CI.CC, 'rain_w', 0.0) or 0.0)
     CS_SP.rainWeight = min(1.0, max(0.0, _rw)) if math.isfinite(_rw) else 0.0
+    CS_SP.rainActive = bool(getattr(self.CI.CC, 'rain_active', False))   # Phase 143: the flag itself (droplet on / off)
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

@@ -100,15 +100,22 @@ class TestPhase37aRecoveryJerkCap:
 
 class TestPhase37aRainMode:
   def test_debounce_on_off(self):
-    sim = Sim(); settle(sim)
-    run_signal(sim, P.RAIN_WIPER_ON_FRAMES - 1, v=20.0, wiper=True)
-    assert not sim.s.rain_active
-    run_signal(sim, 1, v=20.0, wiper=True)
-    assert sim.s.rain_active
-    run_signal(sim, P.RAIN_WIPER_OFF_FRAMES - 1, v=20.0, wiper=False)
-    assert sim.s.rain_active, "60 s off debounce"
-    run_signal(sim, 1, v=20.0, wiper=False)
-    assert not sim.s.rain_active
+    # Phase 143: the 60 s off debounce is the RAIN_LATCH = False (kill) behaviour; the latch itself (600 s after the last
+    # ON frame) is covered in test_phase143 on the real CarController._update_rain
+    old_latch = P.RAIN_LATCH
+    try:
+      P.RAIN_LATCH = False
+      sim = Sim(); settle(sim)
+      run_signal(sim, P.RAIN_WIPER_ON_FRAMES - 1, v=20.0, wiper=True)
+      assert not sim.s.rain_active
+      run_signal(sim, 1, v=20.0, wiper=True)
+      assert sim.s.rain_active
+      run_signal(sim, P.RAIN_WIPER_OFF_FRAMES - 1, v=20.0, wiper=False)
+      assert sim.s.rain_active, "60 s off debounce"
+      run_signal(sim, 1, v=20.0, wiper=False)
+      assert not sim.s.rain_active
+    finally:
+      P.RAIN_LATCH = old_latch
 
   def test_weight_ramps_no_step(self):
     sim = Sim(); settle(sim)

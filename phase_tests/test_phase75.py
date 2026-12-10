@@ -942,7 +942,7 @@ def test_card_mirrors_the_reason_code_into_the_message():
   root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
   lines = [ln.strip() for ln in open(os.path.join(root, "openpilot/selfdrive/car/card.py")).read().splitlines()
            if ln.strip().startswith("CS_SP.") and "getattr(self.CI.CC" in ln]
-  assert len(lines) == 5                                                # + Phase 105 / 106 handFlags
+  assert len(lines) == 6                                                # + Phase 105 / 106 handFlags, + Phase 143 rainActive
   CS_SP = convert_to_capnp(structs.CarStateSP())
   me = types.SimpleNamespace(CI=types.SimpleNamespace(CC=sim.cc))
   for ln in lines:

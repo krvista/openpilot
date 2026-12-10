@@ -441,6 +441,10 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       _ts_w = cp.ts_nanos["CCNC_WIPER"]["FRONT_WIPER_ON"]
       _ts_ref = cp.ts_nanos["MDPS"]["STEERING_COL_TORQUE"]
       self.wiper_stale = (_ts_w == 0) or (_ts_ref - _ts_w > CarControllerParams.RAIN_STALE_NS)
+      # Phase 143: byte 18 bit 6 (WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick) over every frame drained this step,
+      # so a pulse shorter than one drain is not lost. Rain evidence that only RE-ARMS an active Phase 143 rain latch.
+      _mist = cp.vl_all["CCNC_WIPER"]["WIPER_STALK_PULSE"]
+      self.wiper_mist_pulse = bool(any(_mist)) if len(_mist) else bool(cp.vl["CCNC_WIPER"]["WIPER_STALK_PULSE"])
       # Phase 72: factory LFA state and the request the MDPS receives (never part of canValid; staleness against the
       # 100 Hz MDPS timestamp as for the wiper, so a silent message reads as "unknown")
       _ts_l = cp.ts_nanos["LFAHDA_CLUSTER"]["LFA_ICON"]
