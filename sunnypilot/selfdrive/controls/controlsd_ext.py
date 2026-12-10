@@ -18,6 +18,13 @@ from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.selfdrive.controls.lib.blinker_pause_lateral import BlinkerPauseLateral
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 
+# Cars that run NNLC on the upstream torque controller (v1) instead of v0. Under NNLC the base controller only hands the
+# NN its inputs (future desired lat accel, measurement, lag) and the P schedule of NNLC's own PID; the output is otherwise
+# identical (WK2 drivelog replay: bit-exact with the same P). v1's P ends at 0.8 instead of 1.0 above 15 m/s:
+# WK2 closed-loop replay (a2/a4, 24 segments, plant gain x0.7-1.3, +0.1 s delay) tracking error +0.3%, 0.4-3 Hz torque -1%.
+# Without the NN model (not yet valid) it falls back to upstream v1 rather than v0.
+NNLC_TORQUE_V1 = {'JEEP_GRAND_CHEROKEE_2019'}
+
 
 class ControlsExt(ModelStateBase):
   def __init__(self, CP: structs.CarParams, params: Params):
@@ -37,6 +44,10 @@ class ControlsExt(ModelStateBase):
   def initialize_lateral_control(self, lac, CI, dt):
     enforce_torque_control = self.params.get_bool("EnforceTorqueControl")
     torque_versions = self.params.get("TorqueControlTune")
+    if self.CP.lateralTuning.which() == 'torque' and str(self.CP.carFingerprint) in NNLC_TORQUE_V1 and \
+       self.params.get_bool("NeuralNetworkLateralControl"):
+      return lac
+
     if not enforce_torque_control:
       if self.CP.lateralTuning.which() == 'torque':
         return LatControlTorqueV0(self.CP, self.CP_SP, CI, dt)  # FIXME-SP: revert when upstream fixes tuning issues with v1
