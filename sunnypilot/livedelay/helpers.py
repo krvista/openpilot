@@ -47,8 +47,15 @@ def get_model_lat_lead(car_fingerprint: str, v_ego: float = 0.) -> float:
   return float(np.interp(v_ego, table[0], table[1]))
 
 
-def get_lat_delay(params: Params, stock_lat_delay: float) -> float:
-  if params.get_bool("LagdToggle"):
-    return float(params.get("LagdValueCache", return_default=True))
+def get_lat_delay(params: Params, live_lat_delay: float) -> float:
+  """Lateral delay for modeld/controls/torqued. live_lat_delay is what lagd publishes (liveDelay.lateralDelay).
 
-  return stock_lat_delay
+  Live learning on: lagd's estimate, or the cache until lagd's first message arrives (lateralDelay is 0 until then,
+  lagd never publishes less than MIN_LAG). Off: the fixed steerActuatorDelay + software delay LagdToggle caches.
+  This used to be the other way round (as sunnypilot master fixed): off used the learned delay, on the cache of it.
+  """
+  cache = float(params.get("LagdValueCache", return_default=True))
+  if params.get_bool("LagdToggle"):
+    return float(live_lat_delay) if live_lat_delay > 0. else cache
+
+  return cache
