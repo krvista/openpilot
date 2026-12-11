@@ -684,6 +684,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ey_quiet = 0             # Phase 111: frames with raw |torque| below the start
     self.ey_post = False          # Phase 111: a press in this hand episode (the release is Phase 104 / 108's)
     self.eym = (1.0, 0, 0, False)  # Phase 129: the MADS-only early-yield machine (cap, hold, quiet, post), Phase 111's rules
+    self.cym = (1.0, 0, 0, False)  # Phase 144: the curve-side (outward push) early-yield machine, Phase 111's rules
+    self.cy_run = 0               # Phase 144: consecutive gated frames with an outward push at or above the start
     self.lc_cap = 1.0             # Phase 112: lane-change hold cap
     self.lc_on = False            # Phase 112: holding (blinker on after a push)
     self.lc_fast = False          # Phase 112: after the hold, the cap rises at the 37a rise cap (let-go) - else gently
@@ -1128,6 +1130,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if not lat_on:
       self.ey_cap, self.ey_hold, self.ey_quiet, self.ey_post = 1.0, 0, 0, False
       self.eym = (1.0, 0, 0, False)
+      self.cym, self.cy_run = (1.0, 0, 0, False), 0
       self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames, self.lc_letgo = \
         1.0, False, False, False, 10**6, 0, 0
       self.lc_sh, self.lc_tg_cap = (1.0, False, False, False, 10**6, 0), 1.0
@@ -1218,9 +1221,31 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       eym = 1.0 if cru else self.eym[0]
     else:
       self.eym = (1.0, 0, 0, False)
+    # Phase 144: curve-side early yield (values.py CURVE_YIELD*): a third copy of the Phase 111 machine, ACC and MADS, in
+    # op's curves only (CURVE_YIELD_K on |k_req|, above the straight gate), fed only by torque pushing OUT of op's curve
+    # (k_req is left+ like the torque: tq * k_req < 0); a push into the curve counts as no hand. Onset: the push must stay
+    # at or above the start for CURVE_YIELD_ONSET_FRAMES gated frames in a row before the machine sees it (hands-off
+    # outward spikes in curves last <= 5 frames); once the cap is below 1 it is fed every frame until the hand is gone.
+    # Cap on the message gain.
+    cy = 1.0
+    if P.EARLY_YIELD and P.CURVE_YIELD:
+      nm_c = P.CURVE_YIELD_NM_CY160 if P.CURVE_YIELD_CY160 else P.CURVE_YIELD_NM
+      _t = tq_raw if math.isfinite(tq_raw) else 0.0
+      _k = k_req if math.isfinite(k_req) else 0.0
+      a_out = abs(_t) if _t * _k < 0.0 else 0.0
+      lc_hold_bl = self.lc_on and self.lc_xt[2] == 0
+      gate_c = (v_kph >= P.CURVE_YIELD_MIN_KPH and not blinker_on and not lc_hold_bl
+                and P.CURVE_YIELD_K[0] < abs(_k) <= P.CURVE_YIELD_K[1])
+      self.cy_run = min(self.cy_run + 1, 10**6) if (gate_c and a_out >= nm_c[0]) else 0
+      if self.cy_run < P.CURVE_YIELD_ONSET_FRAMES and self.cym[0] >= 1.0:
+        a_out = 0.0                            # not (yet) a held push: no hand for this machine
+      self.cym = self._ey_step(self.cym, a_out, press, gate_c, nm_c)
+      cy = self.cym[0]
+    else:
+      self.cym, self.cy_run = (1.0, 0, 0, False), 0
     if gain is None or not active:
       return gain
-    cap = math.floor(min(self.ey_cap, eym, self.lc_cap, self.lc_tg_cap, self.lc_sa[0]) / q + 1e-6) * q   # the caps run unquantised (a 0.0025 rise must not freeze)
+    cap = math.floor(min(self.ey_cap, eym, cy, self.lc_cap, self.lc_tg_cap, self.lc_sa[0]) / q + 1e-6) * q   # the caps run unquantised (a 0.0025 rise must not freeze)
     return min(gain, cap) if cap < gain else gain
 
   def _gw_relayed(self, CS) -> bool:

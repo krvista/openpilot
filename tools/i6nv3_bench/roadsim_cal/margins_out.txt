@@ -1,0 +1,60 @@
+
+== nominal: gain margin x / delay margin s (s-bend: peak cm at 0 extra / delay margin s)
+  straight 50 km/h   OLD 3.98/0.61 | CAL 3.82/0.61 | CAL_HI 3.21/0.55 | CAL_SMALL 3.27/0.57
+  straight 60 km/h   OLD 3.54/0.53 | CAL 3.43/0.55 | CAL_HI 2.83/0.48 | CAL_SMALL 2.94/0.50
+  straight 70 km/h   OLD 3.32/0.53 | CAL 3.21/0.53 | CAL_HI 2.72/0.46 | CAL_SMALL 2.78/0.48
+  straight 80 km/h   OLD 3.11/0.50 | CAL 3.05/0.50 | CAL_HI 2.56/0.44 | CAL_SMALL 2.61/0.46
+  straight 90 km/h   OLD 2.89/0.48 | CAL 2.83/0.48 | CAL_HI 2.39/0.42 | CAL_SMALL 2.50/0.44
+  straight 100 km/h  OLD 2.72/0.44 | CAL 2.67/0.44 | CAL_HI 2.29/0.38 | CAL_SMALL 2.34/0.40
+  straight 110 km/h  OLD 2.56/0.40 | CAL 2.50/0.42 | CAL_HI 2.12/0.35 | CAL_SMALL 2.18/0.37
+  straight 120 km/h  OLD 2.39/0.37 | CAL 2.34/0.38 | CAL_HI 2.01/0.31 | CAL_SMALL 2.07/0.33
+  curve 40 m @30     OLD 1.48/1.20 | CAL 1.59/1.20 | CAL_HI 1.59/1.19 | CAL_SMALL 1.70/1.10
+  curve 60 m @40     OLD 2.49/0.69 | CAL 2.71/0.66 | CAL_HI 2.71/0.60 | CAL_SMALL 2.90/0.61
+  curve 80 m @50     OLD 2.13/0.49 | CAL 2.30/0.48 | CAL_HI 2.30/0.43 | CAL_SMALL 2.46/0.44
+  curve 150 m @60    OLD 4.60/0.45 | CAL 4.57/0.44 | CAL_HI 3.88/0.38 | CAL_SMALL 3.99/0.39
+  curve 250 m @80    OLD 3.26/0.41 | CAL 3.17/0.40 | CAL_HI 2.30/0.33 | CAL_SMALL 2.35/0.34
+  curve 500 m @100   OLD 2.49/0.34 | CAL 2.44/0.33 | CAL_HI 2.03/0.28 | CAL_SMALL 2.08/0.29
+  sbend 60 m @40     OLD 42.3cm/0.41 | CAL 100.8cm/0.54 | CAL_HI 99.5cm/0.46 | CAL_SMALL 157.6cm/0.45
+  sbend 150 m @60    OLD 22.1cm/0.33 | CAL 23.9cm/0.30 | CAL_HI 24.2cm/0.24 | CAL_SMALL 49.6cm/0.31
+  sbend 300 m @80    OLD 20.0cm/0.35 | CAL 17.6cm/0.33 | CAL_HI 14.9cm/0.22 | CAL_SMALL 33.5cm/0.32
+  sbend 600 m @100   OLD 14.9cm/0.41 | CAL 12.6cm/0.35 | CAL_HI 8.8cm/0.24 | CAL_SMALL 19.8cm/0.31
+
+== stiff: gain margin x / delay margin s (s-bend: peak cm at 0 extra / delay margin s)
+  straight 50 km/h   OLD 3.60/0.55 | CAL 3.49/0.57 | CAL_HI 2.94/0.50 | CAL_SMALL 3.00/0.52
+  straight 60 km/h   OLD 3.21/0.50 | CAL 3.16/0.50 | CAL_HI 2.61/0.44 | CAL_SMALL 2.72/0.46
+  straight 70 km/h   OLD 3.00/0.48 | CAL 2.94/0.48 | CAL_HI 2.45/0.42 | CAL_SMALL 2.50/0.44
+  straight 80 km/h   OLD 2.78/0.44 | CAL 2.72/0.44 | CAL_HI 2.29/0.38 | CAL_SMALL 2.34/0.40
+  straight 90 km/h   OLD 2.56/0.40 | CAL 2.50/0.42 | CAL_HI 2.12/0.35 | CAL_SMALL 2.18/0.37
+  straight 100 km/h  OLD 2.34/0.37 | CAL 2.34/0.38 | CAL_HI 2.01/0.31 | CAL_SMALL 2.07/0.33
+  straight 110 km/h  OLD 2.18/0.33 | CAL 2.18/0.33 | CAL_HI 1.85/0.27 | CAL_SMALL 1.90/0.29
+  straight 120 km/h  OLD 2.01/0.29 | CAL 2.01/0.29 | CAL_HI 1.74/0.23 | CAL_SMALL 1.79/0.25
+  curve 40 m @30     OLD 1.81/1.02 | CAL 1.97/1.00 | CAL_HI 1.97/0.92 | CAL_SMALL 2.11/0.90
+  curve 60 m @40     OLD 3.97/0.55 | CAL 4.24/0.53 | CAL_HI 3.72/0.46 | CAL_SMALL 3.88/0.46
+  curve 80 m @50     OLD 3.47/0.44 | CAL 3.78/0.43 | CAL_HI 3.64/0.35 | CAL_SMALL 3.80/0.36
+  curve 150 m @60    OLD 3.47/0.39 | CAL 3.26/0.39 | CAL_HI 2.33/0.32 | CAL_SMALL 2.35/0.33
+  curve 250 m @80    OLD 2.52/0.33 | CAL 2.44/0.32 | CAL_HI 2.00/0.27 | CAL_SMALL 2.05/0.28
+  curve 500 m @100   OLD 2.13/0.27 | CAL 2.08/0.26 | CAL_HI 1.72/0.19 | CAL_SMALL 1.75/0.20
+  sbend 60 m @40     OLD 33.3cm/0.35 | CAL 70.3cm/0.45 | CAL_HI 70.7cm/0.39 | CAL_SMALL 111.9cm/0.45
+  sbend 150 m @60    OLD 22.6cm/0.34 | CAL 17.1cm/0.28 | CAL_HI 17.6cm/0.21 | CAL_SMALL 39.5cm/0.30
+  sbend 300 m @80    OLD 20.3cm/0.40 | CAL 12.4cm/0.30 | CAL_HI 8.8cm/0.19 | CAL_SMALL 23.6cm/0.29
+  sbend 600 m @100   OLD 15.1cm/0.32 | CAL 9.0cm/0.30 | CAL_HI 6.3cm/0.21 | CAL_SMALL 12.3cm/0.26
+
+== lagged: gain margin x / delay margin s (s-bend: peak cm at 0 extra / delay margin s)
+  straight 50 km/h   OLD 2.89/0.50 | CAL 2.83/0.52 | CAL_HI 2.45/0.44 | CAL_SMALL 2.50/0.46
+  straight 60 km/h   OLD 2.56/0.44 | CAL 2.56/0.44 | CAL_HI 2.18/0.38 | CAL_SMALL 2.23/0.40
+  straight 70 km/h   OLD 2.45/0.42 | CAL 2.39/0.42 | CAL_HI 2.07/0.37 | CAL_SMALL 2.12/0.38
+  straight 80 km/h   OLD 2.29/0.40 | CAL 2.29/0.40 | CAL_HI 1.96/0.35 | CAL_SMALL 2.07/0.37
+  straight 90 km/h   OLD 2.18/0.37 | CAL 2.18/0.38 | CAL_HI 1.85/0.31 | CAL_SMALL 1.90/0.33
+  straight 100 km/h  OLD 2.01/0.33 | CAL 2.01/0.35 | CAL_HI 1.74/0.29 | CAL_SMALL 1.79/0.31
+  straight 110 km/h  OLD 1.90/0.31 | CAL 1.90/0.31 | CAL_HI 1.63/0.25 | CAL_SMALL 1.68/0.27
+  straight 120 km/h  OLD 1.79/0.27 | CAL 1.79/0.27 | CAL_HI 1.57/0.22 | CAL_SMALL 1.63/0.23
+  curve 40 m @30     OLD 1.48/1.20 | CAL 1.59/1.16 | CAL_HI 1.59/1.08 | CAL_SMALL 1.70/1.02
+  curve 60 m @40     OLD 2.49/0.59 | CAL 2.71/0.57 | CAL_HI 2.71/0.50 | CAL_SMALL 2.90/0.51
+  curve 80 m @50     OLD 2.13/0.40 | CAL 2.30/0.39 | CAL_HI 2.30/0.32 | CAL_SMALL 2.46/0.33
+  curve 150 m @60    OLD 3.47/0.34 | CAL 3.47/0.33 | CAL_HI 3.04/0.28 | CAL_SMALL 3.12/0.29
+  curve 250 m @80    OLD 2.08/0.30 | CAL 2.03/0.30 | CAL_HI 1.75/0.24 | CAL_SMALL 1.78/0.25
+  curve 500 m @100   OLD 1.83/0.25 | CAL 1.78/0.24 | CAL_HI 1.53/0.17 | CAL_SMALL 1.56/0.18
+  sbend 60 m @40     OLD 39.4cm/0.15 | CAL 105.2cm/0.26 | CAL_HI 121.0cm/0.26 | CAL_SMALL 221.9cm/0.23
+  sbend 150 m @60    OLD 13.5cm/0.09 | CAL 29.0cm/0.16 | CAL_HI 37.8cm/0.14 | CAL_SMALL 63.4cm/0.19
+  sbend 300 m @80    OLD 11.6cm/0.10 | CAL 17.2cm/0.15 | CAL_HI 23.6cm/0.15 | CAL_SMALL 41.7cm/0.21
+  sbend 600 m @100   OLD 9.0cm/0.12 | CAL 8.8cm/0.13 | CAL_HI 12.6cm/0.14 | CAL_SMALL 24.2cm/0.21

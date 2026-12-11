@@ -654,6 +654,22 @@ class CarControllerParams:
   EARLY_YIELD_MADS          = True
   EARLY_YIELD_MADS_NM       = [110.0, 400.0]  # raw |steeringTorque| (MADS hands-off straight p99 107)
   EARLY_YIELD_MADS_MIN_KPH  = 30.0
+  # Phase 144 (t193 / t196): CURVE-SIDE EARLY YIELD. In op's curves (|k_req| 0.8e-3..4e-3 1/m, where the Phase 111 / 129
+  # gates are closed) a hand pushing OUT of the curve (unwinding) met gain 0.94-0.70 at 200-350 Nm (stock 0.24-0.47). A
+  # third copy of the Phase 111 machine (carcontroller _ey_step: same rates, hold, quiet and let-go release), ACC and MADS,
+  # fed only by raw |torque| when it pushes against op's requested curve (tq * k_req < 0; both left+); an into-curve push
+  # counts as no hand. Target interp(|torque|, CURVE_YIELD_NM, EARLY_YIELD_GAIN). A cap on the message gain only (min with
+  # the normal gain): never more authority; wire untouched. Press thresholds untouched. EARLY_YIELD = False turns it off.
+  # t196: the onset needs the outward push at or above the start for CURVE_YIELD_ONSET_FRAMES frames in a row (hands-off
+  # outward spikes in curves are <= 5 frames on every HOD route; 0 = the t193 prototype CY130). Milder fallback:
+  # CURVE_YIELD_CY160 = True (start 160 Nm). Kill: CURVE_YIELD = False (= Phase 143 exactly).
+  CURVE_YIELD               = True
+  CURVE_YIELD_NM            = [130.0, 400.0]  # raw |steeringTorque| pushing out of op's curve (CY130)
+  CURVE_YIELD_CY160         = False           # True: the milder fallback, start CURVE_YIELD_NM_CY160
+  CURVE_YIELD_NM_CY160      = [160.0, 400.0]
+  CURVE_YIELD_ONSET_FRAMES  = 8               # frames (10 ms) of a held outward push before the machine sees it
+  CURVE_YIELD_K             = [0.8e-3, 4e-3]  # 1/m, |k_req| band (above EARLY_YIELD_STRAIGHT_K)
+  CURVE_YIELD_MIN_KPH       = 30.0
   # Phase 112 (report t161; t159 c6): HOLD THE YIELD THROUGH A BLINKER LANE CHANGE. Stock keeps the gain ~0 for the whole
   # driver lane change (~4.5 s) and then rises ~0.25 / s; op was back at 0.6-0.9 1.5-2 s after the push, before the
   # crossing. Armed by a push (EPS flag or driver_pressed) while a blinker is on or up to LC_HOLD_PRE_FRAMES before it
