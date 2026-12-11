@@ -206,7 +206,7 @@ def test_cc1_1_clear_runs_after_regrab_restart():
   # fr_episode again on a lateral-off frame
   cc = src("opendbc_repo/opendbc/car/hyundai/carcontroller.py")
   i_regrab = cc.index("if not fr_clean and self.fr_on:")
-  i_clear = cc.index("if CarControllerParams.FAST_RETURN_ARM_LAT_ONLY and not CC.latActive:")
+  i_clear = cc.index("if _arm_lat_only and not CC.latActive:")   # (Phase 145: _arm_lat_only = the switch, off in the pre-138 clone)
   assert i_regrab < i_clear < cc.index("fr_target = None    # the request the lead chases")
   s = Sim()
   for _ in range(200):

@@ -416,8 +416,9 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       # one drain still gives a rising edge; vl holds only the last frame
       _lfa = cp_cam.vl_all["LKAS_ALT"]["LFA_BUTTON"]
       self.lfa_button_oem = int(any(_lfa)) if len(_lfa) else int(self.lkas_alt_cam_msg["LFA_BUTTON"])
-      # Phase 37a rain input: front-wiper switch state (ECAN 0x35c byte 18
-      # bit 0, see CCNC_WIPER in the DBC). Not part of canValid (alive/counter
+      # Phase 37a rain input: front-wiper switch position AUTO (ECAN 0x35c byte 18
+      # bit 0, see CCNC_WIPER in the DBC; Phase 145 / report §173: the switch
+      # position, not the wiping - the wipes are on 0x3D7). Not part of canValid (alive/counter
       # ignored below); staleness is judged against the 100 Hz MDPS timestamp
       # so a silent message reads as "unknown" -> rain mode off.
       # MDPS.STEERING_ANGLE_2 = the sample panda's inactive-angle check uses
@@ -442,7 +443,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       _ts_ref = cp.ts_nanos["MDPS"]["STEERING_COL_TORQUE"]
       self.wiper_stale = (_ts_w == 0) or (_ts_ref - _ts_w > CarControllerParams.RAIN_STALE_NS)
       # Phase 143: byte 18 bit 6 (WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick) over every frame drained this step,
-      # so a pulse shorter than one drain is not lost. Rain evidence that only RE-ARMS an active Phase 143 rain latch.
+      # so a pulse shorter than one drain is not lost. Read only by the Phase 143 rain latch (RAIN_LATCH, off since Phase 145).
       _mist = cp.vl_all["CCNC_WIPER"]["WIPER_STALK_PULSE"]
       self.wiper_mist_pulse = bool(any(_mist)) if len(_mist) else bool(cp.vl["CCNC_WIPER"]["WIPER_STALK_PULSE"])
       # Phase 72: factory LFA state and the request the MDPS receives (never part of canValid; staleness against the

@@ -8,6 +8,9 @@
           independent of the wheel icon's fade, in the bottom-right corner clear of the other HUD elements, hidden while
           the blind-spot indicator or the eGPU model icon (same corner) is up
   ext-14  route_extract v14: wiper_b18, wiper_cnt, rain_w, rain_act
+
+Phase 145 (report §173/§174): the bit is the AUTO switch POSITION, so RAIN_LATCH is OFF by default (the switch-based
+Phase 37a rule; test_phase145). The latch tests below switch it on (fixture `latch`) and keep checking the latch itself.
 """
 import math
 import os
@@ -34,6 +37,11 @@ def src(rel):
 
 
 # ====================================================================== rain-1: the latch (real CarController._update_rain)
+@pytest.fixture
+def latch(monkeypatch):
+  monkeypatch.setattr(P, "RAIN_LATCH", True)
+
+
 def _state():
   return types.SimpleNamespace(wiper_on_frames=0, wiper_off_frames=0, wiper_stale_frames=0, rain_active=False, rain_w=0.0)
 
@@ -74,19 +82,19 @@ def _seg(n, on=False, stale=False, mist=False):
 
 
 def test_rain_1_constants():
-  assert P.RAIN_LATCH is True and P.RAIN_LATCH_HOLD_FRAMES == 60000
+  assert P.RAIN_LATCH is False and P.RAIN_LATCH_HOLD_FRAMES == 60000                # Phase 145: off by default
   assert P.RAIN_WIPER_ON_FRAMES == 500 and P.RAIN_WIPER_OFF_FRAMES == 6000       # owner: 5 s on, 60 s off kept
   assert P.RAIN_LATCH_HOLD_FRAMES * DT_CTRL >= 3 * 195                          # longest in-rain AUTO gap seen (cc)
 
 
-def test_rain_1_on_debounce_unchanged():
+def test_rain_1_on_debounce_unchanged(latch):
   act, _, _ = _drive(_seg(P.RAIN_WIPER_ON_FRAMES - 1, on=True))
   assert not any(act)
   act, _, _ = _drive(_seg(P.RAIN_WIPER_ON_FRAMES, on=True))
   assert act[-1] and not act[-2]
 
 
-def test_rain_1_auto_pause_holds_until_the_latch_expires():
+def test_rain_1_auto_pause_holds_until_the_latch_expires(latch):
   """AUTO with the rain sensor not asking for wipes (bit 0 = 0): held for 600 s, not 60 s"""
   seq = _seg(1000, on=True) + _seg(P.RAIN_LATCH_HOLD_FRAMES - 1) + _seg(1)
   act, w, _ = _drive(seq)
@@ -95,13 +103,13 @@ def test_rain_1_auto_pause_holds_until_the_latch_expires():
   assert not act[-1]                                             # 600 s after the last ON frame
 
 
-def test_rain_1_any_on_frame_restarts_the_hold():
+def test_rain_1_any_on_frame_restarts_the_hold(latch):
   seq = _seg(600, on=True) + _seg(50000) + _seg(1, on=True) + _seg(P.RAIN_LATCH_HOLD_FRAMES - 1)
   act, _, _ = _drive(seq)
   assert all(act[600:])
 
 
-def test_rain_1_mist_pulse_rearms_but_never_starts():
+def test_rain_1_mist_pulse_rearms_but_never_starts(latch):
   # active: a 0.3 s mist flick 500 s into a pause re-arms the hold (600 s from the flick)
   seq = _seg(600, on=True) + _seg(50000) + _seg(30, mist=True) + _seg(P.RAIN_LATCH_HOLD_FRAMES - 1)
   act, _, _ = _drive(seq)
@@ -116,7 +124,7 @@ def test_rain_1_mist_pulse_rearms_but_never_starts():
   assert not act[-1]
 
 
-def test_rain_1_lost_message_still_ends_after_60_s():
+def test_rain_1_lost_message_still_ends_after_60_s(latch):
   """unknown input keeps the old 'not rain' fallback: stale for RAIN_WIPER_OFF_FRAMES (60 s) ends rain mode"""
   act, _, _ = _drive(_seg(600, on=True) + _seg(P.RAIN_WIPER_OFF_FRAMES - 1, stale=True))
   assert act[-1]
@@ -152,7 +160,7 @@ def test_rain_1_kill_switch_restores_phase_37a_exactly(monkeypatch):
   assert sum(1 for a, b in zip(act, act[1:]) if a and not b) >= 2         # the sequence does exercise releases
 
 
-def test_rain_1_latch_only_ever_holds_longer():
+def test_rain_1_latch_only_ever_holds_longer(latch):
   """the latch only adds rain-mode frames (rain mode lowers authority): every old-active frame is new-active"""
   seq = _mixed_seq(seed=11)
   new, wn, _ = _drive(seq)
@@ -174,7 +182,7 @@ def _from_runs(runs):
 
 
 @pytest.mark.parametrize("runs,old_rel", [(CC_RUNS, 3), (CD_RUNS, 1)])
-def test_rain_1_rainy_routes(runs, old_rel):
+def test_rain_1_rainy_routes(runs, old_rel, latch):
   seq = _from_runs(runs)
   new, _, _ = _drive(seq)
   old = [a for a, _ in _old_reference(seq)]
@@ -226,7 +234,7 @@ def test_rain_2_card_and_capnp():
   assert "rainActive @16 :Bool;" in src("openpilot/cereal/custom.capnp")
 
 
-def test_rain_2_controller_runs_the_latch():
+def test_rain_2_controller_runs_the_latch(latch):
   s = Sim()
   run_signal(s, P.RAIN_WIPER_ON_FRAMES + 100, v=60 * KPH, wiper=True)
   assert s.cc.rain_active
@@ -422,7 +430,7 @@ def test_ext_14_old_log_defaults():
 # ====================================================================== docs / kill switches
 def test_docs_and_kill_switches():
   v = src("opendbc_repo/opendbc/car/hyundai/values.py")
-  assert "RAIN_LATCH             = True" in v and "Kill: RAIN_LATCH = False" in v
+  assert "RAIN_LATCH             = False" in v and "RAIN_LATCH = True restores the Phase 143 hold" in v
   assert "Kill: RAIN_LATCH = False -> exactly the Phase 37a logic." in src("opendbc_repo/opendbc/car/hyundai/carcontroller.py")
   rules = src("tools/i6nv3_bench/STEERING_RULES.md")
   assert "RAIN_LATCH = False" in rules and "Phase 143" in rules

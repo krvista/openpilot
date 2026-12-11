@@ -1,3 +1,4 @@
+import copy
 import math
 from collections import deque
 from opendbc.can import CANPacker
@@ -170,6 +171,35 @@ SF_HOD_TOUCH          = 1 << 28   # Phase 51: brief light touch exempted from th
 SF_HAND_GAP           = 1 << 29   # Phase 58: hand-on gap cap bound the request this frame
 SF_MDPS_COMP          = 1 << 30   # (logs before Phase 89 only) Phase 59 MDPS inverse-model compensator shaping the request
 SF_ENTRY_BOOST        = 1 << 31   # (logs before Phase 89 only) Phase 63b corner-entry boost / Phase 69b corner-exit lead
+
+# Phase 145 (values.py P138_SHADOW): what CarController.update() and the sunnypilot mixins (MADS, lead data, longitudinal,
+# ESCC, ICBM) set before create_canfd_msgs - inputs only; the pre-138 clone takes them from the controller every frame
+_P138_SYNC = frozenset((
+  'frame', '_cc_sp', 'apply_torque_last', 'angle_limit_counter', 'alert_max_angle_frames', 'alert_vm_limit_cooldown_frames',
+  'cancel_counter', 'last_button_frame',
+  'mads', 'lat_disengage_blink', 'lat_disengage_init', 'prev_lat_active', 'lkas_icon', 'lfa_icon', 'main_cruise_enabled',
+  'lead_one', 'lead_two', 'lead_distance', 'lead_rel_speed', 'lead_visible', '_lead_on_counter', '_lead_off_counter',
+  'gap_counter', 'object_gap',
+  'tuning', 'car_config', 'long_control_state_last', 'stopping', 'stopping_count', 'accel_cmd', 'desired_accel',
+  'actual_accel', 'accel_last', 'jerk_upper', 'jerk_lower', 'comfort_band_upper', 'comfort_band_lower',
+  'ESCC', 'car_state', 'escc_aeb_dec_cmd', 'escc_aeb_dec_cmd_act', 'escc_aeb_warning', 'escc_cmd_act', 'use_escc',
+  'CC_SP', 'ICBM', 'button_frame',
+))
+_P145_OWN = frozenset(('p145_kind', 'p138_shadow', 'p138_v', 'p138_diff', 'p138_frames', 'p138_stepped', 'p138_cap',
+                       'p138_bound', 'dry_shadow', 'dry_stepped', 'dry_tail', 'p145_failed', 'p145_failures'))
+# the rain weight's residual (tau 10 s, never exactly 0) and the rates blended by it
+_P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
+_P138_DORMANT = frozenset(('fr_angle', 'fr_rate', 'fr_gain', 'fr_frames', 'fr_after_gain', 'fr_after_wire', 'fr_restarts', 'mh_gain'))
+# objects (not plain values or containers) a Phase 145 clone shares with the controller: constants and inputs, only read
+# inside create_canfd_msgs (the packer is not shared: _p145_own_packer). test_phase145 fails on any other shared object.
+_P145_SHARED = frozenset(('CP', 'CP_SP', 'CAN', 'VM', 'BASELINE_VM', 'params', 'ESCC', '_cc_sp', 'car_config', 'tuning'))
+
+
+# Phase 145 telemetry (card.py -> carStateSP.steerGuardFlags, CarController.guard_flags): the Phase 145 clones and guard
+GF_BOUND      = 1 << 0   # a clone bound the sent wire or gain this frame (p138_bound)
+GF_P138       = 1 << 1   # the pre-138 clone is running (values.py P138_SHADOW)
+GF_DRY        = 1 << 2   # the dry clone is running (values.py RAIN_DRY_SHADOW)
+GF_FAILED     = 1 << 3   # a clone's run failed this frame and it was dropped (no cap from it; p145_failures counts them)
 
 
 # Phase 72 telemetry (card.py -> carStateSP.gatewayFlags): what the vehicle's ADAS controller is doing with our request
@@ -678,6 +708,21 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.wire_fade_on = False     # Phase 106: the last frame's wire was off the normal wire
     self.aci_gain_wire = 0.0      # Phase 106: the gain on the message (= aci_gain_sent unless the shifted wire lags)
     self.wire_gain_cap = None     # Phase 106: the lowered gain of the last frame, while below the normal gain
+    # Phase 145 (values.py P138_SHADOW): the pre-138 clone and the values the pre-138 rule holds while lateral is off
+    self.p145_kind = None         # None: the controller; 'p138' / 'dry': a Phase 145 clone (never clones itself)
+    self.p138_shadow = None       # the clone running the pre-138 rule (None = it would be in this controller's state)
+    self.p138_v = (False, False, 0)   # (fr_episode, mh_armed, fr_restarts) under the pre-138 rule, while p138_diff
+    self.p138_diff = False        # those differ from this controller's (set on lateral-off frames only)
+    self.p138_frames = 0          # frames the clone has run
+    self.p138_stepped = False     # the clone ran this frame (its sent wire / gain are this frame's)
+    self.p138_cap = None          # the lowered message gain of the last frame (climbs back at the 37a rise cap)
+    self.p138_bound = False       # telemetry: a clone bound the wire or the gain this frame
+    # Phase 145 (values.py RAIN_DRY_SHADOW): the clone with the rain input forced off, while rain mode can act
+    self.dry_shadow = None
+    self.dry_stepped = False
+    self.dry_tail = 0             # frames rain mode has been off (rain_w < RAIN_CLIMB_MIN_W) with the dry clone running
+    self.p145_failed = False      # telemetry: a clone's run failed this frame (it was dropped)
+    self.p145_failures = 0        # clone runs that failed this ignition (each drops that clone: no cap from it)
     # Phase 111 / 112: caps on the message gain (values.py EARLY_YIELD_* / LC_HOLD_*), min with the normal gain
     self.ey_cap = 1.0             # Phase 111: early-yield cap
     self.ey_hold = 0              # Phase 111: frames the target has been above the cap
@@ -921,20 +966,20 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     return pulse
 
   def _update_rain(self, CS) -> None:
-    """Phase 37a / 143 rain mode: CCNC_WIPER -> debounced flag rain_active -> ramped weight rain_w (tau up 3 s, down 10 s).
+    """Phase 37a / 143 / 145 rain mode: CCNC_WIPER -> debounced flag rain_active -> ramped weight rain_w (tau up 3 s, down 10 s).
 
     Phase 37a: FRONT_WIPER_ON (0x35c byte 18 bit 0) ON for RAIN_WIPER_ON_FRAMES (5 s) sets the flag; not-ON (bit 0, or
     the message stale > 1 s) for RAIN_WIPER_OFF_FRAMES (60 s) clears it.
-    Phase 143 (owner report 12-10: "AUTO wiper, not moving -> droplet off"; t192 signal search): the device's buses carry
-    no front-wiper switch POSITION (OFF / AUTO / LOW / HIGH); FRONT_WIPER_ON is the body controller's wiper-OPERATING state,
-    which in AUTO drops to 0 whenever the rain sensor stops asking for wipes (cc 12-07: OFF runs of 92 / 195 / 297 s in
-    rain, all slow city driving; four bit-6 mist flicks, all inside those OFF runs). With RAIN_LATCH, once rain mode is on it is
-    held until the bit has been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s; the longest in-rain gap seen is 195 s), i.e. the
-    60 s off-delay now runs from the wiper's last operation, not from the switch leaving AUTO, which the car does not
-    report. A mist pulse (bit 6) while active re-arms the hold; it never starts rain mode (a washer / mist flick in dry
-    weather). A LOST message keeps the old rule: rain mode ends once the message has been stale for RAIN_WIPER_OFF_FRAMES
-    (60 s), so an unknown input still falls back to 'not rain' after 60 s. The 5 s on-debounce is unchanged.
+    Phase 145 (report §173 wiper test): the bit is the front-wiper switch POSITION AUTO (1 from the moment the stalk is
+    put in AUTO, wipes or not; the wipes themselves are on 0x3D7), so this is the owner's switch-based rule: rain mode
+    5 s after the switch goes to AUTO, off 60 s after it leaves AUTO. The default (RAIN_LATCH = False) is exactly the
+    Phase 37a logic.
+    Phase 143 RAIN_LATCH (off by default since Phase 145): it took the bit for the wiper-OPERATING state and held rain
+    mode until the bit had been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s), a mist pulse (bit 6) re-arming the hold, a
+    lost message still ending it after RAIN_WIPER_OFF_FRAMES (60 s). As the bit is the switch position, that only
+    stretched rain mode 600 s past the switch leaving AUTO (de 12-11: 868 s on a dry road).
     Kill: RAIN_LATCH = False -> exactly the Phase 37a logic.
+    Phase 145 (values.py RAIN_DRY_SHADOW): the dry clone sees no rain (flag off, weight 0); the controller is unchanged.
     """
     stale = bool(getattr(CS, "wiper_stale", True))
     wiper_on = bool(getattr(CS, "wiper_front_on", False)) and not stale
@@ -956,6 +1001,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.rain_active = False
     _rt = CarControllerParams.RAIN_RAMP_UP_TAU_S if self.rain_active else CarControllerParams.RAIN_RAMP_DN_TAU_S
     self.rain_w += (DT_CTRL / (_rt + DT_CTRL)) * ((1.0 if self.rain_active else 0.0) - self.rain_w)
+    if getattr(self, 'p145_kind', None) == 'dry':
+      self.rain_active, self.rain_w = False, 0.0   # (the debounce counters run as in the controller)
 
   def _rain_climb_rates(self, v_kph: float) -> None:
     """Phase 133 (values.py RAIN_CLIMB_SCALE): this frame's climb rates of the message gain in rain. climb_cap = 0.04 +
@@ -1453,7 +1500,201 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
     return can_sends
 
+  def _p145_clone(self, kind: str):
+    """Phase 145: a copy of this controller to run alongside it on the same inputs. kind 'p138': as the pre-138 rule
+    would have it now (the same state with the three values that rule holds, p138_v); 'dry': this state, with the rain
+    input forced off from here on. Containers are copied. The CAN packer is NOT only read: packing a message whose
+    COUNTER is not given advances packer.counters, so a clone gets its own packer with its own counter dict (taken
+    from the controller's again every frame in _p145_step) - what the controller sends keeps its own +1 per send.
+    Objects that only carry inputs or constants (CP, CP_SP, the vehicle models, params, the sunnypilot mixin objects;
+    _P145_SHARED) are shared - a clone only reads them (test_phase145 checks the shared set against that list)."""
+    sh = copy.copy(self)
+    for k, v in vars(self).items():
+      if isinstance(v, deque):
+        setattr(sh, k, deque(v, maxlen=v.maxlen))
+      elif isinstance(v, (list, dict, set)):
+        setattr(sh, k, copy.copy(v))
+    self._p145_own_packer(sh)
+    sh.p138_shadow, sh.dry_shadow, sh.p145_kind, sh.p138_diff, sh.p138_cap = None, None, kind, False, None
+    if kind == 'p138':
+      sh.fr_episode, sh.mh_armed, sh.fr_restarts = self.p138_v
+    return sh
+
+  def _p145_own_packer(self, sh) -> None:
+    """Phase 145: the clone packs with its own packer, its counters a copy of the controller's (never the same dict)."""
+    if sh.packer is self.packer:
+      sh.packer = copy.copy(self.packer)
+    cnt = getattr(self.packer, 'counters', None)
+    if isinstance(cnt, dict):
+      sh.packer.counters = dict(cnt)
+
+  @staticmethod
+  def _p145_run(sh, args) -> bool:
+    try:
+      # the clone gets its own shallow copy of CS with its dicts copied (msg_161 / msg_162: hyundaicanfd.create_ccnc
+      # edits them in place; not reached on this car, CANFD_LKA_STEER_MSG without op longitudinal, but never shared)
+      cs = copy.copy(args[6])
+      for k, v in vars(args[6]).items():
+        if isinstance(v, dict):
+          setattr(cs, k, dict(v))
+      sh.create_canfd_msgs(*args[:6], cs, args[7])
+    except Exception:
+      return False                 # never let a clone stop the controller (no clone = no cap)
+    return True
+
+  def _p145_step(self, args, CC) -> None:
+    """Phase 145: start / run / end the clones, before this controller runs this frame.
+    p138 (values.py P138_SHADOW): started at the first lateral-on frame after lateral-off frames in which the pre-138
+    rule would hold other values (p138_diff); ended when its state equals this controller's, or after
+    P138_SHADOW_MAX_FRAMES (at the cap or a failed run on a lateral-off frame its three pre-138 values carry on in
+    p138_v, _p138_release). dry (values.py RAIN_DRY_SHADOW): started at the first frame in which rain mode can act
+    (rain_active, rain_w >= RAIN_CLIMB_MIN_W, or the 5 s on-debounce completing this frame); ended only while it cannot
+    (the same three, negated) and its state equals this controller's apart from the residual weight and what is blended
+    by it (_P145_RAIN_W), or RAIN_DRY_TAIL_FRAMES after that - one clone per rain period."""
+    P = CarControllerParams
+    self.p138_stepped = self.dry_stepped = self.p145_failed = False
+    if self.p145_kind is not None:
+      return
+    lat_on = bool(CC.latActive)
+    if not (P.P138_SHADOW and P.FAST_RETURN_ARM_LAT_ONLY):
+      self.p138_shadow, self.p138_diff = None, False
+    elif self.p138_shadow is None and self.p138_diff and lat_on:
+      self.p138_shadow, self.p138_frames = self._p145_clone('p138'), 0
+      self.p138_diff, self.p138_v = False, (False, False, 0)
+    # rain mode cannot act this frame: flag off, weight below RAIN_CLIMB_MIN_W (dry for Phase 133) and the 5 s on-debounce
+    # not completing this frame. The dry clone starts only when this is False and is dropped only while it is True (the
+    # weight decays toward 0 but never reaches it, so a start on rain_w > 0 re-made a clone every frame after rain).
+    _off = (not self.rain_active and self.rain_w < P.RAIN_CLIMB_MIN_W
+            and self.wiper_on_frames < P.RAIN_WIPER_ON_FRAMES - 1)
+    if not P.RAIN_DRY_SHADOW:
+      self.dry_shadow = None
+    elif self.dry_shadow is None and not _off:
+      self.dry_shadow, self.dry_tail = self._p145_clone('dry'), 0
+    if self.p138_shadow is not None:
+      if self._p145_same(self.p138_shadow):
+        self.p138_shadow = None      # converged: the pre-138 path is this path from here on
+      elif self.p138_frames >= P.P138_SHADOW_MAX_FRAMES:
+        self._p138_release(self.p138_shadow, lat_on)    # the time cap
+    if self.dry_shadow is not None:
+      self.dry_tail = self.dry_tail + 1 if _off else 0
+      if _off and (self.dry_tail > P.RAIN_DRY_TAIL_FRAMES or self._p145_same(self.dry_shadow, _P145_RAIN_W)):
+        self.dry_shadow = None
+    for sh in (self.p138_shadow, self.dry_shadow):
+      if sh is not None:
+        self._p145_own_packer(sh)
+        # what update() set before this call (mixins: MADS, lead data, longitudinal; frame / CarControlSP) - inputs only
+        for k in _P138_SYNC:
+          if k in self.__dict__:
+            sh.__dict__[k] = self.__dict__[k]
+    if self.p138_shadow is not None:
+      _v0 = (self.p138_shadow.fr_episode, self.p138_shadow.mh_armed, self.p138_shadow.fr_restarts)
+      if self._p145_run(self.p138_shadow, args):
+        self.p138_frames += 1
+        self.p138_stepped = True
+      else:
+        self.p145_failed, self.p145_failures = True, self.p145_failures + 1
+        self.p138_shadow.fr_episode, self.p138_shadow.mh_armed, self.p138_shadow.fr_restarts = _v0
+        self._p138_release(self.p138_shadow, lat_on)
+    if self.dry_shadow is not None:
+      if self._p145_run(self.dry_shadow, args):
+        self.dry_stepped = True
+      else:
+        self.p145_failed, self.p145_failures = True, self.p145_failures + 1
+        self.dry_shadow = None
+
+  @property
+  def guard_flags(self) -> int:
+    """Phase 145 telemetry (GF_*), mirrored by card.py to carStateSP.steerGuardFlags."""
+    return ((GF_BOUND if self.p138_bound else 0) | (GF_P138 if self.p138_shadow is not None else 0)
+            | (GF_DRY if self.dry_shadow is not None else 0) | (GF_FAILED if self.p145_failed else 0))
+
+  def _p138_release(self, sh, lat_on: bool) -> None:
+    """Phase 145: drop the p138 clone before it converged (time cap or a failed run). On a lateral-off frame the
+    pre-138 rule's three armed values (as the clone held them before this frame) carry on in p138_v / p138_diff, so the
+    next re-engage still gets a pre-138 clone; on a lateral-on frame nothing carries on (the cap ends the guard)."""
+    self.p138_shadow = None
+    if not lat_on:
+      self.p138_v = (bool(sh.fr_episode), bool(sh.mh_armed), int(sh.fr_restarts))
+      self.p138_diff = self.p138_v != (bool(self.fr_episode), bool(self.mh_armed), int(self.fr_restarts))
+
+  def _p145_same(self, sh, skip=frozenset()) -> bool:
+    """Phase 145: the clone's state equals this controller's (every plain value and history), i.e. from here on the
+    clone's path is this path. The Phase 104 / 108 registers that a lead / handover start sets afresh (_P138_DORMANT)
+    are not compared while both machines are idle (nothing reads them then; fr_restarts is reset by the next press, the
+    only way to a new episode)."""
+    sh = sh.__dict__
+    idle = not (self.fr_episode or self.fr_on or self.fr_hold or self.fr_after or self.mh_armed or self.mh_on)
+    for k, v in self.__dict__.items():
+      if k in _P145_OWN or k in _P138_SYNC or k in skip or (idle and k in _P138_DORMANT):
+        continue
+      w = sh.get(k)
+      if isinstance(v, float):
+        if not (isinstance(w, float) and (v == w or (v != v and w != w))):
+          return False
+      elif v is None or isinstance(v, (bool, int, str, tuple)):
+        if type(v) is not type(w) or v != w:
+          return False
+      elif isinstance(v, (deque, list)):
+        if not isinstance(w, type(v)) or list(v) != list(w):
+          return False
+      elif isinstance(v, (dict, set)):
+        if v != w:
+          return False
+    return True
+
+  def _p145_guard(self, gain_tx, wire_tx, hand: bool, wheel: float, gov_can, ws_prev: float, wf_prev: bool,
+                  tx_rejected: bool, active: bool):
+    """Phase 145 (values.py P138_SHADOW / RAIN_DRY_SHADOW): in a hand frame, the sent wire no further from the wheel
+    than any running clone's (moved toward the wheel, never past it, from the angle sent last within the panda's
+    window) and the sent gain and gain x |wire - wheel| not above any clone's. After a lowered frame the gain climbs
+    back at the 37a rise cap. Returns (gain, wire)."""
+    P = CarControllerParams
+    self.p138_bound = False
+    if gain_tx is None or not active or not (P.P138_SHADOW or P.RAIN_DRY_SHADOW):
+      self.p138_cap = None
+      return gain_tx, wire_tx
+    g0 = gain_tx
+    if self.p138_cap is not None:
+      gain_tx = min(gain_tx, min(1.0, math.floor((self.p138_cap + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004))
+    refs = []
+    if hand and math.isfinite(wheel):
+      for sh, ok in ((self.p138_shadow, self.p138_stepped), (self.dry_shadow, self.dry_stepped)):
+        if sh is not None and ok:
+          _act = bool(sh.steer_debug_flags & SF_WIRE_ACTIVE)
+          refs.append((float(sh.aci_gain_wire) if _act else 0.0, abs(float(sh.wire_sent_last) - wheel)))
+    if refs:
+      e_sh = min(e for _, e in refs)
+      if abs(wire_tx - wheel) > e_sh + 1e-6 and gov_can is not None:
+        # toward the wheel to the clone's distance (rounded toward the wheel), between the wire and the wheel, within
+        # what the panda allows from the angle sent last (a rejected echo: the measured angle, as tx_angle_last)
+        _d_c, _a_c, _ref_c = gov_can
+        _tx_c = int(round(wire_tx * 10.0))
+        if wire_tx > wheel:
+          _wh_c = math.ceil(wheel * 10.0 - 1e-9)
+          _want_c = max(math.floor((wheel + e_sh) * 10.0 + 1e-9), _wh_c)
+        else:
+          _wh_c = math.floor(wheel * 10.0 + 1e-9)
+          _want_c = min(math.ceil((wheel - e_sh) * 10.0 - 1e-9), _wh_c)
+        _lo, _hi = min(_tx_c, _wh_c), max(_tx_c, _wh_c)
+        _l_c = _ref_c if (not wf_prev or tx_rejected) else int(round(ws_prev * 10.0))
+        _ilo, _ihi = max(_lo, _l_c - _d_c, -_a_c), min(_hi, _l_c + _d_c, _a_c)
+        if _ilo <= _ihi:
+          _c = int(_clip(_want_c, _ilo, _ihi))
+          if abs(_c / 10.0 - wheel) < abs(wire_tx - wheel):
+            wire_tx = _c / 10.0
+            self.p138_bound = True
+      e = abs(wire_tx - wheel)
+      cap = min((g if (e <= es + 1e-9 or e <= 1e-9) else g * es / e) for g, es in refs)
+      cap = math.floor(max(cap, 0.0) / 0.004 + 1e-6) * 0.004
+      if gain_tx > cap:
+        gain_tx = cap
+        self.p138_bound = True
+    self.p138_cap = gain_tx if gain_tx < g0 - 1e-6 else None
+    return gain_tx, wire_tx
+
   def create_canfd_msgs(self, apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC):
+    # Phase 145: the pre-138 clone runs first, on the same inputs (values.py P138_SHADOW)
+    self._p145_step((apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC), CC)
     can_sends = []
 
     lka_steering = self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
@@ -1607,6 +1848,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # EMA at least FAST_RETURN_FALL_NM lower than FAST_RETURN_FALL_FRAMES ago). Rising or steady torque at/above
     # FAST_RETURN_NM is not a let-go.
     fr_grip = bool(CS.out.steeringPressed) or self.driver_pressed
+    _fr_ep0, _mh0, _rs0 = self.fr_episode, self.mh_armed, self.fr_restarts   # Phase 145: start-of-frame values
     _tqa = abs(steer_torque_safe)
     self.fr_tq_ema += 0.3 * (_tqa - self.fr_tq_ema)
     self.fr_tq_hist.append(self.fr_tq_ema)
@@ -1620,7 +1862,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                            and self.fr_fall_run >= CarControllerParams.FAST_RETURN_FALL_RUN)
     fr_clean = (CarControllerParams.FAST_RETURN and solo and not fr_grip and not blinker_on
                 and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling))
-    if fr_grip and (CC.latActive or not CarControllerParams.FAST_RETURN_ARM_LAT_ONLY):
+    # Phase 145: a pre-138 clone runs the pre-138 rule (arming while lateral is off too)
+    _arm_lat_only = CarControllerParams.FAST_RETURN_ARM_LAT_ONLY and self.p145_kind != 'p138'
+    _fr_on0 = self.fr_on            # (the re-grab block below reads the lead state from before this frame)
+    if fr_grip and (CC.latActive or not _arm_lat_only):
       self.fr_episode = bool(CarControllerParams.FAST_RETURN and solo)
       self.fr_restarts = 0
       self.mh_armed = bool(CarControllerParams.MATCH_HANDOVER and solo)
@@ -1635,13 +1880,25 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if not fr_grip and not blinker_on and self.fr_restarts < CarControllerParams.FAST_RETURN_RESTARTS:
         self.fr_episode = True
         self.fr_restarts += 1
-    if CarControllerParams.FAST_RETURN_ARM_LAT_ONLY and not CC.latActive:
+    if _arm_lat_only and not CC.latActive:
+      # Phase 145 (values.py P138_SHADOW): the values the pre-138 rule holds after this lateral-off frame (from its own
+      # values while they differ from this controller's, else from this controller's at the start of the frame). While
+      # lateral is off nothing else reads or writes them, so they are the only state in which pre-138 differs here.
+      if CarControllerParams.P138_SHADOW and self.p138_shadow is None:
+        _ep, _mh, _rs = self.p138_v if self.p138_diff else (_fr_ep0, _mh0, _rs0)
+        if fr_grip:
+          _ep, _rs, _mh = bool(CarControllerParams.FAST_RETURN and solo), 0, bool(CarControllerParams.MATCH_HANDOVER and solo)
+        if not fr_clean and _fr_on0 and not fr_grip and not blinker_on and _rs < CarControllerParams.FAST_RETURN_RESTARTS:
+          _ep, _rs = True, _rs + 1
+        self.p138_v = (_ep, _mh, _rs)
       # Phase 138 (audit cc1-1, kill FAST_RETURN_ARM_LAT_ONLY): a press while lateral is off arms nothing: the engage goes through the
       # Phase 75d/73b/92 taper, not a let-go lead
       # (after the re-grab block so its torque-only restart cannot re-arm a lead on a lateral-off frame)
       self.fr_episode = False
       self.mh_armed = False
       self.fr_restarts = 0
+      if CarControllerParams.P138_SHADOW and self.p138_shadow is None:
+        self.p138_diff = self.p138_v != (False, False, 0)
     fr_target = None    # the request the lead chases (set with the request below)
     fr_ceiling = None   # the hands-off gain level the lead gain rises to (set with the gain below)
     mh_target = None    # Phase 108: the hands-off level the handover gain rises to
@@ -3305,6 +3562,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Only the wire moves by it: toward the wheel, never past it and never further from it than the wire above, under
     # the same panda governor from the angle really sent last. Force against the driver (gain x |wire - wheel|) <= without.
     wire_tx = tx_angle
+    _ws_prev, _wf_prev = self.wire_sent_last, self.wire_fade_on   # Phase 145: the angle sent last frame
     _fade = float(getattr(self._cc_sp, 'pressFadeDeg', 0.0) or 0.0) if CarControllerParams.PRESS_FADE_WIRE else 0.0
     if not math.isfinite(_fade):
       _fade = 0.0
@@ -3469,6 +3727,17 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         gain_tx = min(gain_tx, self.lsg_after_cap) if self.lsg_after_cap is not None else gain_tx
     # Phase 133 (report §159, t182): in rain the message gain climbs back no faster than the rain-scaled rate (every
     # overlay climb-back above: Phase 104 / 106 / 108 / 111 / 112 / 114 / 121 / 122 / 124 / 129). Kill: RAIN_CLIMB_SCALE = False.
+    # Phase 145 (values.py P138_SHADOW): in a hand frame (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM) not
+    # more than the pre-138 clone: wire distance from the wheel, gain, gain x distance. Kill: P138_SHADOW = False.
+    # (not gated on TX_GOVERNOR: with that kill the gain caps still apply; only the wire bound needs the governor's window)
+    _p138_on = bool(ccnc_lka_alt and wire_active and effective_lat_active)
+    gain_tx, _wire_p = self._p145_guard(gain_tx, wire_tx, fr_grip or _tqa >= CarControllerParams.FAST_RETURN_NM,
+                                        steer_angle_safe, _gov_can, _ws_prev, _wf_prev,
+                                        bool(getattr(CS, "tx_rejected", False)), _p138_on)
+    if _wire_p != wire_tx:
+      wire_tx = _wire_p
+      self.wire_fade_on = wire_tx != tx_angle   # the panda's reference next frame is this angle (the Phase 106 path)
+      self.wire_sent_last = wire_tx
     gain_tx = self._rain_climb_limit(gain_tx, bool(ccnc_lka_alt and wire_active))
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:

@@ -511,6 +511,22 @@ class CarControllerParams:
   # handover, and the episode state is cleared while lateral is off, so the next engage goes through the 75d/73b/92
   # taper instead of a let-go lead. Authority only goes down. Kill: FAST_RETURN_ARM_LAT_ONLY = False (= HEAD).
   FAST_RETURN_ARM_LAT_ONLY  = True
+  # Phase 145 (report §173/§174): the cc1-1 rule above sends the re-engage through the taper, which in a few hand frames
+  # right after lateral comes back (MADS re-activation, parking-latch release) carried MORE gain / wire offset than the
+  # pre-138 path (cc 07:51:14: 0.08 -> 0.84-1.0 at 125-149 Nm; cd 20:22:25: wire 17.7 deg apart at 6 km/h). Pre-138
+  # shadow: while lateral is off the three armed values (fr_episode, mh_armed, fr_restarts) the pre-138 rule would
+  # hold are tracked (they are the only state the rule changes while lateral is off); at the first lateral-on frame
+  # where they differ, the controller is cloned with those values and the clone runs the pre-138 rule alongside, on the
+  # same inputs, until its state equals the controller's (or P138_SHADOW_MAX_FRAMES). In a hand frame (EPS flag,
+  # driver_pressed, raw |torque| >= FAST_RETURN_NM) the sent wire is not further from the wheel than the clone's and the
+  # sent gain and gain x |wire - wheel| are not above the clone's; after a lowered frame the gain climbs back at the
+  # 37a rise cap. Let-go frames keep the cc1-1 taper. If the clone is dropped at P138_SHADOW_MAX_FRAMES (or a run of
+  # it fails) on a lateral-off frame, its three armed values carry on in the tracking, so the next re-engage still gets
+  # a pre-138 clone. Not gated on TX_GOVERNOR: with that kill the gain caps still apply (the wire bound needs the
+  # governor's window). Telemetry: carStateSP.steerGuardFlags (carcontroller.py GF_*). Only lowers authority.
+  # Kill: P138_SHADOW = False (= Phase 144).
+  P138_SHADOW               = True
+  P138_SHADOW_MAX_FRAMES    = 6000     # 60 s: the clone is dropped after this even if its state never re-converged
   FAST_RETURN_NM            = 120.0    # raw column torque: below = let go (full lead gain)
   FAST_RETURN_TOP_NM        = 280.0    # below this a FALLING torque is a let-go too (the EPS flag's release level)
   FAST_RETURN_FALL_NM       = 30.0     # falling: the |torque| EMA (alpha 0.3) at least this much lower than ...
@@ -1198,26 +1214,40 @@ class CarControllerParams:
   ACIGAIN_GRIP_START_SPEEDS_KPH  = [40.0, 60.0]
   ACIGAIN_GRIP_START_V           = [60.0, 50.0]
   ACIGAIN_GRIP_START_RAIN_NM     = 30.0
-  # Rain mode input: front-wiper switch state from ECAN 0x35c byte 18 bit 0
-  # (CCNC_WIPER.FRONT_WIPER_ON). 2026-09-01 rain routes (0x58/0x59): bit held
-  # 1 for 42 min / 24 min with zero toggles from the moment the windshield got
-  # wet to arrival; four dry routes (~3 h): never set. Debounced ON 5 s / OFF
-  # 60 s, message stale > 1 s counts as OFF input (same 60 s OFF debounce), and the weight RAMPS (no step): up
-  # tau 3 s, down tau 10 s. Kill: RAIN_WIPER_ON_FRAMES = 10**9.
+  # Rain mode input: front-wiper switch POSITION AUTO from ECAN 0x35c byte 18 bit 0 (CCNC_WIPER.FRONT_WIPER_ON).
+  # t197 wiper test (report §173): the bit is 1 exactly while the stalk is in AUTO (on the switch, +0.32-0.39 s before
+  # the first AUTO wipe, 11 of 11), whether or not the rain sensor is asking for wipes; the wipes themselves are on
+  # 0x3D7. So rain mode = switch in AUTO: debounced ON 5 s / OFF 60 s after the switch leaves AUTO,
+  # message stale > 1 s counts as OFF input (same 60 s OFF debounce), and the weight RAMPS (no step): up tau 3 s,
+  # down tau 10 s.
+  # Kill: RAIN_WIPER_ON_FRAMES = 10**9.
   RAIN_WIPER_ON_FRAMES   = 500
   RAIN_WIPER_OFF_FRAMES  = 6000
   RAIN_STALE_NS          = int(1.0e9)
   RAIN_RAMP_UP_TAU_S     = 3.0
   RAIN_RAMP_DN_TAU_S     = 10.0
-  # Phase 143 RAIN LATCH (owner report 12-10 "wiper in AUTO, not moving -> droplet off"; t192): no switch-POSITION signal
-  # exists on the device buses (51 segments, every bit of buses 0/1/2), and FRONT_WIPER_ON is the wiper-OPERATING state
-  # (0 in AUTO between rain-sensor demands: cc 12-07 OFF runs 92 / 195 / 297 s in rain). Once active, rain mode is held
-  # until FRONT_WIPER_ON has been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s); a WIPER_STALK_PULSE (mist) while active
-  # re-arms it. A lost message (stale > 1 s) for RAIN_WIPER_OFF_FRAMES (60 s) still ends it (the old unknown -> 'not rain'
-  # fallback). Offline (real _update_rain, cc / cd): rain mode after the first 5 s ON 70.7 -> 100 % / 98.6 -> 100 %,
-  # releases in the drive 3 -> 0 / 1 -> 0; dry segments never set. Limit: nothing before the first wipe of a drive. Kill: RAIN_LATCH = False.
-  RAIN_LATCH             = True
+  # Phase 143 RAIN LATCH, OFF since Phase 145 (report §173/§174). It read the bit as the wiper-OPERATING state and held
+  # rain mode for RAIN_LATCH_HOLD_FRAMES (600 s) after the bit was last 1 (a WIPER_STALK_PULSE re-arming it). The bit is
+  # the AUTO switch POSITION, so the latch only stretched rain mode 600 s past the switch leaving AUTO: de 12-11 868 s of
+  # rain mode on a dry road (0 sensor wipes) and 24 hand frames with more gain than the switch-based rule (max +0.18).
+  # Phase 145: back to the owner's switch-based rule (Phase 37a: off 60 s after the switch leaves AUTO).
+  # RAIN_LATCH = True restores the Phase 143 hold (test option only; kill = False).
+  RAIN_LATCH             = False
   RAIN_LATCH_HOLD_FRAMES = 60000
+  # Phase 145 (report §173/§174): rain mode must never give MORE authority against a hand than the dry path. Rain mode
+  # only lowers the normal path's rates and grip start (and Phase 133 is min-only), but the slower ramps leave the
+  # controller in other states, from which a later hand frame can carry more (replay, latch off, rain vs dry input: cc
+  # 77 / cd 277 / d9 61 / db 102 hand frames, max +0.68 at cd 20:07:49). Dry clone: from the first frame in which rain
+  # mode can act, the controller is cloned and the clone runs with the rain input forced off, on the same inputs; in a
+  # hand frame (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM) the sent wire is not further from the wheel
+  # than the clone's and the sent gain and gain x |wire - wheel| are not above the clone's (the Phase 145 P138_SHADOW
+  # guard; with both clones running, the smaller of the two); after a lowered frame the gain climbs back at the 37a
+  # rise cap. Once rain mode is off and the weight is below RAIN_CLIMB_MIN_W (~70 s), the clone is dropped when its
+  # state equals the controller's (apart from the weight's residual) or RAIN_DRY_TAIL_FRAMES after that; a new one is
+  # made only when rain mode can act again (one clone per rain period: the weight never reaches 0). Only lowers
+  # authority. Kill: RAIN_DRY_SHADOW = False (= rain mode as Phase 37a / 133, no clone).
+  RAIN_DRY_SHADOW        = True
+  RAIN_DRY_TAIL_FRAMES   = 6000
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s

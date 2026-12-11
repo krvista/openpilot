@@ -84,9 +84,10 @@ Saved (carState-rate grid, T relative to the first log message):
   not model_name. models = the model label (model_name, 'default' or '') of every
   initData that has params, in order of first appearance (a route that spans a reboot after a model change).
   Older npz files have none of these fields: read them as unknown ('').
-  v14 (12-10, t192 Phase 143 rain latch): wiper_b18 = the whole CCNC_WIPER byte 18 (bit 0 FRONT_WIPER_ON, the wiper-OPERATING
-  state - 0 in AUTO between rain-sensor demands; bit 6 WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick that re-arms
-  the rain latch; bit 3 never seen), wiper_cnt = byte 2 (a change counter: +1 only when the payload changes); both -1
+  v14 (12-10, t192 Phase 143 rain latch): wiper_b18 = the whole CCNC_WIPER byte 18 (bit 0 FRONT_WIPER_ON = the front-wiper
+  switch in AUTO (report §173 wiper test; Phase 143 had read it as the wiper-OPERATING state - wrong, the wipes are on
+  0x3D7); bit 6 WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick, read only by the Phase 143 latch (off since Phase
+  145); bit 3 never seen), wiper_cnt = byte 2 (a change counter: +1 only when the payload changes); both -1
   before the first frame. rain_w / rain_act = carStateSP.rainWeight (Phase 142) / rainActive (Phase 143): the car
   controller's rain weight and flag; logs before those phases read 0 / False - reconstruct them from wiper / wiper_b18
   with CarController._update_rain. The 5 Hz frames are sample-and-held on the grid, so a 0.3 s bit-6 pulse is kept.

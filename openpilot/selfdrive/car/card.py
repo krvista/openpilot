@@ -273,6 +273,8 @@ class Car:
     _rw = float(getattr(self.CI.CC, 'rain_w', 0.0) or 0.0)
     CS_SP.rainWeight = min(1.0, max(0.0, _rw)) if math.isfinite(_rw) else 0.0
     CS_SP.rainActive = bool(getattr(self.CI.CC, 'rain_active', False))   # Phase 143: the flag itself (droplet on / off)
+    # i6n Phase 145: the clone guard (GF_* bits: bound / pre-138 clone / dry clone / clone failed), telemetry only
+    CS_SP.steerGuardFlags = int(getattr(self.CI.CC, 'guard_flags', 0)) & 0xFF
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
