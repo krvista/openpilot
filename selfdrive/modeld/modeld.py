@@ -17,7 +17,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
-from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
+from openpilot.sunnypilot.modeld_v2.camera_offset_helper import AdaptiveOffset, CameraOffsetHelper, read_adaptive_enabled
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -201,6 +201,8 @@ def main(demo=False):
   # sunnypilot CameraOffset (metres, + = shift the model's centre left) was only applied on the
   # tinygrad model path; apply it here too so the setting works with the stock model.
   camera_offset_helper = CameraOffsetHelper()
+  adaptive_offset = AdaptiveOffset(read_adaptive_enabled(params))
+  adaptive_offset.publish(0.0)
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
@@ -270,6 +272,8 @@ def main(demo=False):
     if sm.frame % 60 == 0:
       model.lat_delay = get_lat_delay(params, sm["liveDelay"].lateralDelay)
       camera_offset_helper.load_offset(params)  # 2026.002.004: out-of-range (old centimetre) values reset to 0
+      adaptive_offset.enabled = read_adaptive_enabled(params)
+      adaptive_offset.camera_offset = camera_offset_helper.camera_offset
     # model look-ahead only, fades out with speed, see sunnypilot/livedelay/helpers.py
     lat_delay = model.lat_delay + LAT_SMOOTH_SECONDS + get_model_lat_lead(car_fingerprint, v_ego)
     if sm.updated["liveCalibration"] and sm.seen['roadCameraState'] and sm.seen['deviceState']:
@@ -336,6 +340,9 @@ def main(demo=False):
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+      camera_offset_helper.adaptive_offset = adaptive_offset.update(modelv2_send.modelV2, sm['carState'], sm['carControl'].latActive,
+                                                                    camera_offset_helper.applied_adaptive())
+      adaptive_offset.publish(camera_offset_helper.applied_adaptive())  # for controlsd's curve centering
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction

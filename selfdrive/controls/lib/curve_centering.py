@@ -98,6 +98,7 @@ class CurveCentering:
   def __init__(self, enabled: bool = True, camera_offset: float = 0.0):
     self.enabled = enabled
     self.camera_offset = float(camera_offset)
+    self.adaptive_shift = 0.0  # modeld's learned shift on top of CameraOffset (pure frame shift, no preference)
     self.lat_accel = 0.0     # filtered outward correction, signed like curvature * v^2
     self.target = 0.0
     self.inside = 0.0        # last measured inside offset of the plan (m, model frame), for logging/tests
@@ -121,6 +122,9 @@ class CurveCentering:
 
   def set_camera_offset(self, camera_offset: float):
     self.camera_offset = float(camera_offset)
+
+  def set_adaptive_shift(self, shift: float):
+    self.adaptive_shift = float(shift)
 
   def _target(self, model, CS) -> float:
     v = CS.vEgo
@@ -165,8 +169,9 @@ class CurveCentering:
       return 0.0
     # in the model frame the car is camera_offset further inside on left-hand curves (direction -1) and that
     # much less inside on right-hand curves than it is on the road, see the header
-    deadband = max(DEADBAND - self.camera_offset, 0.)
-    bsm_margin = BSM_MARGIN - direction * self.camera_offset
+    # modeld's learned shift (sunnypilot/modeld_v2/camera_offset_helper.py) only moves the frame: convert it back
+    deadband = max(DEADBAND - self.camera_offset, 0.) + direction * self.adaptive_shift
+    bsm_margin = BSM_MARGIN - direction * (self.camera_offset + self.adaptive_shift)
     err = self.inside + bsm_margin if bsm_inside else self.inside - deadband
     if err <= 0.:
       return 0.0

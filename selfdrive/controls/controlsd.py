@@ -11,6 +11,7 @@ from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
+from openpilot.sunnypilot.modeld_v2.camera_offset_helper import read_adaptive_shift
 from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, read_camera_offset, read_enabled as curve_centering_enabled
 from openpilot.selfdrive.controls.lib.curve_exit_lead import CurveExitLead
 from openpilot.sunnypilot.livedelay.helpers import get_model_lat_lead
@@ -278,6 +279,8 @@ class Controls(ControlsExt):
       if self.sm.frame % 500 == 0:  # follow a CameraOffset change in Settings, as modeld does
         self.curve_centering.set_camera_offset(read_camera_offset(self.params))
         self.low_speed_reengage.enabled = read_low_speed_reengage(self.params)
+      if self.sm.frame % 10 == 0:  # plus the shift modeld learned on top of it (fades out over curve entry)
+        self.curve_centering.set_adaptive_shift(read_adaptive_shift())
       self.run_ext(self.sm, self.pm)
       rk.monitor_time()
 

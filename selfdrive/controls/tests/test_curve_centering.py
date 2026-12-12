@@ -202,3 +202,18 @@ class TestCurveCentering:
     press.steeringPressed, press.steeringTorque = True, -200.
     self._run(cc, make_model(25., 1.2, 0.3, car_offset=0.0), press, 100)
     assert abs(self._run(cc, make_model(25., 1.2, 0.3), press, 100)) < 0.05
+
+
+def test_adaptive_shift_is_a_frame_conversion():
+  # modeld's learned shift a moves the model frame like CameraOffset (model inside = road inside + direction * a):
+  # the same road position must give the same correction with and without it
+  for lat_accel in (1.0, -1.0):
+    direction = 1. if lat_accel > 0 else -1.
+    for road_inside in (0.05, 0.15, 0.3):
+      for bsm in (False, True):
+        cs = make_cs(25., left_bsm=bsm and direction < 0, right_bsm=bsm and direction > 0)
+        ref = settle(CurveCentering(camera_offset=0.07), make_model(25., lat_accel, (road_inside + direction * 0.07) * direction), cs)
+        cc = CurveCentering(camera_offset=0.07)
+        cc.set_adaptive_shift(0.15)
+        out = settle(cc, make_model(25., lat_accel, (road_inside + direction * 0.22) * direction), cs)
+        assert abs(out - ref) < 1e-6, (lat_accel, road_inside, bsm)
