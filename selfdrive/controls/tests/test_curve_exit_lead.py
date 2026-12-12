@@ -39,7 +39,7 @@ class TestCurveExitLead:
 
   def test_exit_with_model_lead(self):
     # modeld samples the plan `lead` later on the WK2: controls pass the same lead, and the exit still unwinds
-    lead = 0.12
+    lead = EXIT_LEAD_T + 0.04  # a look-ahead longer than the exit lead
     md, k = plan(lambda t: max(0., 1.5 - 0.8 * t) / V ** 2, lead)
     assert CurveExitLead().update(md, V, k, LAT_DELAY) == k   # without it the lead looks behind the action
     out = CurveExitLead().update(md, V, k, LAT_DELAY + lead)
