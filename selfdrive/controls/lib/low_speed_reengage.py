@@ -64,9 +64,11 @@ ENTRY_LOCKOUT_WAIT = 2.5
 # 0.39 of full scale (p90 0.76) within 0.5 s of the entry and the car moved 0.12 m in 2 s, usually with the driver
 # still holding the wheel from steering by hand (pressed within 2 s on 76%).
 RAMP_SECONDS = 1.0
-# Braking with torque on: the carcontroller winds torque down at 3 units / 20 ms (150 units/s of 261) once lateral
-# ends and cuts what is left below WIND_DOWN_DONE_SPEED. While holding below minSteerSpeed, lateral ends early enough
-# for the wind-down to finish above that speed at the current deceleration (drivelog a4: 261 units on, -1.5..-2 m/s^2).
+# Braking with torque on: the carcontroller winds torque down once lateral ends (STEER_DELTA_DOWN per 20 ms) and cuts
+# what is left below WIND_DOWN_DONE_SPEED. While holding below minSteerSpeed, lateral ends early enough for the
+# wind-down to finish above that speed at the current deceleration (drivelog a4: 261 units on, -1.5..-2 m/s^2).
+# The WK2 now winds down at 8 units / 20 ms (400 units/s); the floor keeps assuming the old 3 (150 units/s), the
+# rate it was verified with, so the wind-down finishes with ~2.7x the time to spare.
 WIND_DOWN_RATE = 150. / 261.        # full scale per second
 WIND_DOWN_DONE_SPEED = 47.6 / 3.6   # m/s, the carcontroller's LOW_SPEED_TORQUE_CUT
 EPS_ = 1e-3

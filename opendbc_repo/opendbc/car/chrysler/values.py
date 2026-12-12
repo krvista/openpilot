@@ -119,6 +119,15 @@ class CarControllerParams:
       self.STEER_DELTA_UP = 3
       self.STEER_DELTA_DOWN = 3
       self.STEER_MAX = 261  # higher than this faults the EPS
+      if CP.carFingerprint == CAR.JEEP_GRAND_CHEROKEE_2019:
+        # WK2: unwind faster. At 3 units / 20 ms the torque held in a curve (median 0.49 of full scale on f829f23)
+        # took 1-2 s to come off: on 25 curve exits of drivelog ae-b3 the applied torque reached half of the hold
+        # 0.22 s after the request (replay 0.28 s; 0.02 s at 8) and the car's lateral accel trailed the model by
+        # 0.31 s vs 0.12 s by hand. Panda's Chrysler limit (max_rate_down 3) only bounds how fast torque may grow
+        # back toward the measured value: lowering it toward zero is allowed at any rate, and crossing zero stays
+        # bound by STEER_DELTA_UP (apply_dist_to_meas_limits). The EPS took one-frame cuts of up to 256 -> 0 on
+        # ae-b3 without a fault. Down jerk 0.77 * MAX_LAT_ACCEL_MEASURED (1.95) / 0.5 s = 3.0 m/s^3 (ISO 5.0).
+        self.STEER_DELTA_DOWN = 8
 
 
 STEER_THRESHOLD = 120
