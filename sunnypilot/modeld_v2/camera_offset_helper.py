@@ -30,8 +30,9 @@ MAX_CAMERA_OFFSET = 0.35  # m, the settings' range
 # curves, blinkers and lane line dropouts and dropped after a lane change or with lateral off. In curves the applied
 # shift fades out (CURVE_FADE_BP, curve centering's range): curves drive exactly as before (curve centering places the
 # car there and only ever pushes outward, so a held straight-line shift would leave the car outside on one hand of
-# curve), and the shift comes back after the curve without relearning. Replay of 47aaed7/f829f23 (d2ed7f5 unchanged):
-# time > 0.15 m off the CameraOffset line in tunnels 36 -> 9% / 16 -> 13%, open roads 25 -> 16% / 17 -> 15%.
+# curve), and the shift comes back after the curve without relearning. Replay of 47aaed7/f829f23 (time > 0.15 m off the
+# CameraOffset line): tunnels 36 -> 8% / 16 -> 11%, open roads 25 -> 16% / 17 -> 13%, curves +1-3 points (d2ed7f5:
+# tunnels 17 -> 18%, open roads 18 -> 14%).
 # Curve centering gets the shift actually applied (ADAPT_SHM_PATH). Never grows toward a car alongside (BSM) and
 # backs off from it.
 ADAPT_TAU = 2.0           # s, filter of the road-frame offset
