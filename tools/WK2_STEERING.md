@@ -699,6 +699,21 @@ replay 결과(0.15 m 넘게 벗어난 시간):
 | flat P (jitter 대책) | 속도별 P schedule 유지 |
 | 이벤트 ordinal 충돌 | 다음 upstream rebase 때 정리 |
 
+### E.5 openpilot v1.0에서 가져온 작은 수정
+openpilot v1.0(2026-12-15)과 포크 기준점(master 2026-06-20, opendbc `75889fd`)을 비교했습니다. 횡제어 스택, Chrysler 차량 코드, panda 토크 한계는 v1.0에서 동작 변화가 없습니다. Autospeed와 주행 성향은 openpilot 종방향 차량 전용이라 WK2와 무관합니다. 그래서 아래 7개만 손으로 가져왔습니다.
+
+| 업스트림 | 내용 | 포크 적용 |
+|---|---|---|
+| `41cae16` #39601 (+ `a3cfccf` 테스트) | locationd 입력 오류 허용 0.1 s → 0.5 s (`INPUT_INVALID_LIMIT` 2 → 10) | 그대로 |
+| `9ada6b9` #39384 | 과도 조향 검사: yaw rate와 조향각이 같은 방향으로 ISO 한계를 넘고 paramsd가 valid일 때만 판정. 종방향도 1 s 버퍼 | `vehicleParameters` 대신 `liveParameters` 사용 |
+| `612d97c` #38573 | 후진 중 paramsd 학습 금지 | 그대로 |
+| `d3058de` #38501 | LDW 깜빡이 쿨다운이 20 Hz 루프에서 DT_CTRL을 써서 0.5 s였음 → 5 s | 그대로 |
+| `8201ea4` #39549 | 인게이지 전부터 누르던 핸들은 차선변경 넛지로 안 셈(새로 누른 힘만 인정) | sunnypilot desire_helper에 수동 적용 |
+| `4532320` #38276 | 인게이지 전에 켠 깜빡이도 인게이지 후 preLaneChange 진입 | 위와 같음 |
+| `89e7e0a` #39244 | 부팅 시 /dev/snd 권한을 micd/soundd 시작 전에 설정(PortAudio 오류 원인) | AGNOS 18.4라 필요. v1.0은 AGNOS 20.8이 처리 |
+
+차선변경 두 건은 넛지로 차선을 바꾸는 습관 자체는 바꾸지 않습니다. 인게이지 순간의 경계 상황만 고칩니다.
+
 ---
 
 ## 토글 (`wk2_toggles`)
