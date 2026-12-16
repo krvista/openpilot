@@ -133,6 +133,27 @@ Non-linear weave with no noise (`rs.limit_cycle`):
 | CAL_HI_G1 | 9-12 cm |
 | + MDPS play 0.1° | 11-13 cm |
 
+## MDPS step limit (Phase 146, report 178)
+
+The ADAS controller re-sends op's request to the MDPS (0xCB) in steps of at most about 2.3 deg per 10 ms frame, about two
+frames later (report 177 ccnc-2: b6-5 rlog, n3 83 routes; sunnypilot's "MDPS 2.33 deg step check"). Options:
+
+| knob | default | what |
+|---|---|---|
+| `MDPS_STEP_DEG` | 0 (off) | per-frame slew of the request after the wire; non-linear chain only (`LINEAR` drops it like the other rate limits) |
+| `MDPS_RELAY_FRAMES` | 0 | frames of relay delay added on top of `ACT_DELAY_S` |
+
+`simulate()` returns `mdps_step_frames` (frames where the limit bound). Presets `<preset>_STEP` (2.3 deg) and
+`<preset>_STEP_R2` (2.3 deg + 2 frames) exist for CAL, CAL_G1, CAL_HI_G1 and CAL_SMALL_G1. The fitted wire -> MDPS delay
+already contains the relay, so `_STEP` is the reference and `_STEP_R2` is a sensitivity case.
+
+Result: the HEAD margins do not change. They use the linear chain (108 of 108 values of `CAL_HI_G1_STEP` /
+`CAL_SMALL_G1_STEP` equal the table above), and in non-linear runs (S-bends 20-80 km/h, curves R20 @25 and R560 @70, straight
+110 km/h; nominal and lagged) the limit never binds because the sim's TX rate limit is tighter. `_STEP_R2` lowers the
+delay margins by 0.02-0.04 s (straight 120 lagged 0.18 -> 0.16 / 0.16 -> 0.14, R500 lagged 0.15 -> 0.13 / 0.13 -> 0.11).
+Stored in `margins_CAL_HI_G1_STEP_CAL_SMALL_G1_STEP_CAL_HI_G1_STEP_R2_CAL_SMALL_G1_STEP_R2.json`. With the defaults the
+simulator is bit-identical to before.
+
 ## Limits
 
 - The estimator is open-loop (H = Sxy/Sxx) on closed-loop data. On the simulator it is unbiased for large windows; small windows are unverified.
@@ -141,4 +162,6 @@ Non-linear weave with no noise (`rs.limit_cycle`):
 - Yaw comes from liveLocationKalman, so its filter delay is inside the "vehicle" stage.
 - The b0-bb routes use a torque-only hands-off rule.
 - The MDPS play value is a guess.
+- The real car controller's wire can step up to 5 deg per frame (TX governor, re-anchor); the sim's chain cannot, so the
+  MDPS step limit only matters for a candidate controller that steps the wire.
 - Driver hands, aligning moment, and the ACI gain below 1 are not modelled. Hands-off gain is 0.84-0.95.

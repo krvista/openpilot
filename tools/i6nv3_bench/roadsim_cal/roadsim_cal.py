@@ -125,6 +125,13 @@ CHAIN = dict(
   MDPS_BL_DEG=0.0,                    # MDPS play: the MDPS angle follows its lagged target only outside +-BL/2 (non-linear chain only)
   VEH_TAU_KPH=None, VEH_TAU_TAB=None, # optional speed table for VEH_TAU_S (MDPS angle -> path curvature)
   SAS_TAU_S=0.0, SAS_GAIN=1.0,        # output only: column twist, SAS angle = SAS_GAIN x first-order lag of the MDPS angle
+  # --- MDPS / ADAS DRV step limit (Phase 146, report 177 ccnc-2 / 178) --- the ADAS controller re-sends op's request to the
+  # MDPS (0xCB) in steps of at most ~2.3 deg per 10 ms frame (b6-5 rlog: op 2.5 / 2.9 deg steps arrive as 2.3 + rest; n3 83
+  # routes: wire steps > 5 deg 173, 0xCB 2; sunnypilot LFA_ALT: "MDPS 2.33 deg step check"), about 2 frames later.
+  MDPS_STEP_DEG=0.0,                  # > 0: per-frame slew of the request after the wire (non-linear chain only; 0 = off)
+  MDPS_RELAY_FRAMES=0,                # frames of relay delay ADDED on top of ACT_DELAY_S. The fitted ACT_DELAY_S (wire -> MDPS
+                                      # angle, report 171) already contains the relay, so the CAL presets keep 0; 2 is the
+                                      # sensitivity case "the relay was not in the fit"
   # lane fit as the camera delivers it: residual error of the lever-arm correction (m) and the scale of the measured
   # noise of the fitted curvature (0.12e-3, tau 0.35 s) and heading (1.5 mrad, tau 0.55 s); FIT_SEED seeds it
   FIT_ARM_ERR_M=0.0, FIT_NOISE=0.0, FIT_SEED=0,
@@ -427,7 +434,8 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
   b_psi = M["b_psi"]; p0 = M.get("p0", 0.0); wn = M["plan_wn"]
   TS = P["LANE_CENTER_T_S"]; Lmin, Lmax = P["LANE_CENTER_L_M"]
   lin = bool(P["LINEAR"]); quant = P["QUANT_DEG"]; cj = P["CURV_JERK"]; txj = P["TX_JERK"]; gain = P["ACT_GAIN"]
-  n_del = max(int(round((P["ACT_DELAY_S"] + P["EXTRA_DELAY_S"]) / DT)), 0)
+  n_del = max(int(round((P["ACT_DELAY_S"] + P["EXTRA_DELAY_S"]) / DT)), 0) + int(P.get("MDPS_RELAY_FRAMES", 0))
+  mstep = 0.0 if lin else float(P.get("MDPS_STEP_DEG", 0.0))
   a_w = DT / (P["WHEEL_TAU_S"] + DT)
   VT = np.interp(vk, P["VEH_TAU_KPH"], P["VEH_TAU_TAB"]) if P.get("VEH_TAU_KPH") else np.full(n, P["VEH_TAU_S"])
   AV = (DT / (VT + DT)).tolist()
@@ -436,6 +444,7 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
   k0 = KRl[0] - Dl[0]                       # start in equilibrium with the road
   buf = [k0 * DEGl[0]] * (n_del + 1); bi = 0
   wheel = k0 * DEGl[0]; kveh = k0; hyst = wheel; req = wheel; kprev = k0; wire = wheel; wlag = wheel; sas = wheel * sg
+  drv = wire; n_step = 0
   E = [0.0] * n; EM = [0.0] * n; PS = [0.0] * n; KM = [0.0] * n; KC = [0.0] * n; KCAR = [0.0] * n; WH = [0.0] * n; RQ = [0.0] * n
   WI = [0.0] * n; SA = [0.0] * n
   PARTS = [None] * n
@@ -495,7 +504,16 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
     else:
       req = ang
     wire += a_cc * (req - wire)
-    buf[bi] = wire; bi += 1
+    if mstep > 0.0:                         # Phase 146: the MDPS takes at most MDPS_STEP_DEG per frame
+      if wire > drv + mstep:
+        drv += mstep; n_step += 1
+      elif wire < drv - mstep:
+        drv -= mstep; n_step += 1
+      else:
+        drv = wire
+    else:
+      drv = wire
+    buf[bi] = drv; bi += 1
     if bi > n_del:
       bi = 0
     wlag += a_w * (buf[bi] - wlag)
@@ -511,7 +529,7 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
     E[i] = e; EM[i] = em; PS[i] = psi; KM[i] = kmodel; KC[i] = kc; KCAR[i] = kcar; WH[i] = wheel; RQ[i] = req; WI[i] = wire; SA[i] = sas
   res = dict(t=np.arange(n) * DT, v=V, k_road=KR, e=np.array(E) - shift, e_meas=np.array(EM), psi=np.array(PS), k_action=np.array(KM),
              k_cmd=np.array(KC), k_car=np.array(KCAR), wheel=np.array(WH), req=np.array(RQ), name=scn.get("name", ""),
-             events=scn.get("events", {}), prob=prob, wire=np.array(WI), sas=np.array(SA))
+             events=scn.get("events", {}), prob=prob, wire=np.array(WI), sas=np.array(SA), mdps_step_frames=n_step)
   res["k_term"] = res["k_cmd"] - res["k_action"]
   if PARTS[0] is not None:
     res["parts"] = np.array(PARTS)

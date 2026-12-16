@@ -418,7 +418,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       self.lfa_button_oem = int(any(_lfa)) if len(_lfa) else int(self.lkas_alt_cam_msg["LFA_BUTTON"])
       # Phase 37a rain input: front-wiper switch position AUTO (ECAN 0x35c byte 18
       # bit 0, see CCNC_WIPER in the DBC; Phase 145 / report §173: the switch
-      # position, not the wiping - the wipes are on 0x3D7). Not part of canValid (alive/counter
+      # position, not the wiping - the wipes are on 0x3D7; Phase 147 / report §179: bits 0-1
+      # are the whole lever position, wiper_mode below). Not part of canValid (alive/counter
       # ignored below); staleness is judged against the 100 Hz MDPS timestamp
       # so a silent message reads as "unknown" -> rain mode off.
       # MDPS.STEERING_ANGLE_2 = the sample panda's inactive-angle check uses
@@ -439,6 +440,9 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       _rej = can_parsers.get(Bus.loopback)
       self.tx_rejected = bool(_rej is not None and len(_rej.vl_all["LKAS_ALT"]["COUNTER"]) > 0)
       self.wiper_front_on = bool(cp.vl["CCNC_WIPER"]["FRONT_WIPER_ON"])
+      # Phase 147 (report §179): byte 18 bits 0-1 = the lever position 0 OFF / 1 AUTO / 2 LOW / 3 HIGH (bit 0 alone misses
+      # LOW); MIST (0x40) reads 0 here. Input only, same message and staleness as wiper_front_on.
+      self.wiper_mode = int(cp.vl["CCNC_WIPER"]["FRONT_WIPER_MODE"])
       _ts_w = cp.ts_nanos["CCNC_WIPER"]["FRONT_WIPER_ON"]
       _ts_ref = cp.ts_nanos["MDPS"]["STEERING_COL_TORQUE"]
       self.wiper_stale = (_ts_w == 0) or (_ts_ref - _ts_w > CarControllerParams.RAIN_STALE_NS)

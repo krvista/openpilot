@@ -395,7 +395,7 @@ def test_ui_7_wheel_draws_droplet(hud, monkeypatch):
 # ====================================================================== ext-14: route_extract v14
 def test_ext_14_wiper_bytes_and_rain_fields():
   from phase_tests.test_phase75_extract import rx, ev, can_frames, T0
-  assert rx.VERSION == 14
+  assert rx.VERSION >= 14   # v15 (Phase 147) adds wiper_mode / 0x3D7 fields
   ex = rx.Extractor(); msgs = []
   for i in range(300):
     t = T0 + i * 0.01

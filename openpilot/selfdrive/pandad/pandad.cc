@@ -208,14 +208,24 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 
+  // i6n Phase 146 (report §178, panda fb8db78): power save turns the non-main CAN transceivers off, and Always Offroad
+  // makes ignition_local false while the car drives - so with the relay still intercepting in the car's safety mode the
+  // camera <-> car path went silent until the NO_OUTPUT below landed. Release the relay (NO_OUTPUT) first, then power
+  // save; pandad-only, no panda reflash. Kill: NO_OUTPUT_BEFORE_POWER_SAVE = false (power save first, as before).
+  static constexpr bool NO_OUTPUT_BEFORE_POWER_SAVE = true;
   bool power_save_desired = !ignition_local;
+  // set safety mode to NO_OUTPUT when car is off or we're not onroad. ELM327 is an alternative if we want to leverage athenad/connect
+  bool should_close_relay = !ignition_local || !is_onroad;
+  bool close_relay_now = should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT));
+  if (NO_OUTPUT_BEFORE_POWER_SAVE && close_relay_now) {
+    panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
+  }
+
   if (health.power_save_enabled_pkt != power_save_desired) {
     panda->set_power_saving(power_save_desired);
   }
 
-  // set safety mode to NO_OUTPUT when car is off or we're not onroad. ELM327 is an alternative if we want to leverage athenad/connect
-  bool should_close_relay = !ignition_local || !is_onroad;
-  if (should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
+  if (!NO_OUTPUT_BEFORE_POWER_SAVE && close_relay_now) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 

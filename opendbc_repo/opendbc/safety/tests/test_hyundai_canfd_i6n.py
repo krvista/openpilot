@@ -41,6 +41,17 @@ class TestI6nCcncAngleSteering(TestHyundaiCanfdLKASteeringAltAngle):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundaiCanfd, int(I6N_SAFETY_PARAM))
     self.safety.init_tests()
 
+  # Phase 146: what the car controller sends - the LKAS_ALT torque fields idle (TORQUE_REQUEST 0 Nm = raw 1024, STEER_REQ 0);
+  # the upstream suite packs them as raw 0 (-1024 Nm), which the CCNC check now rejects
+  def _angle_cmd_msg(self, angle: float, enabled: bool, increment_timer: bool = True, gain: float = 0.0,
+                     torque_request: float = 0.0, steer_req: int = 0):
+    if increment_timer:
+      self.safety.set_timer(self.cnt_angle_cmd * int(1e6 / self.LATERAL_FREQUENCY))
+      self.__class__.cnt_angle_cmd += 1
+    values = {"ADAS_StrAnglReqVal": angle, "LKAS_ANGLE_ACTIVE": 2 if enabled else 1,
+              "ADAS_ACIAnglTqRedcGainVal": gain, "TORQUE_REQUEST": torque_request, "STEER_REQ": steer_req}
+    return self.packer.make_can_msg_safety(self.STEER_MSG, self.STEER_BUS, values)
+
   # ALT_BUTTONS platform: the panda samples CRUISE_BUTTONS_ALT (0x1aa), not 0x1cf
   def _button_msg(self, buttons, main_button=0, bus=1):
     values = {"CRUISE_BUTTONS": buttons, "ADAPTIVE_CRUISE_MAIN_BTN": main_button}
@@ -159,3 +170,42 @@ class TestI6nCcncAngleSteering(TestHyundaiCanfdLKASteeringAltAngle):
         probe = round_angle((d_ev9 + d_base) / 2.0, 6)
         self.assertFalse(self._delta_allowed(speed, probe), f"selector dead: baseline envelope enforced at {speed}")
     self.assertGreater(checked, 0, "no speed discriminated EV9 from baseline — test is vacuous")
+
+  # --- Phase 146: the LKAS_ALT torque fields stay idle on the CCNC angle platform ---
+
+  def _angle_frame_ok(self, enabled, **kw):
+    self.safety.set_controls_allowed(enabled)
+    self._reset_angle_measurement(0)
+    self._set_prev_desired_angle(0)
+    return self._tx(self._angle_cmd_msg(0, enabled, gain=0.5 if enabled else 0.0, **kw))
+
+  def test_p146_idle_torque_fields_pass(self):
+    for enabled in (True, False):
+      self.assertTrue(self._angle_frame_ok(enabled), enabled)
+
+  def test_p146_torque_request_rejected(self):
+    for enabled in (True, False):
+      for tq in (1, -1, 100, -100, 1023, -1024):
+        self.assertFalse(self._angle_frame_ok(enabled, torque_request=tq), (enabled, tq))
+
+  def test_p146_steer_req_rejected(self):
+    for enabled in (True, False):
+      self.assertFalse(self._angle_frame_ok(enabled, steer_req=1), enabled)
+      self.assertFalse(self._angle_frame_ok(enabled, torque_request=50, steer_req=1), enabled)
+
+  def test_p146_raw_zero_is_a_torque_request(self):
+    # raw 0 is -1024 Nm: an upstream-suite frame with the fields left unset is rejected under CCNC
+    self.safety.set_controls_allowed(True)
+    self._reset_angle_measurement(0)
+    self._set_prev_desired_angle(0)
+    values = {"ADAS_StrAnglReqVal": 0, "LKAS_ANGLE_ACTIVE": 2, "ADAS_ACIAnglTqRedcGainVal": 0.5}
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety(self.STEER_MSG, self.STEER_BUS, values)))
+
+  def test_p146_car_controller_frames_pass(self):
+    # both car-controller paths (camera-based and the boot fallback) hard-code the idle torque fields
+    import inspect
+    from opendbc.car.hyundai import hyundaicanfd
+    body = inspect.getsource(hyundaicanfd.create_steering_messages)
+    ccnc = body[body.index("if ccnc_lka_alt:"):body.index("return [packer.make_can_msg(\"LKAS_ALT\"")]
+    assert ccnc.count('"TORQUE_REQUEST":            0,') == 1 and ccnc.count('"TORQUE_REQUEST": 0,') == 1
+    assert ccnc.count('"STEER_REQ":                 0,') == 1 and ccnc.count('"STEER_REQ": 0,') == 1

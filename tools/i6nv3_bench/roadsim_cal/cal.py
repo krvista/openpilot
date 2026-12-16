@@ -21,3 +21,9 @@ PRESETS["CAL_G1"] = dict(CAL, ACT_GAIN=1.0)
 PRESETS["CAL_G097"] = dict(CAL, ACT_GAIN=0.97)
 PRESETS["CAL_HI_G1"] = dict(CAL_HI, ACT_GAIN=1.0)
 PRESETS["CAL_SMALL_G1"] = dict(CAL_SMALL, ACT_GAIN=1.0)
+# Phase 146 (report 178): the MDPS / ADAS DRV per-frame step limit (~2.3 deg / frame, roadsim_cal MDPS_STEP_DEG). The fitted
+# wire -> MDPS delay already contains the DRV relay, so the _STEP presets add no delay; _STEP_R2 is the sensitivity case
+# that adds the measured ~2-frame relay on top (as if the fit had not contained it).
+for _k in ("CAL", "CAL_G1", "CAL_HI_G1", "CAL_SMALL_G1"):
+  PRESETS[_k + "_STEP"] = dict(PRESETS[_k], MDPS_STEP_DEG=2.3)
+  PRESETS[_k + "_STEP_R2"] = dict(PRESETS[_k], MDPS_STEP_DEG=2.3, MDPS_RELAY_FRAMES=2)

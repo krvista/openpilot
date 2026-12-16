@@ -87,10 +87,17 @@ Saved (carState-rate grid, T relative to the first log message):
   v14 (12-10, t192 Phase 143 rain latch): wiper_b18 = the whole CCNC_WIPER byte 18 (bit 0 FRONT_WIPER_ON = the front-wiper
   switch in AUTO (report §173 wiper test; Phase 143 had read it as the wiper-OPERATING state - wrong, the wipes are on
   0x3D7); bit 6 WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick, read only by the Phase 143 latch (off since Phase
-  145); bit 3 never seen), wiper_cnt = byte 2 (a change counter: +1 only when the payload changes); both -1
+  145); bit 3 an unknown latch held for whole drives on d8-dc / de, not a lever position (v15); bits 0-1 together are
+  the lever position, v15 wiper_mode), wiper_cnt = byte 2 (a change counter: +1 only when the payload changes); both -1
   before the first frame. rain_w / rain_act = carStateSP.rainWeight (Phase 142) / rainActive (Phase 143): the car
   controller's rain weight and flag; logs before those phases read 0 / False - reconstruct them from wiper / wiper_b18
   with CarController._update_rain. The 5 Hz frames are sample-and-held on the grid, so a 0.3 s bit-6 pulse is kept.
+  v15 (12-16, t203 Phase 147 wiper lever, report §179): wiper_mode = CCNC_WIPER byte 18 bits 0-1, the front-wiper LEVER
+  POSITION 0 OFF / 1 AUTO / 2 LOW / 3 HIGH (the Phase 147 rain-mode input; bit 0 alone = the v12 wiper field misses LOW;
+  a mist is 0x40 with this field 0; bit 3 is an unknown latch, not part of it); -1 before the first frame. From 0x3D7
+  (bus 1, ~10 Hz, 24 bytes): wipe_park = byte 4 bit 2 (1 wiper parked, 0 while the arm moves, ~1.0 s per stroke),
+  wipe_auto = byte 5 bit 1 (the AUTO wipe-request pulse), rain_lvl = byte 3 (rain-sensor level: non-zero only in AUTO
+  with rain, 0 in dry AUTO and in LOW / HIGH / OFF); all -1 before the first frame, sample-and-held on the grid.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -104,7 +111,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 14
+VERSION = 15
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -231,6 +238,7 @@ class Extractor:
     self.pose, self.lln, self.enc = [], [], []   # v9
     self.hod = []   # v10
     self.wiper = []   # v12
+    self.wip3d7 = []  # v15
     self.model = parse_model_params({}); self.models = []   # v13
     self.passive = False
     self.events = []; self.prev_ev = set()
@@ -391,7 +399,9 @@ class Extractor:
         elif c.address == 0x208 and c.src == 1 and len(c.dat) >= 11:
           self.hod.append((t, c.dat[10] & 7))
         elif c.address == 0x35C and c.src == 1 and len(c.dat) >= 19:   # v12 CCNC_WIPER
-          self.wiper.append((t, c.dat[18] & 1, c.dat[18], c.dat[2]))   # v14: + whole byte 18, byte 2 change counter
+          self.wiper.append((t, c.dat[18] & 1, c.dat[18], c.dat[2], c.dat[18] & 3))   # v14: + byte 18, byte 2; v15: + lever
+        elif c.address == 0x3D7 and c.src == 1 and len(c.dat) >= 6:   # v15 wiper activity / rain sensor
+          self.wip3d7.append((t, (c.dat[4] >> 2) & 1, (c.dat[5] >> 1) & 1, c.dat[3]))
       if nrej:
         self.rj.append((t, nrej))
     elif w == "sendcan":
@@ -487,6 +497,11 @@ class Extractor:
       # v14
       wiper_b18=res(self.wiper, 2, -1.0, kind="since").astype(np.int64),
       wiper_cnt=res(self.wiper, 3, -1.0, kind="since").astype(np.int64),
+      # v15
+      wiper_mode=res(self.wiper, 4, -1.0, kind="since").astype(np.int64),
+      wipe_park=res(self.wip3d7, 1, -1.0, kind="since").astype(np.int64),
+      wipe_auto=res(self.wip3d7, 2, -1.0, kind="since").astype(np.int64),
+      rain_lvl=res(self.wip3d7, 3, -1.0, kind="since").astype(np.int64),
       rain_w=res(sp, 8, kind="since"), rain_act=res(sp, 9, kind="since") > 0.5,
       # v11
       os_flag=res(ct, 5, kind="hold") > 0.5, os_el=res(ct, 6, kind="hold"), os_er=res(ct, 7, kind="hold"),

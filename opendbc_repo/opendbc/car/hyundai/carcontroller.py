@@ -972,17 +972,26 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     the message stale > 1 s) for RAIN_WIPER_OFF_FRAMES (60 s) clears it.
     Phase 145 (report §173 wiper test): the bit is the front-wiper switch POSITION AUTO (1 from the moment the stalk is
     put in AUTO, wipes or not; the wipes themselves are on 0x3D7), so this is the owner's switch-based rule: rain mode
-    5 s after the switch goes to AUTO, off 60 s after it leaves AUTO. The default (RAIN_LATCH = False) is exactly the
-    Phase 37a logic.
+    5 s after the switch goes to AUTO, off 60 s after it leaves AUTO (Phase 145; since Phase 147 AUTO, LOW or HIGH,
+    below). The default (RAIN_LATCH = False) is exactly the Phase 37a logic.
     Phase 143 RAIN_LATCH (off by default since Phase 145): it took the bit for the wiper-OPERATING state and held rain
     mode until the bit had been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s), a mist pulse (bit 6) re-arming the hold, a
     lost message still ending it after RAIN_WIPER_OFF_FRAMES (60 s). As the bit is the switch position, that only
     stretched rain mode 600 s past the switch leaving AUTO (de 12-11: 868 s on a dry road).
     Kill: RAIN_LATCH = False -> exactly the Phase 37a logic.
+    Phase 147 (values.py RAIN_WIPER_MODE, report §179): the input is the whole lever position FRONT_WIPER_MODE (byte 18
+    bits 0-1: 1 AUTO, 2 LOW, 3 HIGH) instead of bit 0 (which LOW leaves 0): rain mode 5 s after the lever is put in
+    AUTO, LOW or HIGH, off 60 s after it leaves all three; a mist (0x40) reads OFF. Kill: RAIN_WIPER_MODE = False.
     Phase 145 (values.py RAIN_DRY_SHADOW): the dry clone sees no rain (flag off, weight 0); the controller is unchanged.
     """
     stale = bool(getattr(CS, "wiper_stale", True))
-    wiper_on = bool(getattr(CS, "wiper_front_on", False)) and not stale
+    # Phase 147 (values.py RAIN_WIPER_MODE): the lever in AUTO, LOW or HIGH (FRONT_WIPER_MODE != 0; a mist reads 0);
+    # a CarState without the field (older harnesses) or the kill switch: bit 0 only (AUTO / HIGH, Phase 145)
+    _mode = getattr(CS, "wiper_mode", None)
+    if CarControllerParams.RAIN_WIPER_MODE and _mode is not None:
+      wiper_on = int(_mode) != 0 and not stale
+    else:
+      wiper_on = bool(getattr(CS, "wiper_front_on", False)) and not stale
     if wiper_on:
       self.wiper_on_frames = min(self.wiper_on_frames + 1, 10**6); self.wiper_off_frames = 0
     else:

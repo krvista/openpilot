@@ -75,6 +75,20 @@ LC_DESIRE_SOFT_OPP_FRAMES = 50       # 0.5 s
 LC_DESIRE_SOFT_HOLD_FRAMES = 10      # > one model frame (DT_MDL)
 LC_DESIRE_SOFT_MIN_KPH = 45.0
 
+# Phase 146 (report §178, upstream v1.0 8201ea4 #39549): only a steering press that STARTS while lateral is active counts as
+# the lane-change nudge (steeringPressed toward the blinker, the 350 EPS flag). prev_one_blinker is `one_blinker and
+# lateral_active`, so engaging with the blinker already on is a blinker edge and enters preLaneChange at once; a press
+# toward that side held from before the engagement then started the change on the next model frame (n3: 71 lateral-on
+# edges during a press, 0 such starts in 626 - never seen, a hole by construction). The latch is upstream's: true from a
+# press edge while lateral is active until the press ends; a press held through engagement counts after it is released
+# and pressed again. The Phase 128 soft push (220 Nm, >= 45 km/h) gets the same rule: when preLaneChange is entered on the
+# lateral-active edge (not a blinker edge) with a push already held, soft_armed starts False and re-arms at the first
+# push-free sample (the existing Phase 128 rule). The car
+# controller's lane-change hold (80c / 112 / 122 / 127) reads the torque itself, the BSM / road-edge block and the 37b
+# abort are unchanged, and a press held through the end of a change (back to preLaneChange, lateral on all along) counts
+# as before. Kill: LC_PRESS_FRESH = False.
+LC_PRESS_FRESH = True
+
 
 class SoftLaneChangePush:
   """Phase 128: the driver pushes toward the one blinker on (see LC_DESIRE_SOFT_NM). update() runs on every carState
@@ -120,6 +134,9 @@ class DesireHelper:
     self.lane_turn_controller = LaneTurnController(self)
     self.lane_turn_direction = TurnDirection.none
     self.soft_armed = False   # Phase 128: a soft push may start the change (a push-free sample seen in this preLaneChange stay)
+    self.prev_steering_pressed = False   # Phase 146 (LC_PRESS_FRESH)
+    self.steering_pressed = False        # Phase 146: a press that started while lateral was active
+    self.prev_lateral_active = False     # Phase 146: soft push held through the engagement (LC_PRESS_FRESH)
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -137,6 +154,11 @@ class DesireHelper:
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
 
+    # Phase 146: only count steering presses that start after engaging (LC_PRESS_FRESH)
+    self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
+    self.prev_steering_pressed = carstate.steeringPressed
+    press = self.steering_pressed if LC_PRESS_FRESH else carstate.steeringPressed
+
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
@@ -146,6 +168,10 @@ class DesireHelper:
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
         self.soft_armed = True   # fresh by construction: SoftLaneChangePush restarts its count at the blinker onset
+        if LC_PRESS_FRESH and not self.prev_lateral_active and soft_push != 0:
+          # Phase 146: entered on the lateral-active edge (blinker already on): a soft push held from before the
+          # engagement is not fresh; re-armed by the push-free sample below once it is released
+          self.soft_armed = False
         # Initialize lane change direction to prevent UI alert flicker
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
@@ -153,7 +179,7 @@ class DesireHelper:
         # Update lane change direction
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
-        torque_applied = carstate.steeringPressed and \
+        torque_applied = press and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
         # Phase 128: or a FRESH soft push toward the blinker side (card.py SoftLaneChangePush, carStateSP.laneChangeSoftPush):
@@ -199,6 +225,7 @@ class DesireHelper:
             self.lane_change_direction = LaneChangeDirection.none
 
     self.prev_one_blinker = one_blinker and lateral_active
+    self.prev_lateral_active = lateral_active   # Phase 146 (LC_PRESS_FRESH)
 
     if self.lane_turn_direction != TurnDirection.none and not (LANE_TURN_NOT_IN_LANE_CHANGE and
                                                                self.lane_change_state == LaneChangeState.laneChangeStarting):

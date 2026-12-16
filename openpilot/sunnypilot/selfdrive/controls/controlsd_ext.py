@@ -47,6 +47,10 @@ PAUSED_WHILE_FOLLOW_BAND = True            # Phase 75k kill switch for the follo
 # valid clock (an OnroadCycleRequested cycle, e.g. the stock-LFA-capture toggle, or a manager / controlsd restart
 # mid-drive) a fix counts on its first frame, exactly as HEAD, so no extra GPS-only latch arm on a warm restart.
 GPS_FIX_SEEN_MIN_FRAMES = 1500             # 15 s at 100 Hz
+# Phase 146 (report §178, sunnypilot 5c747cc): the two leads of carControlSP are read from radarState (20 Hz) once per
+# radarState message instead of field by field on every 100 Hz frame (~20 us per frame on x86); the message is built from
+# the cached values, so carControlSP is the same bytes (test_phase146). Kill: LEAD_CACHE = False.
+LEAD_CACHE = True
 
 
 def gps_fix_guard_frames() -> int:
@@ -170,6 +174,40 @@ class ControlsExt(ModelStateBase):
     _lead.radar = src.radar
     _lead.radarTrackId = src.radarTrackId
 
+  @staticmethod
+  def lead_dict(src: log.RadarState.LeadData) -> dict:
+    """Phase 146: get_lead_data's fields as a dict (CarControlSP.LeadData)."""
+    return {
+      'dRel': src.dRel,
+      'yRel': src.yRel,
+      'vRel': src.vRel,
+      'aRel': src.deprecated.aRel,
+      'vLead': src.vLead,
+      'dPath': src.deprecated.dPath,
+      'vLat': src.deprecated.vLat,
+      'vLeadK': src.vLeadK,
+      'aLeadK': src.aLeadK,
+      'fcw': src.deprecated.fcw,
+      'status': src.present,
+      'aLeadTau': src.aLeadTau,
+      'modelProb': src.modelProb,
+      'radar': src.radar,
+      'radarTrackId': src.radarTrackId,
+    }
+
+  def lead_dicts(self, sm) -> tuple[dict, dict]:
+    """Phase 146: (leadOne, leadTwo) dicts, read again only when a new radarState arrived (sm.recv_frame)."""
+    try:
+      frame = sm.recv_frame['radarState']
+    except Exception:  # a SubMaster stand-in without recv_frame: read every time
+      frame = None
+    leads = getattr(self, '_leads', None)
+    if frame is None or leads is None or frame != getattr(self, '_lead_frame', None):
+      rs = sm['radarState']
+      leads = (ControlsExt.lead_dict(rs.leadOne), ControlsExt.lead_dict(rs.leadTwo))
+      self._leads, self._lead_frame = leads, frame
+    return leads
+
   def update_gps_fix_seen(self, sm) -> bool:
     """Phase 76: latched 'GPS has had a fix since start'; Phase 142: on a start with an invalid clock a fix counts only
     once more than GPS_FIX_SEEN_MIN_FRAMES frames (calls) have passed since start. Call once per controlsd frame."""
@@ -183,10 +221,14 @@ class ControlsExt(ModelStateBase):
     return bool(getattr(self, '_gps_fix_seen', False))
 
   def state_control_ext(self, sm: messaging.SubMaster) -> custom.CarControlSP:
-    CC_SP = custom.CarControlSP.new_message()
+    if LEAD_CACHE:   # Phase 146
+      lead_one, lead_two = ControlsExt.lead_dicts(self, sm)
+      CC_SP = custom.CarControlSP.new_message(leadOne=lead_one, leadTwo=lead_two)
+    else:
+      CC_SP = custom.CarControlSP.new_message()
 
-    self.get_lead_data(CC_SP.leadOne, sm['radarState'].leadOne)
-    self.get_lead_data(CC_SP.leadTwo, sm['radarState'].leadTwo)
+      self.get_lead_data(CC_SP.leadOne, sm['radarState'].leadOne)
+      self.get_lead_data(CC_SP.leadTwo, sm['radarState'].leadTwo)
 
     # MADS state
     mads_src = sm['selfdriveStateSP'].mads

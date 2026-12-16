@@ -109,6 +109,17 @@ SF_HAND_GAP = 1 << 29            # opendbc hyundai carcontroller.py SF_HAND_GAP 
 LANE_DROPOUT_HAND_SUPPRESS = True
 LANE_DROPOUT_HAND_NM = 120.0     # the car controller's strict raw-torque level (FAST_RETURN_NM / LC_HOLD_TURN_STRICT_NM)
 LANE_DROPOUT_HAND_HOLD_S = 1.0
+# Phase 146 (report §178, upstream v1.0 dc87154): file reads can block for 100+ ms when the disk is busy (Phase 141 log-1
+# fdatasyncs rlog/qlog every 2 s, ~10 % free space), so the two per-frame Params reads of the 100 Hz loop (UsbGpuLoading /
+# UsbGpuActive, upstream ChestnutLoading / ChestnutActive) move to params_thread (10 Hz); update_events uses the cached
+# values with the same edge logic (bigModelFailed once per failure), shown up to 0.1 s later. Kill:
+# SELFDRIVED_PARAMS_OFFLOOP = False (read in update_events every frame, as before).
+SELFDRIVED_PARAMS_OFFLOOP = True
+# Phase 146 (report §178, upstream v1.0 68d829c): the defaults of deviceMotion / vehicleParameters before the first message
+# are not a localizer failure - posenetInvalid / locationdTemporaryError / paramsdTemporaryError are raised only once that
+# message was received (a real fault after the first message alerts as before; a localizer that never starts is still
+# caught by the liveness checks: commIssue / processNotRunning). Kill: LOCALIZER_SEEN_GUARD = False.
+LOCALIZER_SEEN_GUARD = True
 
 
 class HandHold:
@@ -255,6 +266,9 @@ class SelfdriveD(CruiseHelper):
     self.big_model_active = False
     self.big_model_failed = False
     self.big_model_ready_t = 0.
+    # Phase 146: read once here, then by params_thread (SELFDRIVED_PARAMS_OFFLOOP)
+    self.usbgpu_loading = self.params.get_bool("UsbGpuLoading")
+    self.usbgpu_active = self.params.get("UsbGpuActive")
 
     # Setup sockets
     self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'] + ['selfdriveStateSP', 'onroadEventsSP'])
@@ -393,14 +407,13 @@ class SelfdriveD(CruiseHelper):
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
 
-    loading = self.params.get_bool("UsbGpuLoading")
+    loading, big_active = self.usbgpu_params()
     if self.big_model_loading and not loading:
       self.big_model_ready_t = time.monotonic()
     self.big_model_loading = loading
     if self.big_model_loading:
       self.events.add(EventName.bigModelLoading)
 
-    big_active = self.params.get("UsbGpuActive")
     usbgpu_present = self.sm['deviceState'].chestnutPresent
     model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
     big_failed = big_active is False or model_unavailable or (self.big_model_active and not usbgpu_present)
@@ -682,11 +695,12 @@ class SelfdriveD(CruiseHelper):
       self.logged_comm_issue = None
 
     if not self.CP.notCar and not big_model_settling:  # localization has nothing to work with during the load
-      if not self.sm['deviceMotion'].posenetOK:
+      # Phase 146: the defaults of a message that was never received are not a localizer failure (LOCALIZER_SEEN_GUARD)
+      if self.localizer_seen('deviceMotion') and not self.sm['deviceMotion'].posenetOK:
         self.events.add(EventName.posenetInvalid)
-      if not self.sm['deviceMotion'].inputsOK:
+      if self.localizer_seen('deviceMotion') and not self.sm['deviceMotion'].inputsOK:
         self.events.add(EventName.locationdTemporaryError)
-      if (not self.sm['vehicleParameters'].valid and cal_status == log.ExtrinsicsCalibration.Status.calibrated and
+      if (self.localizer_seen('vehicleParameters') and not self.sm['vehicleParameters'].valid and cal_status == log.ExtrinsicsCalibration.Status.calibrated and
           not TESTING_CLOSET and (not SIMULATION or REPLAY)):
         self.events.add(EventName.paramsdTemporaryError)
 
@@ -928,6 +942,17 @@ class SelfdriveD(CruiseHelper):
       return False
     return self.init_frame is None or (self.sm.frame - self.init_frame) * DT_CTRL > SAFETY_MODE_GRACE_AFTER_INIT_S
 
+  def usbgpu_params(self):
+    """Phase 146: (UsbGpuLoading, UsbGpuActive) - the params_thread cache, or a file read here when killed."""
+    if SELFDRIVED_PARAMS_OFFLOOP:
+      return self.usbgpu_loading, self.usbgpu_active
+    loading = self.params.get_bool("UsbGpuLoading")
+    return loading, self.params.get("UsbGpuActive")
+
+  def localizer_seen(self, service: str) -> bool:
+    """Phase 146: deviceMotion / vehicleParameters alerts only once the message was received."""
+    return bool(self.sm.seen[service]) or not LOCALIZER_SEEN_GUARD
+
   def step(self):
     CS = self.data_sample()
     self.update_events(CS)
@@ -942,8 +967,12 @@ class SelfdriveD(CruiseHelper):
 
     self.CS_prev = CS
 
+  # file reads can block for 100+ ms when the disk is busy, so keep them off the 100 Hz loop (Phase 146)
   def params_thread(self, evt):
     while not evt.is_set():
+      if SELFDRIVED_PARAMS_OFFLOOP:
+        self.usbgpu_loading = self.params.get_bool("UsbGpuLoading")
+        self.usbgpu_active = self.params.get("UsbGpuActive")
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")

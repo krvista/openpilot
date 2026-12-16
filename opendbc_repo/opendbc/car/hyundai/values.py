@@ -1214,10 +1214,12 @@ class CarControllerParams:
   ACIGAIN_GRIP_START_SPEEDS_KPH  = [40.0, 60.0]
   ACIGAIN_GRIP_START_V           = [60.0, 50.0]
   ACIGAIN_GRIP_START_RAIN_NM     = 30.0
-  # Rain mode input: front-wiper switch POSITION AUTO from ECAN 0x35c byte 18 bit 0 (CCNC_WIPER.FRONT_WIPER_ON).
+  # Rain mode input: front-wiper switch POSITION AUTO from ECAN 0x35c byte 18 bit 0 (CCNC_WIPER.FRONT_WIPER_ON);
+  # since Phase 147 the whole lever position (bits 0-1, AUTO / LOW / HIGH; see RAIN_WIPER_MODE below).
   # t197 wiper test (report §173): the bit is 1 exactly while the stalk is in AUTO (on the switch, +0.32-0.39 s before
   # the first AUTO wipe, 11 of 11), whether or not the rain sensor is asking for wipes; the wipes themselves are on
-  # 0x3D7. So rain mode = switch in AUTO: debounced ON 5 s / OFF 60 s after the switch leaves AUTO,
+  # 0x3D7. So rain mode = lever in AUTO (Phase 145) / AUTO, LOW or HIGH (Phase 147, RAIN_WIPER_MODE): debounced
+  # ON 5 s / OFF 60 s after it leaves them,
   # message stale > 1 s counts as OFF input (same 60 s OFF debounce), and the weight RAMPS (no step): up tau 3 s,
   # down tau 10 s.
   # Kill: RAIN_WIPER_ON_FRAMES = 10**9.
@@ -1234,6 +1236,15 @@ class CarControllerParams:
   # RAIN_LATCH = True restores the Phase 143 hold (test option only; kill = False).
   RAIN_LATCH             = False
   RAIN_LATCH_HOLD_FRAMES = 60000
+  # Phase 147 (report §179, e4 12-16 owner wiper test with a bookmark in LOW): 0x35c byte 18 bits 0-1 together are the
+  # front-wiper LEVER POSITION (CCNC_WIPER.FRONT_WIPER_MODE: 0 OFF, 1 AUTO, 2 LOW, 3 HIGH); bit 0 alone (FRONT_WIPER_ON)
+  # is 1 in AUTO and HIGH but 0 in LOW, so a drive in LOW never turned rain mode on (e4: rain mode 9 s late at 17:57,
+  # 4.9 s of LOW). MIST (the stalk pushed the other way, one wipe) is bit 6 alone (0x40) with the position field 0, so it
+  # can never turn rain mode on; bit 3 (WIPER_AUX_BIT3, latched for whole drives on da/d9/dc) is not read. Owner rule:
+  # rain mode ON after the lever has been in AUTO, LOW or HIGH for RAIN_WIPER_ON_FRAMES (5 s; also absorbs the 0.1-0.6 s
+  # pass-through positions while moving the lever), OFF RAIN_WIPER_OFF_FRAMES (60 s) after it left all three (or the
+  # message went stale). Kill: RAIN_WIPER_MODE = False (= bit 0 only, Phase 145).
+  RAIN_WIPER_MODE        = True
   # Phase 145 (report §173/§174): rain mode must never give MORE authority against a hand than the dry path. Rain mode
   # only lowers the normal path's rates and grip start (and Phase 133 is min-only), but the slower ramps leave the
   # controller in other states, from which a later hand frame can carry more (replay, latch off, rain vs dry input: cc

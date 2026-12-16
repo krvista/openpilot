@@ -121,7 +121,7 @@ class Sim:
            pressed=None, blinker=False, lead_dist=None, gear='drive',
            door=False, belt=False, standstill=None, cruise_available=True,
            v_raw=None, enabled=None, bs_l=False, bs_r=False, wheel_rate=0.0,
-           wiper=False, wiper_stale=False, blinker_right=False, cc_blinker_left=False, cc_blinker_right=False, cc_lc_active=False, mdps_angle_2=None, tx_rejected=False, mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0,
+           wiper=False, wiper_stale=False, wiper_mode=None, blinker_right=False, cc_blinker_left=False, cc_blinker_right=False, cc_lc_active=False, mdps_angle_2=None, tx_rejected=False, mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0,
            lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2, cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True,
            fault_lfa=0):
     """Run one 100 Hz control frame through the real create_canfd_msgs."""
@@ -171,6 +171,8 @@ class Sim:
     self._mdps_can_prev = _m_can
 
     # Phase 72: factory LFA state (LFAHDA_CLUSTER.LFA_ICON, -1 = unknown) and the request the MDPS receives
+    if wiper_mode is not None:   # Phase 147: the lever position (carstate.wiper_mode); None = field absent (bit 0 only)
+      CS.wiper_mode = int(wiper_mode)
     CS.lfa_state = int(lfa_state)
     CS.gw_req_valid = gw_req_angle is not None
     CS.gw_req_angle = float(gw_req_angle) if gw_req_angle is not None else 0.0

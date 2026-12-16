@@ -608,6 +608,7 @@ BO_ 354 CCNC_0x162: 32 CCNC
 
 BO_ 860 CCNC_WIPER: 24 XXX
  SG_ FRONT_WIPER_ON : 144|1@1+ (1,0) [0|1] "" XXX
+ SG_ FRONT_WIPER_MODE : 144|2@1+ (1,0) [0|3] "" XXX
  SG_ WIPER_AUX_BIT3 : 147|1@1+ (1,0) [0|1] "" XXX
  SG_ WIPER_STALK_PULSE : 150|1@1+ (1,0) [0|1] "" XXX
 
@@ -1376,3 +1377,4 @@ VAL_ 1041 DRIVER_REAR_DOOR 0 "Closed" 1 "Opened";
 VAL_ 1041 PASSENGER_REAR_DOOR 0 "Closed" 1 "Opened";
 VAL_ 1144 DRIVE_MODE2 3 "Set Sport" 1 "Set Normal" 2 "Set Eco";
 VAL_ 1240 DISTANCE_UNIT 1 "Miles" 0 "Kilometers";
+VAL_ 860 FRONT_WIPER_MODE 0 "Off" 1 "Auto" 2 "Low" 3 "High";

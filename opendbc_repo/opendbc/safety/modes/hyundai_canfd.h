@@ -92,6 +92,8 @@ static uint8_t hyundai_canfd_angle_model_id = HYUNDAI_ANGLE_MODEL_BASELINE;
 // i6n port: CCNC platform state (BLOCKER-1 fix — dropped by a
 // theirs-side silent hunk in the 3-way merge; verified sole compile break)
 static bool hyundai_ccnc = false;
+// i6n Phase 146: angle frames must keep the LKAS_ALT torque fields idle (see hyundai_canfd_tx_hook). Kill: 0.
+#define HYUNDAI_CCNC_TORQUE_FIELDS_IDLE 1
 
 static bool get_hyundai_ccnc(void) {
   return hyundai_ccnc;
@@ -239,6 +241,19 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
       if (!steer_angle_req && (gain_raw != 0U)) {
         gain_violation = true;
       }
+
+      // i6n Phase 146 (report §178, after sunnypilot/opendbc 3644532's LFA_ALT check): on the CCNC angle platform the
+      // torque channel of LKAS_ALT is never used - both car-controller paths send TORQUE_REQUEST = 0 Nm (raw 1024, DBC
+      // 41|11 offset -1024) and STEER_REQ (bit 52) = 0 - so an angle frame carrying a torque request is a violation.
+      // Only takes authority away. Needs a panda reflash. Kill: HYUNDAI_CCNC_TORQUE_FIELDS_IDLE 0.
+#if HYUNDAI_CCNC_TORQUE_FIELDS_IDLE
+      if (get_hyundai_ccnc()) {
+        const unsigned int torque_raw = ((msg->data[6] & 0xFU) << 7U) | (msg->data[5] >> 1U);
+        if ((torque_raw != 1024U) || GET_BIT(msg, 52U)) {
+          gain_violation = true;
+        }
+      }
+#endif
 
       if (steer_angle_cmd_checks_vm(desired_angle, steer_angle_req, HYUNDAI_CANFD_ANGLE_STEERING_LIMITS, *HYUNDAI_STEERING_PARAMS) || gain_violation) {
         tx = false;

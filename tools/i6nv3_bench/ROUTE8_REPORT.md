@@ -7721,3 +7721,438 @@ UI와 시스템:
 6. robust-21 (차선 변경 입력 신선도): desire_helper 다음 작업 때, Phase 127/128 회귀 테스트와 함께.
 7. robust-4 (CPU 최적화): Phase 145 기기 루프 시간 측정 후 필요하면.
 8. robust-5/9/10/22: 다음 상류·opendbc 리베이스 때 일괄.
+
+
+## §178 상류 차용 적용 (t202)
+
+기준: h2 39600d749(읽기 전용) → 작업 트리 t202(같은 커밋). 출처는 §177(/home/user/dl/z/t201/doc_report.md). 소유자 결정: §177 의 "차용"·"검토" 항목을 모두 적용한다. 커밋·푸시는 하지 않았다. 변경 전체: /home/user/dl/z/t202/patch.diff.
+
+원칙 점검: 운전자 입력 중 권한 증가 없음(CarController·carstate·card 코드는 바뀌지 않음), 입력 임계 350/280/5 그대로, HOD 입력만, op 가 만든 hands-off 경고 없음. 행동이 바뀌는 항목마다 HEAD 로 되돌리는 킬 스위치가 있다. 와이퍼·비 경로(carstate 와이퍼 해석, carcontroller _update_rain)는 건드리지 않았다(병행 작업 t203).
+
+### 178.1 요약
+
+| §177 ID | 바뀐 것 | 킬 스위치 | 증거 |
+|---|---|---|---|
+| robust-1 | manager 가 offroad 전환 때 ObdMultiplexingChanged/Enabled 도 지움. pandad 는 빈 CarParams/CarParamsSP 로 안전 모드를 잡지 않음 | `DROP_OBD_MUX_PARAMS` (session_gates.py), `SKIP_EMPTY_CAR_PARAMS` (panda_safety.cc) | 시험 4, test_phase70b 갱신, clang -Werror 구문 검사 |
+| robust-3 | selfdrived 100 Hz 루프의 UsbGpuLoading/UsbGpuActive 읽기 → params_thread(10 Hz) | `SELFDRIVED_PARAMS_OFFLOOP` | update_events 안 Params 읽기 0, 시험 3 |
+| robust-2 | 한 번도 받지 않은 deviceMotion/vehicleParameters 로 posenet/locationd/paramsd 경고 금지 | `LOCALIZER_SEEN_GUARD` | 시험 1 |
+| ccnc-2 | roadsim_cal 에 MDPS 스텝 상한 `MDPS_STEP_DEG`·중계 `MDPS_RELAY_FRAMES` | 기본 꺼짐(도구) | 여유 재계산: HEAD 표 변화 없음 |
+| ccnc-1 | 판다: CCNC 각도 프레임의 LKAS_ALT TORQUE_REQUEST ≠ 0 Nm 또는 STEER_REQ 면 거부 | `#define HYUNDAI_CCNC_TORQUE_FIELDS_IDLE 0` | opendbc 시험 5, 기능 끄면 3 개 실패 확인. **재플래시 필요** |
+| robust-21 | 조향이 켜지기 전부터 누르던 입력은 차선 변경 nudge 로 안 셈 — 350 판정 래치(상류)와 128 살짝 밀기(조향 켜짐 에지에서 이미 밀고 있으면 무장 안 함) 둘 다 | `LC_PRESS_FRESH` | 시험 10, 74 주행 스캔 차이 0, 75 주행 결합 에지 스캔 해당 0 |
+| robust-4 | EventsBase 빠른 정리, controlsd 선행차 캐시. card 변경은 이식 안 함 | `EVENTS_CLEAR_FAST`, `LEAD_CACHE` | 측정 전후, 동일성 시험 4 |
+| robust-6 | pandad: NO_OUTPUT 먼저, 절전 나중 | `NO_OUTPUT_BEFORE_POWER_SAVE` (pandad.cc) | 시험 1, clang 구문 검사 |
+| robust-17 | comma four: 이전 세션 경고 잔상 제거 | `STALE_ALERT_CLEAR` | 시험 2 |
+
+리베이스 때로 미룬 것(§177 그대로): robust-5 locationd 2→10, robust-9 Ratekeeper, robust-10 CANParser, robust-22 radarTracks.
+
+### 178.2 항목별
+
+#### robust-1 안전 모드 경합
+- §177 정정: 포크는 Phase 70b(common/session_gates.py)에서 이미 ControlsReady·FirmwareQueryDone 을 offroad 전환 때 지우고 있었다. §177 의 "포크 현황: 없음"은 params_keys.h 만 본 결과였다. 상류 1.0(31a0ee6)이 같은 플래그를 다는 네 키 중 남은 것은 ObdMultiplexingChanged/Enabled 두 개다.
+- 같은 경합: pandad 는 onroad 에지에서 ELM327(멀티플렉싱 없음)로 다시 초기화한 뒤 ObdMultiplexingEnabled 를 따른다. 이전 드라이브 값이 남아 있으면 manager 가 지우기 전에 새 세션의 판다를 그 상태로 바꾸고 ObdMultiplexingChanged 를 쓴다.
+- 변경: `session_gates.drop()` 이 `OBD_MUX_PARAMS` 도 지운다(params_keys.h 대신 여기서 해서 킬 스위치를 둠). `DROP_OBD_MUX_PARAMS = False` 면 Phase 70b 그대로.
+- pandad `fetchCarParams()`: CarParams 또는 CarParamsSP 가 비었으면 `{}` 를 돌려 다음 10 Hz 틱에 다시 본다(sunnypilot 5966b94). 전에는 빈 버퍼를 capnp 로 읽어 safetyConfigs[0] 에 접근했다. `static constexpr bool SKIP_EMPTY_CAR_PARAMS`. 판다 재플래시 불필요, pandad 빌드 필요.
+- 검증: clang++ -Werror -Wall 구문 검사(panda_safety.cc, pandad.cc) 통과. test_phase70b 는 새 키 두 개와 fetchCarParams 본문 변경에 맞춰 기대값을 갱신했다.
+
+#### robust-3 selfdrived 파일 읽기
+- `update_events` 의 `params.get_bool("UsbGpuLoading")`, `params.get("UsbGpuActive")` 를 `usbgpu_params()` 로 바꿨다. 켜짐이면 params_thread(0.1 초 주기)가 채운 캐시를 쓰고, 꺼짐이면 그 자리에서 읽는다(HEAD). 시작 시 한 번 읽어 첫 프레임도 유효하다.
+- bigModelLoading/bigModelFailed 에지 로직은 그대로 update_events 에 있다. 표시는 최대 0.1 초 늦을 수 있다.
+- 이제 update_events 안의 Params 호출은 DriverTooDistracted put/remove(에지에서만)뿐이다(시험이 본문을 검사).
+
+#### robust-2 수신 전 기본값 경고
+- `localizer_seen(service)`: `sm.seen[service]` 가 참일 때만 posenetInvalid·locationdTemporaryError·paramsdTemporaryError 를 검사한다(상류 68d829c). 기본값이 실제로 "실패"(posenetOK=False, inputsOK=False, valid=False)임을 시험에서 확인. 아예 안 뜨는 locationd/paramsd 는 기존 liveness 검사(commIssue, processNotRunning)가 잡는다.
+
+#### ccnc-1 판다 토크 필드
+- hyundai_canfd.h tx hook 각도 분기: `get_hyundai_ccnc()` 이고 `((data[6] & 0xF) << 7 | data[5] >> 1) != 1024` 또는 bit 52(STEER_REQ)면 위반. 상류 각도 차량(비 CCNC)에는 걸리지 않는다.
+- 포크 두 경로(카메라 기반, 시동 폴백)는 TORQUE_REQUEST 0 Nm(raw 1024)·STEER_REQ 0 을 고정해 보낸다(packer 확인: raw 1024, bit 0). phase_tests: 실제 CarController(Sim) 1500 프레임(활성·비활성·누름·저속·깜빡이)에서 모두 0. test_phase75 의 실제 판다 검사(실제 프레임 5–130 km/h 전부 통과)도 그대로 통과.
+- 상류 각도 시험 세트는 이 필드를 비워(raw 0 = −1024 Nm) 보내므로 i6n 시험 클래스의 `_angle_cmd_msg` 가 0 Nm 를 넣도록 바꿨다. 새 시험 5 개: 유휴 통과, 토크 요청 거부(±1…−1024), STEER_REQ 거부, raw 0 거부, carcontroller 코드 고정값 확인. `#define` 을 0 으로 하면 새 시험 3 개가 실패함을 확인했다.
+- opendbc 안전 시험: test_hyundai_canfd_i6n.py + test_hyundai_canfd.py + test_hyundai.py 3709 통과, 867 건너뜀. MISRA(cppcheck)는 이 환경에 없어 돌리지 못했다. 킬 스위치를 `#if` 로 둔 것은 상수 조건식(MISRA 14.3)을 피하기 위해서다.
+- **판다 재플래시가 필요하다.** 넣을 때도, 킬 스위치로 뺄 때도.
+
+#### ccnc-2 roadsim_cal MDPS 스텝 상한
+- 옵션: `MDPS_STEP_DEG`(기본 0), `MDPS_RELAY_FRAMES`(기본 0). 프리셋 `CAL*_STEP`(2.3°), `CAL*_STEP_R2`(2.3° + 2 프레임). 결과에 `mdps_step_frames` 추가. 기본값에서는 이전 sim 과 비트 동일하다(OLD/CAL/CAL_HI_G1/CAL_SMALL_G1 × 곡선·S 자·직선, e·wheel·wire·req·k_cmd 비교).
+- 여유 재계산(margins.py, 4 프리셋 × 3 모델 × 18 시나리오): `CAL_HI_G1_STEP`·`CAL_SMALL_G1_STEP` 108 개 값이 §10 표의 HEAD 값과 모두 같다. 여유는 선형 사슬로 계산하므로 스텝 상한이 빠진다. **§10 표는 바뀌지 않는다.**
+- 비선형 실행(S 자 20/30/40/80 km/h R15–R300, 곡선 R20 @25·R560 @70, 직선 110, nominal·lagged, CAL_G1/CAL_HI_G1/CAL_SMALL_G1): 상한이 걸린 프레임 0, e 차이 0. sim 의 송신 변화율 제한과 CC 지연이 실차 와이어보다 부드러워서다. 실차 와이어는 TX governor·재앵커로 프레임당 최대 5° 까지 움직인다.
+- 맞춘 wire → MDPS 지연(§171 ACT_DELAY 0.13–0.16 s)에는 DRV 중계가 이미 들어 있다. 그래서 2 프레임은 더하지 않는 것이 기준이다. 들어 있지 않았다고 가정한 민감도(`_STEP_R2`): 지연 여유 −0.02~−0.04 s. 예: 직선 120 lagged 0.18 → 0.16(HI), 0.16 → 0.14(SMALL); R500 @100 lagged 0.15 → 0.13, 0.13 → 0.11; gain 여유 1.41 → 1.36, 1.36 → 1.30.
+- 제어기 MAX_ANGLE_RATE(5°/프레임)는 §177 권고대로 바꾸지 않았다. STEERING_RULES §10 과 roadsim_cal/README.md 에 적었다.
+
+#### robust-21 차선 변경 입력 신선도
+- desire_helper: 상류 래치 `steering_pressed = lateral_active and steeringPressed and (steering_pressed or not prev_steering_pressed)`. 350 경로의 `torque_applied` 만 이것을 쓴다. Phase 128 살짝 밀기(soft_armed), carcontroller LC_HOLD(80c/112/122/127, 토크를 직접 읽음), 37b BSM·도로 끝 차단·중단은 그대로다.
+- 시험: 결합 전부터 누름 → 시작 안 함, 놓았다 다시 누르면 시작. 결합 후 누름 → 시작. 킬 = HEAD(다음 프레임 시작). 반대쪽 누름·BSM 차단 그대로. 차선 변경 끝까지 누른 채(조향 계속 켜짐) → HEAD 처럼 재시작. 128 살짝 밀기 경로 그대로. 조향이 꺼지면 래치 해제.
+- 로그 스캔(n3 74 주행, 모델 주기 245만 프레임): 기록된 preLaneChange 에서 깜빡이 쪽 EPS 누름 890 프레임 중 래치가 거짓인 프레임 0(달라지는 시작 0). 누른 채 lateral 이 켜진 에지 85 회.
+- 검토 1 차 반영(살짝 밀기 경로): 45 km/h 이상에서는 350 누름이 220 살짝 밀기 플래그(SoftLaneChangePush, card 에서 조향 켜짐과 상관없이 동작, 깜빡이 시작 때만 다시 셈)도 세우고, 깜빡이가 켜진 채 조향이 켜지면 off → preLaneChange 진입에서 `soft_armed = True` 가 되므로 래치만으로는 구멍이 45 km/h 미만에서만 닫혔다. 수정: `LC_PRESS_FRESH` 일 때 이 진입이 조향 켜짐 에지(`not prev_lateral_active`)에서 일어나고 `soft_push != 0` 이면 `soft_armed = False`. 기존 128 규칙(`soft_push == 0` 이면 다시 무장)이 놓는 순간 다시 무장한다. 깜빡이 에지 진입(조향이 계속 켜져 있음)은 그대로 참(HEAD). 킬이면 `prev_lateral_active` 는 계산만 하고 쓰지 않는다(HEAD 동일).
+- 추가 시험 3 개: 60 km/h 깜빡이 켠 채 400 Nm(EPS 누름 + 살짝 밀기) 유지 상태로 조향 켜짐 → 시작 안 함·soft_armed 거짓, 놓으면 다시 무장, 다시 밀면 시작. 킬 = HEAD(다음 모델 프레임 시작). 조향이 켜져 있는 동안의 깜빡이 에지 + 밀기 → 켜짐·꺼짐 모두 HEAD 대로 시작.
+- 로그 스캔(n3 75 주행, 100 Hz): 깜빡이 하나 켠 채 조향이 켜진 에지 106 회 중 직전 8 프레임 동안 같은 방향 220 Nm 이상이 유지된 에지 0 회(속도 조건 전) → 새 규칙으로 달라지는 시작 0. 스크립트 /dev/shm 에서 실행(디스크 가득), 결과는 이 절에 기록.
+
+#### robust-4 CPU
+- 먼저 측정(x86, 이 트리, 순차 1 프로세스):
+  - CarController(card 의 주 작업) 프레임당, 실제 주행 입력 6 만 프레임: cd(비, 복제본 프레임 76 %) 평균 0.408 ms, 복제본 프레임 0.465 ms(p99 0.89), 복제본 없는 프레임 0.222 ms. d0 평균 0.257 ms, 복제본 프레임 0.564 ms(p99 1.01), 없는 프레임 0.249 ms.
+  - card `convert_carControlSP`: 41.3 µs/프레임(CarController 평균의 10–16 %).
+  - controlsd `state_control_ext`: 35.5 µs/프레임, 그중 선행차 2 개 필드 복사 20 µs.
+  - selfdrived 이벤트(3 개 활성, contains 7 회, create_alerts, clear 2 회): 14.6 µs/프레임.
+- 이식(출력 동일한 것만):
+  - EventsBase(`EVENTS_CLEAR_FAST`): clear 가 0 아닌 카운터·활성 이벤트만 갱신(전에는 99 + 30 개 dict 재생성), contains/create_alerts 가 mapping 을 한 번만 조회. 14.6 → 5.4 µs/프레임. 무작위 이벤트열(add·static·remove·add_from_msg, 4 seed × 3000 프레임, Events·EventsSP)에서 이벤트·카운터·contains 결과 동일, create_alerts 2000 프레임 동일. 카운터 dict 는 이제 제자리 갱신(참조를 들고 있는 코드 없음 확인).
+  - controlsd 선행차(`LEAD_CACHE`): radarState(20 Hz)가 새로 올 때만 읽어 dict 로 두고 메시지를 만든다. 35.5 → 24.4 µs/프레임. 600 프레임 무작위 radarState 에서 carControlSP 바이트 동일.
+  - 합계: controlsd 약 −11 µs, selfdrived 약 −9 µs/프레임.
+- 이식 안 함: card 가 capnp reader 를 그대로 `CI.apply` 에 넘기는 부분. 포크 carcontroller 는 열거형을 StrEnum 으로 비교하고(ICBM 의 `BUTTONS[sendButton]` dict 조회는 capnp 열거형 키로 실패한다), dataclass 기본값과 reader 기본값이 필드에 따라 다르다. 동일하다고 증명할 수 없다. 41 µs 를 줄이려면 같은 dataclass 를 to_dict 없이 만드는 변환기를 따로 써서 비트 동일을 증명해야 한다(후속 후보).
+- 기기 루프 시간은 여전히 재지 않았다. x86 기준 card 의 CarController 가 복제본 프레임에서 약 2 배라는 Phase 145 결과는 그대로다.
+
+#### robust-6 Always Offroad 순서
+- pandad `send_panda_states`: `close_relay_now`(NO_OUTPUT 필요)를 먼저 처리하고 power save 를 나중에 한다. health 는 이전과 같이 한 번 읽는다. 킬이면 HEAD 순서. 판다 펌웨어(fb8db78 의 "차량 안전 모드에서는 절전 금지")는 바꾸지 않았다. 재플래시 없이 같은 틈을 막는다.
+
+#### robust-17 comma four 경고 잔상
+- mici alert_renderer: offroad/onroad 전환 콜백에서 `_prev_alert` 를 지우고, 이번 세션 시작 전에 받은 selfdriveState(`recv_frame < ui_state.started_frame`)는 경고를 보여 주지 않는다(상류 6537be2). 상류도 같은 "이전 경고 안 보임" 조건을 `received_since_started()`(`recv_frame > started_frame`)로 둔다 — 즉 상류는 onroad 에지와 같은 SubMaster 프레임에 받은 것도 이전 것으로 본다(`<=`). 포크는 기존 waiting_for_startup 검사(`<`)와 맞춰 `<` 를 유지했다. 차이는 한 프레임, 표시만. 시작 대기 10 초·selfdriveState 끊김 경고(ui-2)·한 줄 상태(ui-1) 경로는 그대로다.
+
+### 178.3 검증
+
+- phase_tests 전체: 1973 통과(Phase 145 의 1948 + test_phase146 25), 681 초.
+- opendbc 안전 시험(i6n, hyundai_canfd, hyundai): 3709 통과, 867 건너뜀.
+- C/C++: 판다 안전 코드는 libsafety 빌드(-Wall -Wextra -Werror)와 clang 구문 검사. pandad 두 파일은 clang++ -Werror -Wall 구문 검사 통과(-Wextra 에서 나는 pandad.cc:53 부호 비교 경고는 HEAD 부터 있던 것).
+- 실제 CarController 개루프 재생(rp146: rp198 입력, 와이퍼 입력 포함, 프레임마다 sendcan 바이트·송신 각도·송신 이득·steer flags 의 sha256), n3 74 주행 12,543,512 프레임(000000cb.truncated 는 잘린 파일이라 제외), HEAD(h2) 대 t202: 74 주행 모두 digest 동일(/home/user/dl/z/t202/rp/head.txt, new.txt, e4_*.txt). CarController·carstate·card 코드는 바뀌지 않았으므로 예상대로다.
+- 결합 전 누름 스캔: 74 주행 차이 0(위). 살짝 밀기 결합 에지 스캔: 75 주행 해당 에지 0(위).
+- 검토 1 차 반영 뒤 다시: phase_tests 전체 1976 통과(+3, robust-21 살짝 밀기 시험), 696 초. opendbc test_hyundai_canfd_i6n.py 174 통과, 8 건너뜀.
+- **ccnc-1 기록 sendcan 전수 검사(재플래시 전 조건)**: 기록된 sendcan 의 0x110(LKAS_ALT) 프레임마다 새 판다 규칙(TORQUE_REQUEST raw ≠ 1024 또는 STEER_REQ)을 적용(/home/user/dl/z/t202/vf/sendcan_scan2.py). 이전 회차 93–b6 31 주행 958 세그먼트 437만 프레임 위반 0 에 더해, 디스크 부족으로 빠졌던 최신 빌드 b7–e4 41 주행 76 세그먼트(late.txt, 각 주행 첫·중간 세그먼트) 43만 프레임도 위반 0(/home/user/dl/z/t202/vf/sendcan_scan_late.txt, sum.txt). 합계 72 주행 1034 세그먼트 480만 프레임 위반 0, 버스 0·길이 32 만. → ccnc-1 은 그대로 넣는다.
+- 디스크 메모: /home/user/dl/repo 는 blob:none 부분 클론이라 `git cat-file` 이 없는 rlog 를 그 자리에서 내려받는다. 루트 디스크가 가득 차 내려받기가 실패하며 tmp_pack_* 조각(약 80 MB)이 쌓였고, 이것이 디스크 0 MB 의 직접 원인이었다(git 프로세스가 없을 때 지움 → 84 MB). 남은 15 세그먼트는 `GIT_OBJECT_DIRECTORY=/dev/shm/objs` + `GIT_ALTERNATE_OBJECT_DIRECTORIES` 로 tmpfs 에 받아 검사하고 지웠다(루트 디스크 사용 0). 이번 회차 실행 중 test_phase146.py 가 디스크 부족으로 한 번 잘렸고 patch.diff 에서 복구해 대조했다(잘린 앞부분 28672 바이트 일치).
+
+### 178.4 차에 올리기 전
+
+- pandad(C++) 빌드가 필요하다(panda_safety.cc, pandad.cc).
+- 판다 재플래시가 필요하다(ccnc-1). 기록 sendcan 72 주행 480만 프레임에서 새 규칙 위반 0(178.3). 재플래시 뒤 첫 주행에서 TX 거부 수(carStateSP steerFlags SF_TX_REJECTED, 로그 tx_reject)가 이전 주행들(경로당 중앙값 1)과 같은지 확인한다. 늘면 `HYUNDAI_CCNC_TORQUE_FIELDS_IDLE 0` 으로 다시 플래시한다.
+- 확인할 것: 깜빡이를 켠 채 MADS 를 다시 켤 때 이미 밀고 있으면 한 번 놓았다 다시 밀어야 차선 변경이 시작된다(의도). Always Offroad 를 주행 중 켰을 때 순정 기능 'check system' 이 뜨지 않는지.
+
+### 178.5 개선 권고
+
+1. card 의 carControlSP 변환(41 µs/프레임, CarController 평균의 10–16 %): to_dict 없이 같은 dataclass 를 만드는 변환기를 쓰고 무작위·주행 메시지에서 dataclass 동일 + sendcan 재생 동일을 증명하면 이식할 수 있다.
+2. 기기 루프 시간 기록: 비 + MADS 재활성(복제본 2 개)에서 card/controlsd 루프 시간(cumLagMs, 'lagging' 로그)을 한 번 기록해 Phase 145 의 2–3 배 구간이 빠듯한지 본다.
+3. (반영됨, 검토 1 차) 128 살짝 밀기 경로의 결합 순간 신선도 — 조향 켜짐 에지 진입에서 밀고 있으면 soft_armed 거짓(위 robust-21).
+4. MDPS 스텝 상한은 sim 에서 걸리지 않는다. 실제 와이어 스텝(최대 5°/프레임)을 재현하려면 sim 의 송신 경로에 TX governor·재앵커 모델이 필요하다. 그 전까지 ccnc-2 효과는 실제 CarController 재생으로 본다.
+
+
+## §179 새 주행 df–e4: 와이퍼 레버 신호·빌드 간 검증·로그 부하 검토 (t203)
+
+기준: 주행 df–e4 는 모두 빌드 ff111de1b (= be61132ce Phase 145 + 문서). 메인 트리 /home/user/dl/w/h2 (39600d749, 읽기 전용). 작업 트리 /home/user/dl/w/t203 (Phase 147, 커밋·푸시 없음). 산출물 /home/user/dl/z/t203/ (wiper/ 해독, verify/ 빌드 간 검증, logging/ 로그 부하, improve/ 이상 탐지·제안, rp/·cmp/ Phase 147 재생, ext15/ 추출기 v15 확인, patch.diff). 시각은 모두 KST. 원시 rlog 는 쓰고 나서 모두 지웠다.
+
+### 요약
+
+- **와이퍼 레버 해독 완료.** 0x35C 바이트 18 의 비트 0–1 은 2 비트 레버 위치다: 0 OFF, 1 AUTO, 2 LOW, 3 HIGH. LOW 는 비트 0 을 켜지 않는다. MIST 는 비트 6 단독(0x40)이고 그동안 위치 비트는 0 이다. e4 18:50:37.08 북마크 시점 값이 0x02 여서 2 = LOW 가 확정됐다.
+- **기존 코드의 결함:** 비 모드는 비트 0 만 봤으므로 AUTO·HIGH 는 잡고 **LOW 는 놓쳤다.** e4 에서 비 모드 시작이 9 s 늦었다(17:57:12 → 새 규칙 17:57:03).
+- **Phase 147 (소유자 규칙) 구현:** AUTO·LOW·HIGH 중 하나가 5 s 이어지면 비 모드 켜짐, 셋을 모두 벗어나고 60 s 뒤 꺼짐. MIST 로는 절대 켜지지 않는다. 킬 스위치 `RAIN_WIPER_MODE = False` 는 현재 동작(비트 0)으로 돌아간다. Phase 145 가드(RAIN_DRY_SHADOW, P138_SHADOW, RAIN_LATCH=False)는 그대로다. 전체 스위트 1971 통과 / 0 실패. 검토 2 회 모두 ship.
+- **빌드 간 검증:** Phase 145 는 6 개 주행 모두에서 의도대로 동작했다. 새 빌드가 138 이전 빌드보다 권한이 큰 strict 프레임 0, 복제본 실패 0, 카드 루프 예산 안. 회귀 없음.
+- **로그 부하:** 포크가 더한 로그는 측정 가능한 부하가 아니다. 포크 필드 전부 합쳐 압축 약 1.2 kB/s (rlog 의 0.5 %, 디스크 쓰기 전체의 약 0.06 %). 2 s 플러시와 제어 루프 지터 사이에 연관 없음.
+- **새 문제:** e3 세그먼트 12 가 drivelog 브랜치에 없다(07:56:11–07:57:11, 60 s 공백). db 6–7 에 이은 두 번째 중간 손실. 저장 공간이 삭제 임계값(약 10 %)에 붙어 있다.
+- **가장 큰 개선 여지 (제안 1):** 운전자가 압력 임계값 아래(150–349 Nm)로 op 반대로 버틸 때 op 이득이 오른다. 이런 버팀의 약 26 % 가 1 s 안에 350 Nm 이상 밀기로 커진다. 권한을 낮추기만 하는 수정안을 제안한다.
+
+### 1. 주행과 시간 기준
+
+| 주행 | 시간 (KST) | 길이 | op 작동 | MADS 비율 | 조건 |
+|---|---|---|---|---|---|
+| df | 12-14 07:23:49–08:01:31 | 37.3 분 | 15.1 분 (MADS 9.4) | 0.62 | 마름 |
+| e0 | 12-14 20:11:32–20:37:40 | 25.8 분 | 11.2 분 | 0.70 | 마름, 밤 |
+| e1 | 12-15 07:34:38–08:10:01 | 35.0 분 | 12.6 분 | 0.82 | 마름 |
+| e2 | 12-15 20:36:09–21:06:55 | 30.4 분 | 12.0 분 | 0.81 | 마름, 밤 |
+| e3 | 12-16 07:44:15–08:20:30 | 34.8 분 | 14.1 분 | 0.77 | 약한 비, AUTO 닦임 42 회 (07:51:20–08:20:01), 우적 센서 ≤ 15 |
+| e4 | 12-16 17:52:24–18:54:36 | 61.5 분 | 17.4 분 | 0.91 | 비, AUTO 닦임 201 회 (17:57:08–18:52:49), 와이퍼 시험, 북마크 |
+
+- 합계: op 작동 1.37 h, 그중 MADS 1.07 h, ACC 0.31 h. 70 km/h 이상 ACC 는 없다. 대부분 시내 MADS 출퇴근이다. 손을 핸들에 댄 비율 36 %.
+- 시간 오프셋: gpsLocationExternal (처음 20 개 fix 의 중앙값, 퍼짐 0.02–0.09 s) 또는 clocks 메시지. e4 오프셋 1797411139.936 (clocks, 세그먼트 4–60; GPS 와 7–49 ms 차이), e3 1797374650.788. 파일: /home/user/dl/z/t203/verify/offsets203.json, /home/user/dl/z/t203/improve/offsets_dfe4.json.
+
+### 2. 와이퍼 레버 해독 (wiper/)
+
+#### 2.1 북마크로 LOW 확정
+
+- e4 세그먼트 58 에 `bookmarkButton` + `userBookmark` 이벤트: T 3497.147 = **18:50:37.08**.
+- 그 시점 바이트 18 = **0x02**. 18:50:28.28–18:50:47.33 (19.05 s) 동안 0x02 이고, 그 사이 닦임 13 회, 주기 중앙값 1.52 s (LOW 주기). 따라서 **LOW = 2**.
+
+#### 2.2 해독표 (버스 1 / ECAN)
+
+| 메시지 | 비트 | 의미 |
+|---|---|---|
+| 0x35C (CCNC_WIPER), 약 5 Hz + 변화마다 1 프레임 | 바이트 18 비트 0–1 (DBC 144\|2) | 레버 위치: 0 OFF, 1 AUTO, 2 LOW, 3 HIGH |
+| 0x35C | 바이트 18 비트 6 (150) | MIST: 프레임 값이 정확히 0x40, 0.14–0.31 s 유지. 비트가 선 뒤 +0.43–0.47 s 에 닦임 시작, 약 1.0 s |
+| 0x35C | 바이트 18 비트 3 (147) | 의미 모름. 주행 전체 동안 켜져 있기도 함(da 0x08, d9/dc 0x09, d8/db/de 일부). e4 18:45:46.08 OFF 중 0.85 s 펄스(닦임 없음), 2.4 s 뒤 미스트. **반드시 가려야 함** |
+| 0x35C | 바이트 2 | 변화 카운터 (바이트 18 이 바뀔 때마다 +1) |
+| 0x3D7 | 바이트 4 비트 2 | 와이퍼 정지 위치. 팔이 움직이는 동안 0 (0.54–1.01 s, 중앙값 0.97) |
+| 0x3D7 | 바이트 5 비트 1 | AUTO 닦임 요청 펄스 |
+| 0x3D7 | 바이트 3 | (새로 찾음) 우적 센서 수준. 비 오는 AUTO 에서만 0 이 아님(cc ≤ 53, cd ≤ 42, d8 ≤ 40, d9 ≤ 46, db ≤ 41, e3 ≤ 15, e4 ≤ 18). 마른 AUTO(dc, de)와 LOW/HIGH/OFF 에서는 0 |
+
+- 닦임 주기: HIGH 1.00–1.03 s, LOW 1.51–1.52 s.
+- 위치에 들어간 뒤 첫 닦임: HIGH +0.35/+0.36 s, LOW +0.44–0.47 s, AUTO 진입 닦임 +0.32 s (b5.1 펄스 동반).
+- 버스 0·1·2 원시 비트 전수 조사(세그먼트 46–47, 18:38:20–18:40:00): 레버를 따라가는 다른 메시지·비트는 없다. 36 개 사건과 맞는 것은 0x35C 바이트 18 비트 0·1·6 (+ 바이트 2 카운터)뿐이다.
+
+#### 2.3 시험 타임라인 (e4, 바이트 18 값)
+
+- 앞부분: 17:56:58.48 OFF→HIGH(03) 4.11 s, 닦임 4 회 1.00 s 주기 → 17:57:02.59 LOW(02) 4.93 s, 닦임 4 회 1.51 s → 17:57:07.52 AUTO(01), 18:38:36 까지 유지.
+- 18:38:36.67 LOW (8.06 s, 닦임 6 회 1.52 s) → 18:38:44.73 HIGH (2.56 s, 1.03 s) → 18:38:47.29 LOW → 18:38:47.44 OFF (닦임 하나 마무리).
+- 18:39:07.27 AUTO (5.88 s, 진입 닦임 + autoReq) → 18:39:13.15 OFF.
+- 18:39:14.90 AUTO 0.20 s → 18:39:15.10 LOW 0.60 s → 18:39:15.70 AUTO 0.30 s → 18:39:16.00 OFF.
+- 18:39:23.10 LOW 0.10 s → 18:39:23.19 HIGH 0.94 s → 18:39:24.13 LOW → 18:39:24.22 AUTO → 18:39:24.33 MIST(0x40, AUTO 에서 바로) → 18:39:24.64 OFF.
+- 수동 미스트 10 회, 각각 0x40 다음 닦임 정확히 1 회 (비트가 내려간 뒤 0.14–0.30 s): 18:39:40.64, 42.72, 44.67, 46.41, 48.27, 50.44, 52.49, 54.89, 56.76, 58.71.
+- 이후: 18:45:46.08 비트 3 펄스(0x08), 18:45:48.44 11 번째 미스트. 18:48:26 AUTO. 18:50:28.28–18:50:47.33 LOW (북마크). 다시 AUTO, 18:52:53.66 OFF.
+- e3 정차 중 짧은 시험 08:19:55.62: AUTO→LOW (3.06 s, 1.51 s 주기) → HIGH (1.61 s, 1.00 s 주기) → LOW → AUTO → 08:20:03.17 OFF. 같은 해독과 맞다.
+
+#### 2.4 옛 주행 교차 확인
+
+- 옛 주행의 위치 필드는 OFF/AUTO 만 있다. 바이트 18 값: cc 00/01/40, cd 00/01, d8 00/01/09, d9 09, db 08/09/48, dc 09, de 00/01/09/40. 0x02/0x03 은 한 번도 없고, 위치 비트가 켜진 미스트(0x41–0x43)도 없다.
+- AUTO 닦임 요청은 위치가 AUTO 일 때만: cc 21, cd 131, d5 2, d8 54, d9 147, db 205, de 3, e4 11.
+- 미스트 닦임은 모두 위치 OFF 에서: cc 4, d4 1, d5 1, db 1, e4 12. de 의 미스트는 AUTO→OFF 0.06 s 뒤.
+- 예외 하나: cc 738–750 s 에 b5.1 펄스 없이 1.0 s 주기로 연속 닦임. AUTO 자체의 빠른 닦임이고 위치 필드는 1 그대로.
+- 마른 주행 93–af, cf, d0–d4, d6, d7, df–e2 는 위치 필드가 처음부터 끝까지 0.
+
+### 3. Phase 147: 소유자 비 규칙 (작업 트리 t203)
+
+#### 3.1 규칙과 구현
+
+- 규칙: 레버가 AUTO·LOW·HIGH 중 하나에 5 s 이어지면 비 모드 켜짐, 셋 모두를 벗어나고 60 s 뒤 꺼짐. 메시지 끊김(stale)은 OFF 로 본다. MIST 로는 켜지지 않는다.
+- 입력: `wiper_on = (not wiper_stale) and FRONT_WIPER_MODE != 0`, 즉 `(byte18 & 0x03) != 0`.
+  - `byte18 != 0` 은 쓰면 안 된다: 비트 3 이 주행 내내 켜져 있을 수 있고 미스트는 0x40 이다.
+  - 비트 0 단독도 안 된다: LOW 를 놓친다.
+  - MIST 중에는 위치 필드가 0 이므로 미스트는 조건을 만족할 수 없다. `WIPER_STALK_PULSE` 는 새 규칙에서 읽지 않는다.
+  - 레버를 옮기며 지나가는 짧은 상태(0.08–0.94 s)는 5 s 켜짐 지연이 흡수한다.
+
+| 파일 | 변경 |
+|---|---|
+| `hyundai_canfd.dbc` | `SG_ FRONT_WIPER_MODE : 144\|2@1+ (1,0) [0\|3] "" XXX` + `VAL_ 860 FRONT_WIPER_MODE 0 "Off" 1 "Auto" 2 "Low" 3 "High";`. 기존 신호는 그대로 |
+| `carstate.py` | `self.wiper_mode = int(cp.vl["CCNC_WIPER"]["FRONT_WIPER_MODE"])`. 입력만; 0x35C 는 여전히 `skip_addrs` 에 있어 canValid 에 영향 없음. stale 판정은 기존 `wiper_stale` |
+| `values.py` | `RAIN_WIPER_MODE = True`. 킬: `False` = 비트 0 만 (현재 동작) |
+| `carcontroller._update_rain` | 스위치가 켜져 있고 `CS.wiper_mode` 가 있으면 위치 필드 사용, 없으면 비트 0 으로 후퇴. 5 s / 60 s 지연 동일. RAIN_DRY_SHADOW, P138_SHADOW, RAIN_LATCH=False 변경 없음 |
+| `phase_tests/harness.py`, `tools/i6nv3_bench/probes/qa/e184_solo_identity.py` | 선택 인자 `wiper_mode=None` (None 이면 필드 없음 → 비트 0) |
+| `route_extract.py` | VERSION 15. 새 필드(첫 프레임 전 −1): `wiper_mode` = 바이트 18 & 3; 0x3D7 버스 1 에서 `wipe_park` (바이트 4 비트 2), `wipe_auto` (바이트 5 비트 1), `rain_lvl` (바이트 3). v14 설명의 "비트 3 본 적 없음" 정정 |
+| 문서 | CHANGELOG 맨 위 `* Phase 147 (12-16, t203, 보고서 §179)`. STEERING_RULES §6 (판단 기준·미스트·켜짐·꺼짐·한계 행), §9 `RAIN_WIPER_MODE = False` 행 |
+
+- 패치: /home/user/dl/z/t203/patch.diff (51495 바이트, 12 개 파일), `git diff HEAD` 와 바이트 단위로 같다.
+- 추출기 v15 를 실제 e4 세그먼트 58 rlog 로 확인: 북마크 주변 19.05 s 동안 `wiper_mode` = 2, 그 사이 `wipe_park` 하강 13 회, AUTO 를 벗어나면 0.1 s 안에 `rain_lvl` = 0. 출력 /home/user/dl/z/t203/ext15/e4_seg58_v15.npz.
+
+#### 3.2 재생 검증 (실제 CarController 개루프; new / old = `RAIN_WIPER_MODE=False` / dry = 와이퍼 입력 없음)
+
+| 주행 | 비 모드 시간 old | new |
+|---|---|---|
+| e4 | 2883 s | 2892 s: 17:57:12.56 대신 17:57:03.52 에 시작; 18:48:31–18:53:54 그대로; 미스트 11 회는 아무것도 더하지 않음 |
+| e3 | 1665 s | 같음 (07:51:25–08:20:30) |
+| cc / cd / d8 / d9 / db / de | 981 / 1544 / 845 / 1922 / 3180 / 336 s | 같음 |
+| df–e2 | 0 | 0 |
+
+- new 와 old 는 e4 의 90 프레임에서만 다르다. strict 프레임에서 new 가 old 보다 큰 경우 없음.
+- strict 프레임(§173 정의, 183243 개), new 대 dry: 이득이 더 크거나 이득×|송신−핸들| 이 더 큰 프레임 0 (정확 비교).
+  - 송신 각도가 dry 보다 핸들에서 먼 strict 프레임 91 개(최대 1.6°, cc 08:00:13)는 old 에서도 같은 프레임이다. §174 의 판다 창 사례로, 이득을 낮춰 힘은 dry 이하로 유지된다.
+  - 넓은 손 집합(|tq| ≥ 120, 하강 토크 포함)에서 dry 보다 이득이 최대 +0.012 큰 프레임 22 개(e4 20, d9 2, 대부분 게이트웨이 LVL2 아님). old 에서도 같으므로 Phase 145 몫이지 Phase 147 몫이 아니다.
+- old 설정은 HEAD(h2 39600d749, rp198)와 e4 전 배열에서 비트 단위로 같다.
+- cc·cd 는 v12 npz 라 레버 필드를 비트 0 에서 얻었다(원시 교차 확인상 이 두 주행은 OFF/AUTO 뿐).
+- 시뮬레이션(npz 기반)의 새 규칙 켜짐 구간: e4 17:57:03–18:40:24 (2601 s), 18:48:31–18:53:53 (322 s); e3 07:51:25–08:20:30; d8 10:21:48–10:36:02; d9 10:36:31–11:08:54; db 12:16:47–13:12:24 (`byte18 != 0` 이었다면 비트 3 때문에 12:15:11 에 잘못 시작); da 없음 (`byte18 != 0` 이었다면 비트 3 으로 가짜 50 s); dc 23:02:58–23:15:40 (마른 채 AUTO 로 주차; 소유자 규칙상 의도대로); de 23:30:34–23:36:13 (기록은 Phase 143 래치로 23:45:19 까지). 미스트만으로는 어느 주행에서도 비 모드가 켜지지 않는다.
+
+#### 3.3 시험·스위트
+
+- `phase_tests/test_phase147.py`: 23 개, 모두 통과. DBC·carstate 해독(0/1/2/3/0x40/0x08/0x09/0x4B), stale, canValid 제외, 위치별 5 s 켜짐·60 s 꺼짐, 비트 0 의 LOW 누락과 킬 스위치, 짧은 통과 상태, e4 HIGH→LOW→AUTO 순서(17:57:03.5 vs 17:57:12.5), 미스트 10 회 + 비트 3 이 켜지 않음, 미스트가 60 s 를 늘리지 않음, 필드 없음 = 비트 0, 킬 = Phase 37a 기준, 전체 제어기(LOW 로 비 모드 + dry 복제본 시작, 미스트 단독으로는 안 됨), 퍼즈(LOW/HIGH 의 비가 손 프레임에서 dry 경로보다 크지 않음), 추출기 v15·옛 로그 기본값, 문서.
+- 전체 스위트: **1971 통과, 0 실패** (632 s, 로그 /home/user/dl/z/t203/suite3.log). 디스크가 가득 차(병렬 작업의 blob 가져오기) 임시 파일을 /dev/shm 에 두고 돌렸다. suite2.log 는 ENOSPC 로 무효.
+- 검토 반영: 세척(워셔) 미해독과 LOW/HIGH 노출이 약 40 s 뿐이라는 한계를 §6 에 적음; 옛 비트 0 주석에 Phase 147 한정어 추가; CHANGELOG 시험이 Phase 146 항목이 끼어도 견디게 수정(병합 시 147, 146, 145 순서 유지); §6 켜짐 행 "0.1–0.9 초". 검토 판정 2 회 모두 ship.
+
+#### 3.4 한계
+
+- LOW/HIGH 는 짧게만 봤다(e4 LOW 32.6 s, HIGH 7.5 s; e3 LOW 3.8 s, HIGH 1.6 s). LOW/HIGH 로 긴 비 주행이 처음 생기면 rp203 손 프레임 재확인이 필요하다.
+- 세척(레버 당김)은 바이트 18 에서 아직 해독하지 않았다. 짧은 당김은 5 s 켜짐 지연을 넘을 수 없다. 다음 주행에서 세척 한 번 → 추출기 v15 로 확인 요청.
+- `rain_lvl` (0x3D7 바이트 3) 은 비 오는 AUTO 에서만 0 이 아니어서 나중에 비 양 입력이 될 수 있다. 이번 규칙에는 넣지 않았다(소유자 결정 사항).
+
+### 4. 빌드 간 검증 (verify/)
+
+**판정:** Phase 145 는 여섯 주행 모두에서 의도대로 동작했다. Phase 144 (CY130), Phase 141–143 항목은 이전 빌드와 다름없고 회귀 없음.
+
+#### 4.1 Phase 145 비 래치 해제
+
+- 기록된 `rainActive` 가 ff111 트리의 실제 `_update_rain` 재실행과 프레임 99.998 % 일치.
+- e3: 스위치 AUTO 07:51:20.2 → 비 모드 07:51:25.2 (정확히 5 s). 끝나기 27 s 전 OFF 라 끝까지 켜짐. 비 1664.9 s (AUTO 1637.8 + LOW 3.8 + HIGH 1.6 s).
+- e4: HIGH 17:56:58.5 → LOW → AUTO 17:57:07.6 → 비 17:57:12.6. 비 2882.6 s (AUTO 2713.1, LOW 32.6, HIGH 7.5 s).
+- 래치는 사라졌고 미스트는 비를 켜지 않았다: 비트 0 마지막 1 이 18:39:24.4, 비 모드 끝 18:40:25.0 (60 s 뒤). 미스트 10 회(18:39:40.7–58.8)는 60 s 지연 안에서 지연을 늘리지 않았고, 18:45:48 미스트와 18:45:46 비트 3 펄스도 비를 켜지 않았다.
+- 같은 로그를 0ee01d084(de 빌드, 래치)로 돌리면 비가 3405.3 s, 522.7 s 더 길다(18:40:25 부터 481 s, 18:53:54 부터 41.5 s). 138 이전 빌드(de85c8697), 새 빌드, 기록 세 가지는 e3 1664.9 s, e4 2882.6 s 로 일치.
+
+#### 4.2 Phase 145 가드 — 기록 입력으로 실제 제어기 재생
+
+빌드 셋(de85c8697 / 0ee01d084 / ff111de1b), e3·e4 는 dry 실행과 킬 실행 추가. op 조향 4943 s, strict 73,750 프레임, 넓은 손 285,570 프레임.
+
+| 비교 | 결과 |
+|---|---|
+| 새 빌드 > 138 이전 (strict) | 이득 0, 이득×|각도차| 0, 각도차 0 (정확·§173 허용오차 둘 다). 넓은 손 집합도 0/0/0. 손 뗀 프레임 0 s |
+| 새 빌드 > dry (e3, e4) | 이득 0, 이득×오차 0. 각도만 e4 strict 14 프레임이 최대 0.4° 더 멀다(18:28:12.97, 이득 0). §174 판다 창 사례 |
+| 비 경로 vs dry | 이득이 낮은 시간 246.5 s, 높은 시간 0.6 s (모두 손 뗌) |
+| p138 가드가 없앤 것 | 0ee 가 138 이전보다 컸던 strict 프레임 이득 91 / 이득×오차 87 / 각도 9 → 새 빌드 0. 예: df 07:37:25.96–26.83 (0ee 0.448–0.552 → 0.16–0.54), e1 07:45:24.76 7 km/h (0.448 → 0.200), e4 17:56:53.8 (0.484/0.500 → 0.120/0.288), e0 20:22:47.4, e2 21:02:53.5 |
+| 새 빌드 > 0ee | e4 strict 676 프레임, 그중 668 이 138 이전과 정확히 같음 (460 은 0ee 래치 전용 비, 216 은 18:48:31–36 0ee 래치 가중치 1). 평범한 스위치 규칙으로의 의도된 복귀 |
+| 킬 (세 스위치 복원) | 0ee 와 비트 단위 동일 (e1, e4 CRC 차이 0). 기본·킬 COUNTER 스트림 차이 0 |
+| dry 가드 개입 | e4 공통 비 안에서 strict 213 프레임 이득을 낮춤, 최대 0.36 |
+
+기록된 steerGuardFlags:
+
+| 플래그 | df | e0 | e1 | e2 | e3 | e4 |
+|---|---|---|---|---|---|---|
+| P138 복제본 작동 | 34.9 s | 3.4 s | 15.4 s | 38.3 s | 32.2 s | 259.9 s |
+| DRY 복제본 작동 | – | – | – | – | 1664.9 s | 3053.2 s |
+| BOUND (프레임) | 22 | 22 | 6 | 1 | 243 | 492 |
+| BOUND 구간 | 1 | 2 | 2 | 1 | 22 | 51 |
+
+- DRY 시간 = 비 시간 (두 비 주행 모두). 두 복제본 동시: e3 2.6 s, e4 195.1 s. e4 의 p138 실행 몇 개는 약 5 km/h 에서 60 s 상한에 도달(17:57:50 37 s, 17:59:00 58 s).
+- FAILED 0 (전부). BOUND 합 786 프레임(1 s 병합 79 구간), 그중 strict 525.
+- 기록 플래그와 재생 플래그 일치: P138 99.54–99.999 %, DRY 100 %, BOUND 99.97–100 %. 재생의 기록 재현도는 보통(이득 0.006 이내 81–88 %, 송신 각도 0.2° 이내 90–95 %; 개루프 상태 표류).
+
+#### 4.3 장치 CPU·루프 시간 (de, 0ee01d084 기준)
+
+| 항목 | 새 빌드 (df–e4) | de |
+|---|---|---|
+| card 루프 주기 p50 / p99 / 최대 | 9.6–10.0 / 16.4–16.5 / 22–25 ms | 9.85 / 16.48 / 24.2 ms |
+| card 주기 20 ms 초과 | 0.02–0.05 % | 0.025 % |
+| card 적용 시간, 복제본 없음 | 평균 1.83–1.95 ms | 1.95 ms |
+| 〃 dry 복제본 | 2.8–3.0 ms (p99 3.6, e3 최대 9.4) | – |
+| 〃 p138 복제본 | 2.7–3.8 ms (최대 7.55) | – |
+| 〃 두 복제본 | 3.6–3.7 ms (p99 4.8, 최대 5.7) | – |
+| card CPU (코어 1 개 기준) | 복제본 없음 50 %, 하나 61 % (e4 최대 74 %) | 50.6 % |
+| 장치 전체 CPU | 52.6 % → 복제본 시 55.7 % | 54.6 % |
+| controlsd 주기 p99 / 20 ms 초과 | 18.4–18.7 ms / 0.56 % (e4) | 0.57 % |
+| 모델 실행 p50 / p99 | 23.8 / 26.7 ms | 24.0 / 26.9 ms |
+| frameDropPerc | 0 | 0 |
+| CPU 최고 온도 | 69.6 °C | 68.9 °C |
+
+- 복제본이 돌아도 card 루프 p99 는 16.3–16.5 ms 로 같다. §174 의 장치 연산 위험은 닫는다. 남는 여유는 Phase 146 (CPU) 몫.
+- "프로세스 응답 없음" 증거 없음: processNotRunning·commIssue·controlsMismatch 0, managerState 재시작 0, 와치독 로그 없음. `selfdrived.initialized` ERROR 줄은 de 에도 있던 것.
+- `carState.cumLagMs` 는 주행당 20–41 s 씩 오른다. de 도 같으므로(29 s) Phase 145 탓 아님.
+
+#### 4.4 Phase 144 CY130
+
+- 구간 94 개 58 s (MADS 88, ACC 6); 깊이 ≥ 0.05 인 것 69 개, 중앙값 0.224.
+- 권한 증가 없음: 모든 구간이 8 프레임 이상 바깥 밀기 다음; 손 뗀 구간 0; 송신 각도 변경 0 프레임, 이득 상승 0 프레임. 손 뗀 완만한 곡선 332 s 동안 이득 하락 0.0 s.
+- 가장 깊은 구간: e4 18:23:08.2 46 km/h 이득 0.36 (359 Nm); e0 20:21:12.4 38 km/h 0.40 (370 Nm); e0 20:34:33.7 51 km/h 0.43 (501 Nm); e1 08:05:49.7 61 km/h 0.45; df 07:45:46.3 ACC 71 km/h 0.52.
+- 바깥 밀기 이득(MADS, 압력 아님, 토크 구간 120–160 / 160–200 / 200–250 / 250–300 / 300–350 Nm): df–e4 기록 0.67 / 0.62 / 0.52 / 0.51 / 0.49; 같은 주행 CY130 끔 0.91 / 0.84 / 0.68 / 0.62 / 0.59; 이전 빌드(§173) 0.89 / 0.81 / 0.63 / 0.70 / 0.72. 안쪽 밀기 이득은 그대로(0.72 / 0.71 / 0.58 / 0.41 / 0.42).
+- 노출이 §172 보다 훨씬 많다: MADS 완만한 곡선 8.1 분 (de 0.65 분). 곡선 압력 분당 5.04 (이전 6.78), 재잡기 3.93 (3.99). 신뢰구간 없음, 시사 수준.
+
+#### 4.5 Phase 141–143
+
+- 마지막 세그먼트 무결성: 6/6 정상 (zstd 오류 없음, 마지막 2 s carState 98.5–99.5 Hz). e1 세그먼트 35 는 페이지 경계에서 0 바이트 1580 개로 끝나지만 전부 해독됨.
+- 첫 영상 프레임: encodeId 0 은 e0, e4 (6 중 2); df, e1, e2, e3 는 20 (첫 프레임 1.98–2.21 s). §173 은 11 중 4. encoderd 수정은 여전히 불완전.
+- GNSS 첫 fix (시계 무효로 부팅, 저장 시간·위치 전송 1.5–1.9 s 에 2/2 응답):
+
+| 주행 | 주차 시간 | 첫 fix |
+|---|---|---|
+| df | 55 h | 258 s |
+| e0 | 12.2 h | 213 s |
+| e1 | 10.9 h | 156 s |
+| e2 | 12.4 h | 224 s |
+| e3 | 10.6 h | 208 s |
+| e4 | 9.5 h | 168 s |
+
+  de(시계 유효, AssistNow) 133 s, §173 d8 213 s (12.9 h 뒤). 저장 시간 지원은 긴 주차 뒤 측정 가능한 이득이 아직 없다. 주차 일시정지 래치는 14.5–16.7 s (15 s 가드 정상).
+- 운전자 모니터링 경고 0. `rainActive` 는 규칙대로. 물방울 표시는 로그로 확인 불가.
+
+#### 4.6 같은 길 비교 (GPS 셀 50 m × 방향 8, 90 % 주행 부트스트랩)
+
+- de 와 공통 셀 6 개(0.01 h)뿐, 소유자의 "아주 만족" 구간(de 23:30:29–00:05:21, 밤 ACC 70 km/h 이상)과는 공통 없음. 공통 띠 ACC 40–70 km/h: 새 0.25 h 압력 36/h, 싸움 8/h; 기준 0.14 h 21/h, 7/h.
+- 이전 빌드 전체(93–db, 공통 0.75 h), MADS: 20 km/h 이상 압력 ×0.74 [0.51, 0.91], 재잡기 ×0.62 [0.40, 0.81], 싸움 ×1.01 [0.66, 1.54], 잡기 ×0.85 [0.61, 1.14].
+- 비: e3/e4 대 cc, cd, d8, d9, db (공통 0.14 h), MADS: 압력 ×0.35 [0.20, 0.55], 싸움 ×0.41 [0.16, 0.63], 잡기 ×0.47 [0.37, 0.61].
+- 교란 요인: 모드 구성·손 댄 비율(새 0.36, de 0.18), 밤(e0, e2, e4), 비 세기(e4 201 회, e3 42 회), 개루프 재생은 운전자 반응을 모델링하지 않음. 그러므로 이 차이를 빌드 탓으로 돌릴 수 없다. 명령 자체가 어디서 바뀌었는지는 재생이 보여 준다.
+
+### 5. 로그 부하 검토 (logging/)
+
+방법: df–e4 rlog 231 세그먼트 전부, 기준은 Phase 141 이전 ce (de85c8697), d1 (d381c6915) 75 세그먼트. 플러시 시점은 rlog.zst 블록 배치에서 찾았다(ZSTD_e_flush 는 블록을 128 KiB 전에 끝냄). 플러시 수 df 1170, e0 811, e1 1098, e2 954, e3 1093, e4 1928; 간격 중앙값 2.0005 s, 최대 2.06 s (loggerd 루프가 60 ms 넘게 막힌 적 없음).
+
+#### 5.1 장치 부하
+
+| 항목 | 새 주행 | Phase 141 이전 |
+|---|---|---|
+| 디스크 쓰기 전체 | 약 2.15 MB/s (영상 약 1911 kB/s) | – |
+| rlog 압축 / 원본 | 222.6–225.9 kB/s / 약 828 kB/s | 223.1 / 약 824 kB/s |
+| iowait 평균 (코어별) | 0.00–0.12 %, p99 ≤ 1.49 % | 0.06–0.34 %, p99 ≤ 1.95 % |
+| loggerd CPU | 22.6–22.9 % | 22.55–22.7 % |
+| proclogd CPU | 8.1 % | 8.1–8.2 % |
+| carState 주기 p99 / 최대 | 16.3–16.6 / 22.1–25.4 ms | – |
+| controlsState 20 ms 초과 | 5.4–6.1 ‰ | 4.7–4.8 ‰ |
+
+- iowait 는 오히려 줄었다(hardwared 매 루프 param fsync 중단(log-3) 영향으로 보임; 다른 코드도 달라 깨끗한 A/B 는 아님).
+- 플러시 연관: 플러시 후 200 ms 안 vs 나머지의 15 ms 초과 간격 비율(‰), carState: df 43.1/43.4, e0 42.9/43.2, e1 43.4/45.1, e2 41.5/43.5, e3 39.1/39.5, e4 41.0/42.1; controlsState df 53.5/52.9. 100 ms 구간 20 개로 나눠도 평평하고, 141 이전(ce 45.3, d1 44.2)과 같다. 2 s fdatasync 는 제어 루프에 보이지 않는다.
+- controlsState 20 ms 초과 증가는 플러시 시점과 무관하다. Phase 142–145 의 controlsd·car controller 변경 탓일 가능성이 크다.
+- 30 ms 넘는 card·selfdrived·sendcan 공백 없음; selfdrivedLagging/"System Lagging" 없음; 이전의 원인 불명 120 ms 멈춤 재발 없음.
+- 시작 멈춤(로그 무관): 주행마다 card 첫 루프에서 carState 74–88 ms 공백 1 회(df 07:23:49.86 75.6 ms … e0 20:11:32.93 87.7 ms), 횡제어 꺼진 상태. 141 이전에도 같다(ce 73.6, d1 78.2 ms).
+- 프레임 누락: frameDropPerc 0, 카메라·인코더 프레임 ID 공백 0 (시작 시 15–17 프레임만).
+
+#### 5.2 포크가 더한 로그 항목과 권고
+
+압축 비용은 e1 세그먼트 20 (횡제어 켬, 차선 좋음)에서 필드 묶음을 0 으로 만들고 수준 10 으로 재압축해 측정. 스키마 번호는 지울 수 없으므로 "제거" 는 값을 쓰지 않는 것.
+
+| 항목 | 압축 비용 | 쓰임 | 권고 |
+|---|---|---|---|
+| Phase 130: carStateSP.fcamLane{Left,Right}M, QualL/R; controlsState.laneOneSide, ErrLeftM/ErrRightM | 430 B/s (rlog 0.18 %) | 12-07 이후 안 씀 (추출기는 원시 CAN 0x1B5 사용) | **제거 (선택, 낮은 우선순위)**: controlsd 계산과 쓰기 중단. Phase 130 을 켤 계획이면 유지 |
+| Phase 131: carStateSP.mdpsZeroOffsetDeg, N, Valid | 113 B/s | t174 (12-05) 만 | **소유자 결정**: 유지 또는 바뀔 때만 기록(점화당 1 값) |
+| Phase 145: steerGuardFlags | 0–12 B/s | 사용 중 (verify/cmp203.py) | 유지 |
+| Phase 117: escModeSta | 약 1 B/s | t197 (12-11) | 유지 |
+| controlsState steerCmdGapDeg, steerFlags, laneDropout | 379 B/s | 많이 씀 (gap 12 스크립트, sf_ctl 58) | 유지 |
+| carStateSP steerFlags, gatewayFlags, lateralPausedReason, handFlags | 약 0 | 많이 씀, handFlags 는 controlsd 입력 | 유지 |
+| carControlSP 포크 필드 (laneLineProbMin, latGranted, gpsFixSeen, cornerAhead, cornerAheadAddDeg, pressFadeDeg, lateralLaneChangeActive) | 285 B/s | car controller 입력 | 유지 (제거 불가) |
+| rainWeight, rainActive, laneChangeSoftPush, lateralControlPaused | 약 0 | UI·desire helper | 유지 |
+| angleFbInteg, stockLfaWithOp | 0 (쓰지 않음) | – | – |
+| **위 합계** | 약 1.18 kB/s (rlog 0.50 %) | | |
+| Phase 141 log-1: loggerd 2 s 내구 플러시 | +134 B/s (5 s 138, 10 s 69, 30 s 34) | 꼬리 내구성 (마지막 세그먼트 6/6 해독) | 유지 (2 s). 늘려도 절약 없음 |
+| Phase 141 log-6: encoderd 200 ms 대기 | 0 | 효과 없음 (대기 있는 빌드 17 중 6, 이전 5 중 1) | **고치거나 제거**: loggerd 재연결 시 IDR 강제 또는 loggerd 구독을 최대 2 s 대기 |
+| Phase 141 log-3 hardwared 변경 시에만 param 쓰기, 루프 멈춤 cloudlog | 부하 감소 | 멈춤 줄 0 회 | 유지 |
+| proclogd 포크 변경 (smaps 분산, 커널 스레드 생략, 코어 2 nice 10) | proclogd 8.1 %, procLog 9.6 kB/s 원본 | | 유지 |
+| 포크 cloudlog 줄 (card, quickboot, pigeond, CCNC_0x162, LKAS_ALT) | 이벤트만, pigeond 5–13 B/s | | 유지 |
+
+- services.py 는 sp_base 와 같다(서비스 추가·주기 변경 없음).
+- 포크 것은 아니지만 줄일 수 있는 것: manager.py:242 가 실행 프로세스 목록을 ANSI 코드와 함께 0.5 s 마다 기록 → 3.28 kB/s 원본, logMessage 바이트의 약 88 %. 바뀔 때만 기록하면 절약. 그 밖에 ui "FPS dropped below 20" 130 B/s, timed 50 B/s, loggerd 메시지 수 140 B/s. liveLocationKalman 24 kB/s 원본(rlog 의 약 3 %), C++ locationd 12–15 % CPU.
+
+### 6. 이상 (improve/, verify/, logging/)
+
+- **고장·거부:** MDPS 고장 0, rxInvalid 0, 모델 프레임 누락 0, 메모리 ≤ 64 %, "not granted" 경고 0. TX 거부는 부팅 10–17 s 뒤 11–15 km/h 에서만 (2 / 9 / 2 / 6 / 9 / 7 프레임); e0, e3, e4 는 판다가 0.20–0.24 s 동안 조향 허가 전. canValid 하락은 부팅 4.5–6.2 s 에서만.
+- **로그 손실 (새 문제):** e3 세그먼트 12 (07:56:11–07:57:11, T 720.9–780.9) 가 drivelog 브랜치에 없다. 세그먼트 11 과 13 사이 정확히 60 s 공백, 프로세스 멈춤 아님. db 6–7 에 이은 두 번째. 그 시각 deleter 는 000000c3--4dc5bfe980--20/22 를 지우는 중이었으므로 deleter 탓은 아님. 여유 공간이 e0 부터 9.95–10.05 % (삭제 임계값)에 붙어 있고, 주행 중 약 2 주 된 주행을 지운다(df 시작 14.9 % → 11.3 %).
+- **조향 일시정지:** 20 km/h 이상 작동 중 일시정지/h: df 290, e0 423, e1 273, e2 474, e3 174, e4 568 (각도 441). 대부분 각도·주차 정지. 손 뗀 정지는 주행당 최대 0.7 s (e0 주차). 속도가 있을 때의 정지는 모두 운전자 조향 중.
+- **20 km/h 이상 해제:** e0 20:14:34 제동 중 크루즈 메인 3.2 s 꺼짐(30 km/h, MADS 꺼졌다 켜짐); e4 17:56:51 ACC 작동 0.7 s 뒤 0.9 s 꺼짐(28 km/h). §173 A3 와 같은 양상. 추출기 `buttons` 필드가 6 주행 모두 비어 있어 원인 판정 불가. e3 07:45:09–07:47:16 (19 km/h, 127 s) 은 의도된 것으로 보임.
+- **경고:** e1 07:50:18 "take control / turn exceeds limit" (steerSaturated, CA 이후 처음). 66 km/h, MADS, 가속 페달, 손 뗌, 반경 약 100 m 곡선. 모델 요구 3.2–3.8 m/s², op 상한 3.0 − g·roll(0.045) ≈ 2.56, 실제 2.5. 올바른 동작, 1.5 s 뒤 운전자 인수. 변경 없음. Lane Lines Lost: e1 07:58:20 (51 km/h, 0.7 s 안 laneDropout 4 회, 경고 2 회, 손 댐, 1.3 s 전 417 Nm 압력), e3 08:14:18 (63 km/h, 1.3 s 전 327 Nm 압력, 0.13 s 뒤 preLaneChangeRight).
+- **강한 압력(> 350 Nm) 643 회:** 깨끗한 것(≥ 20 km/h, 깜빡이·차선 변경·정지 아님) MADS 214 (op 반대 61), ACC 30 (반대 5). 가장 큰 1332 / 1239 / 1158 Nm 은 모두 주차·정지 상태 이득 0. 권한이 있는 상태의 큰 압력은 e3 07:58:54 1126 Nm 62 km/h 하나: 비 속 0.1 s 단일 스파이크, HOD 0→1, 노면 충격 추정; 이득 0.96 → 0.06 (0.2 s 안).
+- **송신–핸들 차:** e0 20:26:43 0.5 s, 5.4°, 36 km/h, 손 뗌. 회전 출구에서 빠른 되감기 명령을 핸들이 늦게 따라감. 무해.
+- **진동 플래그:** 0 / 6 / 6 / 8 / 5 / 5 (작동 시간당 약 22, ad26/0ee 9–11). 모두 1.0–1.5° p-p, 0.33–1.7 Hz, 시내 도로의 모델 곡률 흔들림. 직선 핑퐁은 역대 최저(1.31 cm). 조치 없음.
+- **GNSS 첫 fix** 156–258 s (4.5 절).
+
+### 7. 문제 발생률 (≥ 20 km/h, 표준화, 90 % 부트스트랩)
+
+| 지표 | FF (df–e4) | 비교 |
+|---|---|---|
+| 싸움 (전체) /h | 162 [103, 229] | D3 163, CE 202, CA 335, C4 70, PRE 99 |
+| 싸움 MADS | 238 [153, 333] | PRE 203, D3 333 |
+| 싸움 ACC | 13.6 | PRE 26 |
+| 차선 변경 아닌 압력 MADS | 206 [138, 276] | PRE 235, 순정 247 |
+| 차선 변경 아닌 압력 ACC | 64 [30, 91] | PRE 18.6 |
+| 잡기 MADS | 303 | PRE 296 |
+| 재잡기 비율 | 0.58 | op 빌드 0.55–0.59, 순정 0.18 |
+| 복귀 시간 중앙값 / p90 | 0.37 / 1.30 s | DE 1.09 / 5.26 s |
+| 저속(< 20 km/h) 압력 | 159.5/h | CE 153, D3 28 |
+| 직선 위치 SD | 3.00 cm | PRE 4.70 |
+| 곡선 되감기 | 곡선-분당 5.58 | 역대 최저 |
+| 차선 변경 반대 압력 비율 | 0.40 [0.17, 0.60] | PRE 0.23 |
+
+- ACC 압력 초과분은 약 19 건, 23–65 km/h 시내 곡선, 대부분 곡선 안쪽; 곡선 내 위치는 모델 한계(§149–161).
+- DE 의 느린 복귀는 마른 길 가짜 비 모드였고 Phase 145 가 없앴다. 실제 비에서 MADS 복귀(중앙값 / p90 / 2 s 초과 비율): 젖음 0.29 / 1.32 s / 0.02, 마름 0.37 / 1.08 / 0.04. 비가 복귀를 늦추지 않는다.
+- 저속 압력은 시내 노출 탓이지 빌드 탓이 아니다. MADS 차선 변경 반대 압력은 모든 빌드에서 약 0.5, 과주행 p90 0.53–0.57 m (지속적, 회귀 아님).
+- MADS 싸움 상황별 /h (FF / 마름 / 젖음 / D3 / C4): 저속 23 / 14 / 38 / 5 / 15; 깜빡이 39 / 37 / 44 / 40 / 15; 곡선 15 / 7 / 27 / 5 / 3; 기타 74 / 74 / 72 / 61 / 13.
+
+### 8. 개선 제안 (소유자 이득 순)
+
+**1. 운전자가 압력 임계값 아래로 op 반대로 버틸 때 이득을 올리지 않는다 (가장 큼).**
+- 근거: 지속 반대 버팀(150–349 Nm, EPS 압력 아님, op 명령이 반대쪽으로 ≥ 1°, 이득 ≥ 0.3, 깜빡이·차선 변경 없음)이 FF 에서 87–350 s/h, 0.5 s 이상 구간 161 개 (약 116/h). 버티는 동안 이득 중앙값 0.46–0.59. 161 중 42 (0.26) 가 1 s 안에 같은 쪽 350 Nm 이상으로 커졌다(cc–de 도 72/288 = 0.25). 버티는 동안 실제로 이득이 오르는 시간 FF 39–145 s/h (e4 145, 그중 83 s/h 가 POSTGRIP 회복; cc 191, cd 173, de 9). SHOVE·HEAVY·DRVPR 플래그는 이 프레임에서 한 번도 서지 않고, 6° 손 간격 상한은 3 % 에서만 걸린다. 이 경우를 다루는 기존 경로가 없다.
+- 예: e4 18:16:54 (15–19 km/h, −200 ~ −275 Nm 약 4 s, 이득 0.3–0.53, 명령이 핸들보다 6° 더), e2 20:39:21 (2.2 s), e0 20:16:16 (2.1 s), e0 20:24:51 (2.3 s, 28 km/h).
+- 변경: car controller 에서 원시 토크 ≥ 150 Nm 이 (명령 − 핸들) 부호와 반대로 0.1 s 이상 이어지면 이득 증가를 멈추고, 선택적으로 0.5 s 뒤 ≤ 0.3 으로 감쇠. 토크 < 120 Nm 이면 해제. 손 뗀 프레임은 건드리지 않음. HOD 는 보조 입력으로만. 압력 임계값 350/280/5 그대로, 권한은 내려가기만. 킬 `HOLD_CLIMB_FREEZE = False`.
+- 검증: 93–e4 72 주행 rp198 식 개루프 재생(Phase 145 복제본 켬); climbhold.py 지표 ≈ 0; strict·손 프레임이 HEAD 를 넘지 않음; 손 없음 1 s 이후 손 뗀 프레임 비트 동일; 120 Nm 아래 해제 뒤 복귀 시간 그대로; 킬 = HEAD 비트 동일; 새 phase 시험 + 전체 스위트. 다음 주행에서 확대 비율이 0.26 보다 크게 낮고 MADS 싸움이 238/h 아래, 차선 중심 SD 증가 없음이면 성공.
+
+**2. 소유자 비 규칙 — Phase 147 로 이번에 구현 (3 절).** 레버 모드는 `b18 & 3`, 비트 6 은 미스트, 비트 3 은 가림. 비 속 Phase 145 가드는 건강하다. 새 규칙으로 복제본이 조금 더 오래 돌지만 card 여유가 있다. 다음 비 주행 확인: 미스트로 켜진 비 0, 가드 FAILED 0, 긴 LOW/HIGH 구간이 있으면 rp203 손 프레임 재확인.
+
+**3. 로그 완전성.** 장치에서 `/data/media/0/realdata/000000e3--2a9b9cea4d--12` 가 아직 있는지와 12-16 07:56–07:57 푸시/업로드 로그 확인. 푸시 스크립트에 매니페스트(주행별 세그먼트 수와 번호 연속성) 추가해 deleter 가 원본을 지우기 전에(약 2 주) 공백을 잡는다. 여유 공간 여유를 늘리는 것도 선택지. 검증: 다음 5 주행 세그먼트 연속, 푸시 로그에 모든 세그먼트.
+
+**4. 크루즈 메인 깜빡임 원인 (A3: e0 20:14:34, e4 17:56:51).** 로그만. "메인 꺼짐 = 조향 꺼짐" 규칙은 유지. 추출기 `buttons` 가 CCNC 버튼 프레임을 잡도록 고치고, `cruise_avail` 하강 때 같은 프레임의 원시 버튼 메시지를 기록. 검증: 다음 깜빡임에 버튼 프레임이 있는지 없는지.
+
+**5. Lane Lines Lost 깜빡임 (작음).** selfdrived `LANE_DROPOUT_HAND_HOLD_S` 1.0 → 2.0 s. e1 07:58:20–21, e3 08:14:18 경고 2 건이 숨었을 것(압력 1.3 s 전). 표시만, 래치 그대로. 검증: 전 주행 selfdrived 이벤트 재생에서 손 뗀 경고 수 불변.
+
+**6. 로그 정리 (5.2 절).** 선택: Phase 130 필드 기록 중단(0.43 kB/s); 소유자 결정: Phase 131 을 변경 시에만; encoderd 200 ms 대기는 실제 수정(IDR 강제)으로 바꾸거나 제거; manager.py 프로세스 목록을 바뀔 때만 기록(3.28 kB/s 원본).
+
+**관찰만:** 두 복제본 동시 card 연산(e4 195 s, 적용 최대 7.55 ms, card CPU 최대 74 %); MADS 차선 변경 과주행(p90 0.55 m, 반대 압력 약 0.5, 별도 연구 필요). Phase 137 (N2 에서 MADS 유지)은 여전히 시험되지 않음(df–e4 에 "Drive Mode ESC" 경고 없음).
+
+**조치 없음:** e1 steerSaturated (op ISO 상한에서 올바름), 진동 플래그(모델 흔들림), ACC·곡선 압력(모델 한계), 시작 TX 거부·판다 미허가·canValid 하락, GNSS (지원 개선은 별도 과제).
+
+### 9. 파일
+
+- /home/user/dl/z/t203/wiper/: NOTES.txt (해독표), tl_e4.txt, tl_e3.txt, bits_e4_exp.txt, xcheck_old.txt, sim.txt, b18_allroutes.txt, b18_npz.txt, clk.txt, ev.txt, scr/, trk/ (변화 기록 pickle).
+- /home/user/dl/z/t203/verify/: notes203.txt (색인), cmp203_all.txt, cmp203_dfe0e1e2e3e4.json, timing_dfe0e1e2e3e4.json, timing_de.json, rain203.json, cy203.txt/json, tail.json, cen/, scan/, rp/ (`rp/killP138only_000000e4.npz` 는 무효, 올바른 킬은 `rp/kill_000000e4.npz`).
+- /home/user/dl/z/t203/logging/: NOTES.md, seg_analyze.py, zblocks.py, run_all.sh, agg*.py, field_cost.py, field_vals.py, flush_cost.py, logmsg_sample.py, seg/, agg*.json.
+- /home/user/dl/z/t203/improve/: NOTES.md, out/, agg.txt, r/, fightctx.py, holdfight.py, holdesc.py, climbhold.py, pausedho.py, rainrule.py, looptime.py, oscx.py, win.py, gf/, delmsg.py, offsets_dfe4.json.
+- Phase 147: /home/user/dl/z/t203/patch.diff, rp/rp203.py, cmp/cmp203.py, cmp/cmp203.txt, cmp/h2_vs_old_e4.txt, ext15/e4_seg58_v15.npz, suite3.log.
+- 정리: 검증 단계의 가져오기로 /home/user/dl/repo 에 생긴 단일 blob 팩 231 개(3.06 GB)는 수동으로 지웠다(병렬 작업 팩은 건드리지 않음). 원시 rlog 남은 것 없음, 커밋 없음.

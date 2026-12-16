@@ -24,9 +24,9 @@ REPO = __import__("os").path.dirname(__import__("os").path.dirname(__import__("o
 
 @pytest.fixture(autouse=True)
 def _restore():
-  old = (sg.DROP_SESSION_GATES, slc.STOCK_LFA_CAPTURE)
+  old = (sg.DROP_SESSION_GATES, slc.STOCK_LFA_CAPTURE, sg.DROP_OBD_MUX_PARAMS)
   yield
-  sg.DROP_SESSION_GATES, slc.STOCK_LFA_CAPTURE = old
+  sg.DROP_SESSION_GATES, slc.STOCK_LFA_CAPTURE, sg.DROP_OBD_MUX_PARAMS = old
 
 
 # ---------------------------------------------------------------- pandad's safety setter, as panda_safety.cc has it
@@ -64,7 +64,8 @@ def test_the_model_is_what_pandad_does():
   assert re.search(r"if \(!initialized_\) \{\s+prev_obd_multiplexing_ = false;\s+panda_->set_safety_model\(cereal::CarParams::SafetyModel::ELM327, 1U\);\s+initialized_ = true;", body)
   assert re.search(r'if \(!params_\.getBool\("FirmwareQueryDone"\)\) \{\s+return \{\};', body)
   assert re.search(r'if \(!params_\.getBool\("ControlsReady"\)\) \{\s+return \{\};', body)
-  assert 'return {params_.get("CarParams"), params_.get("CarParamsSP")};' in body
+  # Phase 146: the same params, and nothing armed on an empty one (test_phase146 pins the check)
+  assert 'std::string car_params = params_.get("CarParams");' in body and 'return {car_params, car_params_sp};' in body
   assert set(sg.SESSION_GATES) == {"ControlsReady", "FirmwareQueryDone"}
   # pandad follows deviceState by itself (not a param manager writes after its own clear), at 10 Hz
   pandad = open(f"{REPO}/openpilot/selfdrive/pandad/pandad.cc").read()
@@ -151,6 +152,7 @@ def test_with_the_gates_dropped_pandad_waits_for_the_new_card(pandad_first, old_
 
 
 def test_drop_removes_both_gates_and_nothing_else():
+  sg.DROP_OBD_MUX_PARAMS = False   # Phase 146 adds the OBD multiplexing pair (test_phase146)
   p = _Params({"ControlsReady": True, "FirmwareQueryDone": True, "CarParams": "x", "StockLfaCapture": True})
   assert sg.drop(p) == ("ControlsReady", "FirmwareQueryDone")
   assert p.removed == ["ControlsReady", "FirmwareQueryDone"] and set(p.d) == {"CarParams", "StockLfaCapture"}
@@ -207,7 +209,8 @@ def test_manager_loop_drops_the_gates_as_the_session_ends():
   assert done[2] == ["clear onroad", "run True capture=False"]
   assert done[3] == ["run True capture=False"]
   # the gates go in the very step the processes are stopped in - before manager can be held up collecting them
-  assert done[4] == ["clear offroad", "remove ControlsReady", "remove FirmwareQueryDone", "run False capture=False"]
+  assert done[4] == ["clear offroad", "remove ControlsReady", "remove FirmwareQueryDone", "remove ObdMultiplexingChanged",
+                     "remove ObdMultiplexingEnabled", "run False capture=False"]   # + Phase 146 OBD pair
   assert not p.get_bool("ControlsReady") and not p.get_bool("FirmwareQueryDone")
   assert done[5] == ["run False capture=False"]
   assert done[6] == ["clear onroad", "run True capture=False"]

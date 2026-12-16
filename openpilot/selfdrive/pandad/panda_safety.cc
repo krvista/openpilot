@@ -2,6 +2,8 @@
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 
+static constexpr bool SKIP_EMPTY_CAR_PARAMS = true;   // i6n Phase 146, see fetchCarParams()
+
 void PandaSafety::configureSafetyMode(bool is_onroad) {
   if (is_onroad && !safety_configured_) {
     updateMultiplexingMode();
@@ -52,7 +54,16 @@ std::vector<std::string> PandaSafety::fetchCarParams() {
   if (!params_.getBool("ControlsReady")) {
     return {};
   }
-  return {params_.get("CarParams"), params_.get("CarParamsSP")};
+
+  // i6n Phase 146 (report §178, sunnypilot 5966b94): do not arm on an empty CarParams / CarParamsSP (a session's params
+  // being cleared or not yet written): wait for the next tick instead of parsing an empty buffer.
+  // Kill: SKIP_EMPTY_CAR_PARAMS = false (arm on whatever the params hold, as before).
+  std::string car_params = params_.get("CarParams");
+  std::string car_params_sp = params_.get("CarParamsSP");
+  if (SKIP_EMPTY_CAR_PARAMS && (car_params.empty() || car_params_sp.empty())) {
+    return {};
+  }
+  return {car_params, car_params_sp};
 }
 
 // TODO-SP: Use structs instead of vector

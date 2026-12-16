@@ -39,6 +39,12 @@ TIMEOUT_TEXT_COUNTS_MADS = True
 MICI_COMPACT_STATUS_LINE = True
 COMPACT_STATUS_EVENTS = ('lateralPausedStatus', 'laneTurnLeft', 'laneTurnRight')
 
+# Phase 146 (report §178, upstream v1.0 6537be2): an alert of the previous onroad session is not shown in the next one.
+# On the onroad / offroad transition the held alert (kept for the fade-out) is dropped, and a selfdriveState received
+# before this session started (recv_frame < ui_state.started_frame) shows no alert - e.g. 'TAKE CONTROL' flashing for a
+# moment after an in-boot restart. Display only. Kill: STALE_ALERT_CLEAR = False (HEAD).
+STALE_ALERT_CLEAR = True
+
 # Constants
 ALERT_COLORS = {
   AlertStatus.normal: rl.Color(0, 0, 0, 255),
@@ -137,6 +143,12 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
     self._last_icon_side: IconSide | None = None
 
     self._load_icons()
+    if STALE_ALERT_CLEAR:
+      ui_state.add_offroad_transition_callback(self._offroad_transition)
+
+  def _offroad_transition(self):
+    """Phase 146: don't fade out an alert from the previous onroad session."""
+    self._prev_alert = None
 
   def _load_icons(self):
     self._txt_turn_signal_left = gui_app.texture('icons_mici/onroad/turn_signal_left.png', 104, 96)
@@ -169,6 +181,10 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
 
     # No alert if size is none
     if ss.alertSize == 0:
+      return None
+
+    # Phase 146: don't show an alert from a selfdriveState of the previous session
+    if STALE_ALERT_CLEAR and sm.recv_frame['selfdriveState'] < ui_state.started_frame:
       return None
 
     # Return current alert
