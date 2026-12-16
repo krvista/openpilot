@@ -1,0 +1,202 @@
+# drivelog_148.patch (Phase 148, 보고서 §180): drivelog_141.patch 를 적용한 drivelog.sh 위에 적용한다 (patch -p0 < drivelog_148.patch; t190 사본은 이미 141 포함).
+# 세그먼트 연속성 매니페스트(manifest.txt)와 deleter 전 경고. 기기 쪽 openpilot 코드는 바뀌지 않는다.
+--- drivelog.sh.orig
++++ drivelog.sh
+@@ -143,6 +143,8 @@
+ WORK=""
+ G=()
+ BASE=""
++MANIFEST_DONGLE=""
++MANIFEST_FREE=""
+ 
+ cleanup() {
+   if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+@@ -344,6 +346,99 @@
+ #   5494f8f29b7fd585|00000061--4fb2eee4c0--5  ->  5494f8f29b7fd585|00000061--4fb2eee4c0
+ seg_route() { printf '%s' "${1%--*}"; }
+ 
++# ---------- 2b. 세그먼트 연속성 매니페스트 (Phase 148, 보고서 §179 8.3 / §180) ----------
++# e3 세그먼트 12, db 6-7 이 브랜치에 없다는 것을 기기 deleter 가 원본을 지운 뒤(약 2 주)에야 알았다.
++# upload / status 때마다 기기에 있는 route 별로 세그먼트 번호를 대조해
++#   - 기기 = 기기에 rlog.zst 가 있는 세그먼트 수, 0..최대 번호
++#   - 대기 = 기기에는 있고 브랜치(보관 + 정리)에는 없는 번호 (다음 upload 대상)
++#   - 손실 = 0..최대 사이에서 기기에도 브랜치에도 없는 번호 (이미 사라짐)
++# 를 계산하고, 손실이 있으면 경고, 기기 여유 공간이 DELETER_WARN_PCT % 아래인데 가장 오래된
++# DELETER_WARN_ROUTES 개 route 에 대기 세그먼트가 있으면 "deleter 가 곧 지운다" 경고를 낸다.
++# upload 는 끝에 브랜치 루트 manifest.txt 에 route 별 한 줄을 기록한다(기기에 없는 route 의 줄은 그대로 둔다).
++MANIFEST_FILE="manifest.txt"
++DELETER_MIN_PCT=10        # 기기 deleter 의 삭제 시작 여유 공간 (system/loggerd/deleter.py MIN_PERCENT)
++DELETER_WARN_PCT=13
++DELETER_WARN_ROUTES=3
++
++# 기기 /data 여유 공간 % (실패하면 빈 값)
++device_free_pct() {
++  ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET" "df -P '$DEVICE_DATA_DIR' 2>/dev/null | tail -1" 2>/dev/null \
++    | tr -d '\r' | awk '{u=$5; sub(/%/, "", u); if (u ~ /^[0-9]+$/) print 100 - u}'
++}
++
++# 숫자 목록(공백 구분, 정렬됨)을 "3-5,9" 로 줄인다
++num_ranges() {
++  awk '{n=split($0, a, " "); out=""; i=1
++        while (i <= n) { j=i; while (j < n && a[j+1] == a[j] + 1) j++
++          out = out (out == "" ? "" : ",") (i == j ? a[i] : a[i] "-" a[j]); i = j + 1 }
++        print (out == "" ? "-" : out)} END { if (NR == 0) print "-" }'
++}
++
++# $1 = 기기 세그먼트 목록 ("<세그먼트>" 한 줄씩, 크기 열이 있어도 됨), $2 = 원격 기준 처리 완료 파일 이름 목록,
++# $3 = dongle. 출력: route<TAB>기기 수<TAB>최대 번호<TAB>대기 번호<TAB>손실 번호  (번호는 공백 구분, 없으면 빈 칸)
++seg_manifest_rows() {
++  local devlist="$1" known="$2" dongle="$3"
++  awk -v dongle="$dongle" '
++    FNR == NR { if ($0 ~ /--rlog\.zst$/) { n = $0; sub(/^.*_/, "", n); sub(/--rlog\.zst$/, "", n)
++                  r = n; sub(/--[0-9]+$/, "", r); s = n; sub(/^.*--/, "", s); up[r SUBSEP s] = 1
++                  if (!(r in umax) || s + 0 > umax[r]) umax[r] = s + 0 } ; next }
++    { d = $1; if (d == "") next; sub(/^.*\|/, "", d)
++      r = d; sub(/--[0-9]+$/, "", r); s = d; sub(/^.*--/, "", s)
++      dev[r SUBSEP s] = 1; cnt[r]++; if (!(r in mx) || s + 0 > mx[r]) mx[r] = s + 0; seen[r] = 1 }
++    END { for (r in seen) { m = mx[r]; if ((r in umax) && umax[r] > m) m = umax[r]; pend = ""; lost = ""
++            for (i = 0; i <= m; i++) { k = r SUBSEP i
++              if ((k in dev) && !(k in up)) pend = pend (pend == "" ? "" : " ") i
++              else if (!(k in dev) && !(k in up)) lost = lost (lost == "" ? "" : " ") i }
++            printf "%s\t%d\t%d\t%s\t%s\n", r, cnt[r], m, pend, lost } }' "$known" "$devlist" | sort
++}
++
++# seg_manifest_rows 결과($1)를 보고하고, 경고를 낸다. $2 = 기기 여유 공간 % (모르면 빈 값). 경고 수를 돌려준다(출력).
++seg_manifest_report() {
++  local rows="$1" free="$2" r n mx pend lost nw=0 k=0
++  while IFS=$'\t' read -r r n mx pend lost; do
++    [ -n "$r" ] || continue
++    if [ -n "$lost" ]; then
++      log "  경고: $r 세그먼트 $(printf '%s' "$lost" | num_ranges) 가 기기에도 브랜치에도 없다 (손실, 0-$mx 중 기기 $n 개)"
++      nw=$((nw + 1))
++    fi
++  done < "$rows"
++  if [ -n "$free" ] && [ "$free" -lt "$DELETER_WARN_PCT" ]; then
++    # 기기 deleter 는 가장 먼저 만든 route 부터 지운다 (route 카운터 순; 재빌드 직후에는 다를 수 있다)
++    while IFS=$'\t' read -r r n mx pend lost; do
++      [ -n "$r" ] || continue
++      k=$((k + 1)); [ "$k" -le "$DELETER_WARN_ROUTES" ] || break
++      if [ -n "$pend" ]; then
++        log "  경고: 기기 여유 ${free}% (deleter ${DELETER_MIN_PCT}% 에서 시작) — 곧 지워질 $r 에 미업로드 세그먼트 $(printf '%s' "$pend" | num_ranges)"
++        nw=$((nw + 1))
++      fi
++    done < "$rows"
++  fi
++  printf '%s' "$nw"
++}
++
++# manifest.txt 를 새로 만든다: 기존 줄 중 이번에 본 route 가 아닌 것 + 이번 행. $1 = 행 파일, $2 = 출력 파일
++# 내용(시각 열 제외)이 기존 줄과 같은 route 는 기존 줄을 그대로 둔다(시각 = 그 줄이 마지막으로 바뀐 때). 그래서
++# 아무것도 바뀌지 않았으면 결과가 브랜치의 manifest.txt 와 바이트 단위로 같고, manifest_push 는 push 를 생략한다.
++seg_manifest_write() {
++  local rows="$1" out="$2" now
++  now="$(date -u +%Y-%m-%dT%H:%MZ)"
++  "${G[@]}" cat-file blob "$BASE:$MANIFEST_FILE" 2>/dev/null | grep -v '^#' > "$out.old" || true
++  {
++    awk -F'\t' 'FILENAME == ARGV[1] { s[$1] = 1; next } !($1 in s)' "$rows" "$out.old" || true
++    local r n mx pend lost
++    while IFS=$'\t' read -r r n mx pend lost; do
++      [ -n "$r" ] || continue
++      printf '%s\t기기 %s\t0-%s\t대기 %s\t손실 %s\n' "$r" "$n" "$mx" "$(printf '%s' "$pend" | num_ranges)" \
++        "$(printf '%s' "$lost" | num_ranges)"
++    done < "$rows" | awk -F'\t' -v OFS='\t' -v now="$now" '
++      FILENAME == ARGV[1] { k = $1 FS $2 FS $3 FS $4 FS $5; old[$1] = $0; oldk[$1] = k; next }
++      { k = $1 FS $2 FS $3 FS $4 FS $5; if (($1 in oldk) && oldk[$1] == k) print old[$1]; else print $0, now }' "$out.old" -
++  } | sort > "$out.body"
++  { printf '# route\t기기 세그먼트 수\t번호 범위\t미업로드(대기)\t기기에도 브랜치에도 없음(손실)\t그 줄이 바뀐 시각 UTC  (drivelog.sh, Phase 148)\n'
++    cat "$out.body"; } > "$out"
++  rm -f "$out.body" "$out.old"
++}
++
+ # ---------- 3. plumbing 으로 커밋을 만들어 push ----------
+ # 인덱스도 워킹트리도 쓰지 않는다.
+ #
+@@ -522,6 +617,14 @@
+   done <<< "$segs"
+   log "디바이스 세그먼트: $n_seg"
+   log "미업로드      : $missing"
++  # Phase 148: 연속성 점검 (기록은 upload 때만)
++  printf '%s\n' "$segs" > "$WORK/device.list"
++  printf '%s\n' "$kf" > "$WORK/known.list"
++  seg_manifest_rows "$WORK/device.list" "$WORK/known.list" "$dongle" > "$WORK/manifest.rows"
++  local free nw; free="$(device_free_pct || true)"
++  log "여유 공간     : ${free:-?}% (deleter 는 ${DELETER_MIN_PCT}% 아래에서 가장 오래된 route 부터 지운다)"
++  nw="$(seg_manifest_report "$WORK/manifest.rows" "$free")"
++  log "세그먼트 공백 경고: ${nw:-0}"
+ }
+ 
+ # --route 로 넘어온 값 중 하나라도 route 이름에 들어 있으면 통과.
+@@ -735,6 +838,29 @@
+   cmd_upload
+ }
+ 
++# upload 끝(또는 올릴 것이 없을 때): 지금 원격 기준으로 매니페스트를 다시 계산해 manifest.txt 로 push 한다.
++# 기기 목록($WORK/device.list)이 있을 때만. 실패해도 upload 는 실패로 치지 않는다.
++manifest_push() {
++  [ -s "$WORK/device.list" ] || return 0
++  refresh_tip
++  known_files > "$WORK/known.list"
++  seg_manifest_rows "$WORK/device.list" "$WORK/known.list" "$MANIFEST_DONGLE" > "$WORK/manifest.rows"
++  local nw2; nw2="$(seg_manifest_report "$WORK/manifest.rows" "$MANIFEST_FREE")"
++  seg_manifest_write "$WORK/manifest.rows" "$WORK/stage/$MANIFEST_FILE"
++  if "${G[@]}" cat-file blob "$BASE:$MANIFEST_FILE" 2>/dev/null | cmp -s - "$WORK/stage/$MANIFEST_FILE"; then
++    log "매니페스트 변화 없음 (push 생략, 경고 ${nw2:-0} 개)"
++    rm -f "$WORK/stage/$MANIFEST_FILE" 2>/dev/null || true
++    return 0
++  fi
++  printf '%s\n' "$MANIFEST_FILE" > "$WORK/batch.list"
++  if build_and_push "$WORK/batch.list" "drivelog: manifest ($(count_lines < "$WORK/manifest.rows") route(s), warnings ${nw2:-0})" ""; then
++    log "매니페스트 기록: $MANIFEST_FILE (경고 ${nw2:-0} 개)"
++  else
++    log "매니페스트 push 실패 (데이터 업로드와 무관; 다음 실행에서 다시 기록한다)"
++  fi
++  rm -f "$WORK/stage/$MANIFEST_FILE" 2>/dev/null || true
++}
++
+ # ---------- 명령: upload ----------
+ cmd_upload() {
+   step "프로필 $PROFILE  ->  브랜치 $BRANCH"
+@@ -768,6 +894,7 @@
+     log "디바이스 $SSH_TARGET  dongle=$dongle"
+     check_dongle "$dongle"
+     local s sz name todo_bytes=0
++    device_segments_sized | sort > "$WORK/device.list"
+     while read -r s sz; do
+       [ -n "$s" ] || continue
+       name="$(seg_to_name "$s" "$dongle")"
+@@ -777,8 +904,16 @@
+       todo_src+=("ssh:$s")
+       todo_size+=("${sz:-0}")
+       todo_bytes=$((todo_bytes + ${sz:-0}))
+-    done < <(device_segments_sized | sort)
++    done < "$WORK/device.list"
+     [ "$todo_bytes" -gt 0 ] && log "받아올 총 용량: $(human "$todo_bytes")"
++    # Phase 148: 연속성 점검 (올리기 전에 경고)
++    MANIFEST_DONGLE="$dongle"
++    MANIFEST_FREE="$(device_free_pct || true)"
++    printf '%s\n' "$kf" > "$WORK/known.list"
++    seg_manifest_rows "$WORK/device.list" "$WORK/known.list" "$dongle" > "$WORK/manifest.rows"
++    log "세그먼트 점검: 기기 route $(count_lines < "$WORK/manifest.rows") 개, 여유 공간 ${MANIFEST_FREE:-?}%"
++    local nw; nw="$(seg_manifest_report "$WORK/manifest.rows" "$MANIFEST_FREE")"
++    [ "${nw:-0}" -gt 0 ] || log "  공백 없음"
+   fi
+ 
+   local total=${#todo_name[@]}
+@@ -789,6 +924,7 @@
+     else
+       log "새로 올릴 파일이 없다."
+     fi
++    [ "$DRY_RUN" -eq 1 ] || manifest_push   # Phase 148: 올릴 것이 없어도 매니페스트는 갱신
+     return 0
+   fi
+   [ -n "$ROUTE_FILTER" ] && log "--route '$ROUTE_FILTER' 적용"
+@@ -872,6 +1008,9 @@
+ 
+   step "완료. 원격 $BRANCH tip = $(printf '%s' "$BASE" | cut -c1-8)"
+ 
++  # Phase 148: 올린 뒤의 상태로 매니페스트를 다시 계산해 manifest.txt 에 기록한다
++  manifest_push
++
+   if [ -s "$WORK/skipped" ]; then
+     local n_skip; n_skip="$(count_lines < "$WORK/skipped")"
+     log ""
