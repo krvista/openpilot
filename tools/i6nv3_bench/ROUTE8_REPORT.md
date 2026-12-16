@@ -7556,3 +7556,168 @@ UI와 시스템:
 6. 수치를 갱신했다: carcontroller +3592, values +1702, hyundaicanfd +357, carstate +290, hyundai_canfd.h +143 vs 372, pigeond +253.
 
 미검증: 블로그 인용, OPM10V3 v27 매니페스트 항목, mass 삭제 후 VM 동등성, 공수 추정.
+
+
+## §177 상류·sunnypilot 의 CCNC·각도 조향·견고성 변경 차용 검토 (t201)
+
+기준:
+- 포크: h2 cfa80e986 (읽기 전용). sunnypilot/opendbc 기준 07864bd7.
+- 업스트림 v1.0: /home/user/dl/up2/op1 (release-mici 4cbaf87). 비교용 v0.11.2: op0112.
+- opendbc master: opendbc_master (8dfad63, 2026-12-14).
+- sunnypilot CCNC/각도 조향 최신: spdbc_angle (sunnypilot/opendbc hkg-angle-steering-2025, 2026-12-12), sp_angle / sp_master.
+- 로그 근거: n3 npz 83개(약 910분 각도 조향 활성), 이벤트 집계 69개 경로, rlog b6-5.
+- 작업 메모: /home/user/dl/z/t201/{ccnc,angle,robust}/. sunnypilot panda 사본: /home/user/dl/z/t201/ccnc/sp_head_hyundai_canfd.h. 0xCB 측정 스크립트: /home/user/dl/z/t201/ccnc/s/cb2.py.
+
+정적 분석과 로그 집계만 했다. 빌드, 리플레이, 차량 시험은 하지 않았다. 각 항목은 별도 검증을 거쳤고, 검증을 통과한 것만 본문에 넣었다. 탈락 항목은 177.5에 이유와 함께 적었다.
+
+차용 원칙(STEERING_RULES 기준): 운전자 입력 중에는 조향 권한을 늘리지 않는다(strict frame), 입력 임계 350/280/5 유지, HOD 입력만 사용, op가 만든 hands-off 경고 없음, kill switch와 테스트 필수, 기존 Phase와 중복·충돌 금지.
+
+### 177.1 요약
+
+| ID | 내용 | 분류 | 포크 상태 | 권고 | 노력 |
+|---|---|---|---|---|---|
+| robust-1 | 이전 드라이브의 CarParams로 panda 안전 모드를 잡는 경합 차단 | 오류 감소 | 없음 | 차용 | S |
+| robust-2 | 한 번도 수신 안 된 메시지의 기본값으로 posenet/locationd/paramsd 경고 금지 | 오류 감소 | 없음 | 차용 | S |
+| robust-3 (=angle-1) | selfdrived 100 Hz 루프의 Params 파일 읽기를 params_thread로 이동 | 오류 감소 | 없음 | 차용 | S |
+| ccnc-1 | panda 각도 모드에서 LKAS_ALT 토크 필드(TORQUE_REQUEST, STEER_REQ) 유휴 강제 | CCNC | 없음 | 검토(낮은 우선) | S |
+| ccnc-2 | MDPS/DRV 실제 각도 스텝 약 2.3도/프레임을 시뮬레이터에 반영 | CCNC·성능 | 없음 | 검토(시뮬레이터만) | S |
+| robust-21 (=angle-2) | 결합 전부터 누르고 있던 핸들 입력은 차선 변경 nudge로 안 셈 | 조향 동작 | 부분 | 검토(낮은 우선) | S-M |
+| robust-6 | Always Offroad 시 NO_OUTPUT 먼저, 그 다음 power save | 오류 감소 | 없음 | 검토 | S |
+| robust-17 | comma four UI에서 이전 세션 경고 잔상 제거 | 표시 | 부분 | 검토 | S |
+| robust-4 | card/controlsd/selfdrived CPU 절감 (sunnypilot core-4 최적화) | 성능 여유 | 부분 | 검토 | M |
+| robust-5 | locationd INPUT_INVALID_LIMIT 2→10 | 오류 감소 | 없음 | 리베이스 때 | S |
+| robust-9 | Ratekeeper 정체 후 재동기 | 위생 | 없음 | 리베이스 때 | S |
+| robust-10 | CANParser 학습 주파수 off-by-one | 위생 | 없음 | 리베이스 때 | S |
+| robust-22 | radarTracks 무효는 레이더 CAN 오류만으로 | 위생 | 없음 | 리베이스 때 | S |
+
+탈락: ccnc-15, ccnc-18, ccnc-19/robust-11, angle-3, angle-14 (177.5).
+
+결론: 상류 v1.0과 최신 sunnypilot에는 이 차(i6N, LKAS_ALT 경로)의 조향 성능을 직접 올릴 CCNC 변경이 없다. sunnypilot의 새 CCNC 작업(3644532)은 LFA_ALT 레이아웃 차량용이다. 여기서 가져올 것은 두 가지 아이디어다. 하나는 panda가 쓰지 않는 토크 채널을 막는 것(ccnc-1), 다른 하나는 MDPS 각도 스텝 상한 약 2.33도(ccnc-2)다. 실제 가치는 견고성 쪽(robust-1/2/3)이 더 크다.
+
+### 177.2 CCNC·각도 조향 차용 후보
+
+#### ccnc-1 panda 각도 모드: LKAS_ALT 토크 필드 유휴 강제
+- 출처: sunnypilot/opendbc 3644532 "welcome to the fam" (2026-11-11). opendbc/safety/modes/hyundai_canfd.h tx hook의 LFA_ALT 분기(spdbc_angle HEAD :190-200). ADAS_ActvACISta(Lv1), FCA_ESA_ActvSta, FCA_ESA_TqBstGainVal이 0이 아니면 위반으로 처리한다.
+- 포크 현황: h2 opendbc_repo/opendbc/safety/modes/hyundai_canfd.h:230-245의 0x110 각도 분기는 LKAS_ANGLE_ACTIVE(data[9]), 각도(VM 검사), 게인(data[12], 250 이하, 비활성 시 0)만 본다. TORQUE_REQUEST(DBC 41|11, 오프셋 -1024, 0 Nm = raw 1024)와 STEER_REQ(bit 52)는 검사하지 않는다.
+- 근거: LKAS_ALT를 만드는 두 각도 경로가 모두 TORQUE_REQUEST=0, STEER_REQ=0을 하드코딩한다(일반 경로 hyundaicanfd.py:157-158, 시동 폴백 :216-217). hyundaicanfd.py:238-262의 토크 차량 경로는 각도 분기에 오지 않는다. 그래서 새 검사가 현재 포크가 보내는 프레임을 거부할 수 없다.
+- 차이: sunnypilot 코드는 LFA_ALT 필드 대상이라 그대로 옮길 수 없다. 포크용으로 새로 쓴다. `((data[6] & 0xF) << 7 | data[5] >> 1) != 1024 || GET_BIT(to_send, 52)`이면 위반.
+- 효과: 심층 방어. carcontroller 버그나 카메라 바이트를 복사하는 새 미러 경로가 생겨도 각도 명령과 함께 토크 요청이 나갈 수 없다. 정상 주행은 변하지 않는다. 막는 고장은 한 번도 없었고 npz에는 이 필드가 기록되지 않는다.
+- 원칙 적합: 권한을 줄이기만 한다. 충돌하는 Phase 없음.
+- 위험: 낮음. 30경로 tx 코퍼스 리플레이는 형식상 확인 절차다.
+- 노력: S (C 약 10줄 + test_hyundai_canfd_i6n.py 테스트 3-4개). panda 재플래시 필요.
+- 권고: 검토, 낮은 우선순위. 다음 panda 변경 때 함께 묶는다.
+
+#### ccnc-2 MDPS 각도 스텝 상한 약 2.33도/프레임
+- 출처: sunnypilot/opendbc opendbc/sunnypilot/car/hyundai/lfa_alt.py:15-16 (3644532): `LFA_ALT_ANGLE_LIMITS = AngleSteeringLimitsVM(175, MAX_ANGLE_RATE=2.2)  # below the MDPS 2.33 deg step check`.
+- 포크 현황: values.py:33 ANGLE_LIMITS MAX_ANGLE_RATE 5.0도/프레임, 저속 테이퍼 2.5-5.0(Phase 10a, 무관). CHANGELOG/STEERING_RULES/ROUTE8 어디에도 2.33 관련 내용이 없다.
+- 측정(i6N에서는 op 요청이 ADAS DRV를 거쳐 0xCB로 재송신된다):
+  - b6-5 rlog: op 2.5/2.9도 스텝이 0xCB에서 2.3/2.3도로 나뉜다(13.5→11.0이 13.5→11.2→9.0→8.5, -2.8→-5.7이 -2.8→-5.1→-5.8). 지연은 약 2프레임.
+  - n3 npz 83개 전체(약 910분): 와이어 스텝 >2.33도 979회(분당 약 1회), >5도 173회. 0xCB 스텝 >2.33도 510회, >5도 2회.
+  - 단, 0xCB 스텝 >2.4도가 415회 있고 그중 290회는 타임스탬프 간격 없이 나온다(예 0.3→-2.76, -9.14→-5.71). npz 리샘플링 영향일 수 있으나, 딱 잘리는 하드 클램프가 아니라 약 2.3도의 소프트 상한으로 봐야 한다.
+- 해석: DRV가 큰 스텝을 이미 압축한다. 안전 공백은 없다. 다만 carcontroller의 apply_angle_last, TX 각도 governor, roadsim 플랜트는 5도/프레임 와이어를 가정하는데 MDPS는 그걸 받지 않는다.
+- 권고: roadsim_cal 플랜트에만 약 2.3도/프레임 slew와 약 2프레임 relay 지연을 넣는다(§90-§95 지연 보정 개선, 위험 없음, S). 제어기 MAX_ANGLE_RATE를 2.3으로 낮추는 것은 지금은 하지 않는다. DRV가 이미 하고 있고, 코너 진입과 재앵커 타이밍이 바뀌어 전체 리플레이와 strict frame 검증이 필요한데 이득이 작다.
+
+### 177.3 일반 조향 성능·동작 개선
+
+#### robust-21 (=angle-2) 결합 전부터 누르던 핸들은 차선 변경 nudge로 안 셈
+- 출처: commaai/openpilot 8201ea4 (#39549, 2026-12-07), v1.0 desire_helper.py:18-19, :31-33, :50. 차선 변경 중 결합 이후에 시작된 입력만 torque_applied로 인정한다.
+- 포크 현황: 부분. h2 desire_helper.py:156 350 Nm 경로는 `torque_applied = carstate.steeringPressed` 그대로다. Phase 128 soft push(LC_DESIRE_SOFT_NM 220 Nm)는 soft_armed(:160-166)로 자체 신선도 검사가 있다.
+- 시나리오: prev_one_blinker가 `one_blinker and lateral_active`(:201)라서, 깜빡이를 켠 채 결합하면 결합 순간이 상승 에지가 되어 바로 preLaneChange로 들어간다. 이때 깜빡이 방향으로 이미 누르던 입력이 다음 프레임에 차선 변경을 시작시킬 수 있다.
+- 로그: n3에서 핸들 입력 중 lateral 상승 에지 71회, preLaneChange→laneChangeStarting 626회 중 결합 전부터 이어진 입력으로 시작된 경우 0회. 실제로 발생한 적은 없다.
+- 원칙 적합: 트리거를 없애기만 한다. 경고 추가 없음, 임계값 유지.
+- 확인할 것: (1) Phase 128 soft_armed 경로는 그대로 두고 350 Nm torque_applied만 래치 사용, (2) carcontroller의 LC_HOLD 무장(Phase 80c/112/122/127)은 입력을 직접 읽으므로 영향 없음 확인, (3) 차선 변경 끝에 누른 채로 preLaneChange로 돌아가는 경로(Phase 128 재푸시) 동작 동일, (4) BSM 차단(37b) 유지.
+- kill switch LC_PRESS_FRESH, 테스트: 결합 전 입력 / 결합 후 입력 / 놓았다 다시 누름.
+- 위험: 낮음. 결합 전부터 누르던 운전자는 한 번 놓았다 다시 밀어야 한다.
+- 권고: 검토, 낮은 우선. desire_helper 작업 때 함께.
+
+#### robust-4 sunnypilot core-4 CPU 최적화
+- 출처: sunnypilot 5c747cc (#2146, 2026-12-06). card.py가 carControlSP 변환 없이 CI.apply(CC, CC_SP) 호출, controlsd_ext의 lead를 radarState 프레임 단위로 캐시, EventsBase.clear가 0이 아닌 카운터만 정리.
+- 포크 현황: 부분. lat_active 부분은 Phase 138 ctl-1과 동등. 나머지는 없음: h2 card.py:360 convert_carControlSP 매 프레임, events_base.py:117 전체 dict 재생성, controlsd_ext.py:185 lead 매 프레임 복사.
+- 효과: core 4(card, controlsd)와 core 5(selfdrived)의 100 Hz 루프 CPU 절감. core 4는 selfdrived 이전 전 95-98%였고, Phase 145 shadow가 controlsd 계산을 약 두 배로 늘리며 기기 루프 시간은 아직 측정하지 않았다. 기기에서의 절감량은 정량화되지 않았다.
+- 호환성: 포크 carcontroller는 CC_SP를 getattr+기본값으로 읽고 변경하지 않는다(hyundai carcontroller/mads/icbm/lead_data_ext 확인). 다만 _cc_sp, CC_SP, lead_one이 copy.copy(self)로 Phase 145 clone과 공유되므로 capnp reader 수명과 복사 동작을 replay_card_parity.py로 비트 동일 확인해야 한다. EventsBase는 MADS와 Phase 140 env-1이 쓰는 event_counters 의미를 유지해야 한다.
+- 위험: 낮음-중간. 노력: M (3파일, parity 리플레이, profile_controlsd.py 프로파일).
+- 권고: 검토. Phase 145 루프 시간 측정 결과가 나쁘면 우선순위를 올린다.
+
+### 177.4 오류 감소
+
+#### robust-1 이전 드라이브 CarParams로 안전 모드 설정 경합 차단
+- 출처: commaai/openpilot 31a0ee6 (#39207, 2026-11-03) params_keys.h: ControlsReady, FirmwareQueryDone, ObdMultiplexingChanged, ObdMultiplexingEnabled에 CLEAR_ON_OFFROAD_TRANSITION 추가. sunnypilot 5966b94 (#2126, 2026-11-29) panda_safety.cc fetchCarParams: CarParams 또는 CarParamsSP가 비었으면 {} 반환.
+- 포크 현황: 없음. h2 params_keys.h:28,44,94,95는 CLEAR_ON_MANAGER_START|CLEAR_ON_ONROAD_TRANSITION만. h2 manager.py:171이 이미 CLEAR_ON_OFFROAD_TRANSITION 키를 지우므로 플래그만 바꾸면 된다. h2 panda_safety.cc:42 fetchCarParams는 빈 값 검사가 없다(sp_angle/sp_master :56-58에는 있음).
+- 문제: 한 부팅 안에서 offroad→onroad가 반복되면 pandad가 이전 드라이브의 ControlsReady와 CarParams를 읽고 안전 모델, safety param, alternativeExperience를 설정할 수 있다. safety_configured_가 onroad 동안 래치되어 그 드라이브 내내 고정된다. 이전 드라이브가 dashcam(Phase 138 safety-1)이나 stock-LFA 캡처였거나 MADS 모드가 바뀐 경우, 다음 시동까지 controlsMismatch가 이어지거나 조향이 안 될 수 있다.
+- 도달 가능성: ROUTE8 §175 A1에 Always Offroad로 인한 부팅 내 순환 4회(cf, d3→d4 15초, d4→d5 40초 101 km/h, d8→d9 18초). 이후 드라이브는 정상 시작했다. n3 controlsMismatch 10회 중 8회는 경로 마지막 0.4초, 2회는 시작 근처(a3 10.6초, a9 11.6초)로 npz만으로 연결할 수 없다. 실제 관측은 없다.
+- 원칙 적합: 조향 정책 무관. Phase 138 safety-1, ROUTE8 §46-3 safety_mode_grace와 충돌 없음.
+- 위험: 매우 낮음. C++ 빌드(scons) 필요, panda 재플래시 불필요.
+- 노력: S (약 10줄 + 테스트: offroad 전환 시 ControlsReady/FirmwareQueryDone 삭제, 빈 params는 {}).
+- 권고: 차용. 1순위.
+
+#### robust-2 수신 전 기본값으로 posenet/locationd/paramsd 경고 금지
+- 출처: commaai/openpilot 68d829c (#38840, 2026-09-10) selfdrived.py, sm.seen['deviceMotion'] / sm.seen['vehicleParameters'] 가드(op1 :415-419).
+- 포크 현황: 없음. h2 selfdrived.py:685-691은 sm.seen 없이 posenetOK/inputsOK/vehicleParameters.valid를 검사한다. big_model_settling 게이트는 모델 로딩 구간만 다룬다.
+- 효과: 부팅 시 기본값 때문에 생기는 NO_ENTRY/soft disable 오탐 제거. 이 오탐은 Phase 138 eng-1 MADS 부팅 자동 활성 재시도를 막는다. 진짜 원인(modeld/locationd 미실행) 경고가 보이게 된다.
+- 로그: 예전 ROUTE8(259/322/356행)에서는 boot seg 0에서 posenetInvalid/locationdTemporaryError가 나왔다. n3에는 posenetInvalid/paramsdTemporaryError가 없고, locationdTemporaryError 6회는 모두 경로 끝 0.1-0.3초. 현재 빈도는 낮다.
+- 위험: 매우 낮음. 첫 메시지 이후 실제 고장은 그대로 경고된다. 노력: S (3줄 + 테스트).
+- 권고: 차용.
+
+#### robust-3 (=angle-1) Params 파일 읽기를 100 Hz 루프 밖으로
+- 출처: commaai/openpilot dc87154 (#39527, 2026-11-30), v1.0 selfdrived.py:104-105(시작 시 1회), :577-581(params_thread 갱신, 주석 "file reads can block for 100+ ms when the disk is busy").
+- 포크 현황: 없음. h2 selfdrived.py:396 `params.get_bool('UsbGpuLoading')`, :403 `params.get('UsbGpuActive')`가 update_events에서 100 Hz로 실행된다(상류 Chestnut* 키의 포크 이름). modeld.py:231/276이 두 키를 쓰므로 실제 파일 읽기다. params_thread(:945-954)는 이미 있다. controlsd.py:779-780은 LagdToggle/LagdValueCache를 300프레임(3초)마다 인라인으로 읽는다(Phase 64b).
+- 효과: 디스크가 바쁠 때 selfdrived 100 ms 이상 정체(selfdrivedLagging, soft disable) 가능성 제거. ROUTE8 §45/§49의 원인 미확정 120 ms 정체가 유일한 사례이고, n3 69경로에는 selfdrivedLagging이 0회다. Phase 141 log-1이 2초마다 rlog/qlog fdatasync를 하고 여유 공간이 약 10%라 디스크 부하는 상류보다 크다.
+- 원칙 적합: 조향 수학 불변. Phase 52(selfdrived 코어 분리)를 보완.
+- 주의: bigModelLoading/bigModelFailed 에지 로직은 update_events에 남기고 캐시 값으로 동작시킨다(실패 이벤트는 한 번만). 표시가 최대 0.1초 늦어질 수 있다.
+- kill switch SELFDRIVED_PARAMS_OFFLOOP, 테스트: step()/update_events 안에 Params 호출 없음. controlsd Lagd 읽기는 같은 방식으로 낮은 우선순위.
+- 위험: 낮음. 노력: S.
+- 권고: 차용.
+
+#### robust-6 Always Offroad 시 CAN power save 순서
+- 출처: commaai/panda fb8db78 (#2497, 2026-11-05) main_comms.h 0xe7: 차량 안전 모드에서는 power save 금지(op1 :278).
+- 포크 현황: 없음. h2 panda main_comms.h:281-283 무조건 설정. h2 pandad.cc:211-220에서 set_power_saving(!ignition_local)이 set_safety_model(NO_OUTPUT)보다 먼저 실행되고, always_offroad가 ignition_local을 false로 만든다(:204). power_saving.h는 메인 외 CAN 트랜시버를 끈다.
+- 문제: USB 제어 전송 한 번 동안 relay가 HYUNDAI_CANFD로 가로채는 상태에서 카메라↔차량 버스가 끊긴다. 수 ms 수준이고 피해는 확인되지 않았다. 주행 중 Always Offroad(d3 29 km/h, d4 26 km/h)에서 도달 가능.
+- 권고: 검토. 한다면 pandad만 수정(NO_OUTPUT 먼저, power save 나중)하고 재플래시는 피한다. 노력 S, 위험 낮음.
+
+#### robust-17 comma four UI 이전 세션 경고 잔상
+- 출처: commaai/openpilot 6537be2 (#39222, 2026-11-03) mici/onroad/alert_renderer.py (offroad 전환 콜백으로 _prev_alert 초기화, recv_frame < started_frame인 selfdriveState 무시). 관련 ec86732(시작 대기 10초)는 포크에 있음.
+- 포크 현황: 부분. h2 alert_renderer.py:157-158에 10초 검사만 있고 전환 콜백이 없다(op1 :81-85).
+- 효과: 부팅 내 재시작 직후 'Steering Paused'나 'TAKE CONTROL' 같은 이전 경고가 잠깐 보이는 것 방지. 표시만 바뀌고 제어 영향 없음.
+- 주의: Phase 141 ui-1/ui-2/ui-4, Phase 143 ui-7 동작 유지.
+- 권고: 검토. 노력 S, 위험 매우 낮음.
+
+#### robust-5 locationd INPUT_INVALID_LIMIT 2→10
+- 출처: commaai/openpilot 41cae16 (#39601, 2026-12-07), 테스트 a3cfccf (#39603). v1.0에 있고 sunnypilot 각도 브랜치에는 아직 없다.
+- 포크 현황: 없음. h2 locationd.py:27 = 2.0.
+- 로그: locationdTemporaryError(SOFT_DISABLE+NO_ENTRY, events.py:521-523) 6회 모두 v=0, lateral off, 경로 끝 0.3초 이내, controlsMismatch/canBusMissing과 동시(offroad 분할). 주행 중 발생은 0회. cameraOdometry invalid는 부팅 9-11초에 한 번씩만.
+- 비용: 실제 IMU/camodo 고장 감지가 약 0.4초 늦어진다(롤은 Phase 6h-6 저역통과 roll을 쓰므로 노출은 작다).
+- 권고: 독립 Phase로는 하지 않고 다음 상류 리베이스 때 함께. 주행 중 locationd/posenet soft disable이 한 번이라도 나오면 재검토. (같은 변경을 다룬 angle-3 검증은 "이득 없음, 보류"였다. 두 검증 모두 독립 Phase로 넣을 이유는 없다는 점에서 일치한다.)
+
+#### robust-9 Ratekeeper 정체 후 재동기
+- 출처: commaai/openpilot fe7ccf9 (#39095) common/realtime.py monitor_time.
+- 포크: 없음(h2 realtime.py:101-102). card/controlsd/selfdrived는 monitor_time만 쓰고 lag 판정은 avg_dt라 제어 타이밍 불변. 소비처는 card.py:326 cumLagMs(진단용). 정체 후 'lagging' 출력이 계속되는 부작용 해소.
+- 권고: 리베이스 때. 위험·가치 모두 매우 낮음.
+
+#### robust-10 CANParser 학습 주파수 off-by-one
+- 출처: commaai/opendbc b8a277e7 (#3889), 1bce882c (#3898).
+- 포크: 없음(h2 parser.py:95 len/dt; 상류 :86 (len-1)/dt). 로깅 집계는 상류도 부분적(:202 메시지별 유지).
+- 로그: n3 주행 중 can_valid=False 0회(1107만 프레임). 학습 timeout은 주기의 10배라 영향 없음.
+- 권고: opendbc 리베이스 때.
+
+#### robust-22 radarTracks 무효는 레이더 CAN 오류만으로
+- 출처: commaai/openpilot 086a8a5 (#39185) card.py `tracks_msg.valid = not RD.errors.canError`(op1 :222, sp_angle에도 있음).
+- 포크: 없음(h2 card.py:331 `not any(RD.errors.to_dict().values())`).
+- 로그: n3에서 radarState/radarTracks 무효는 부팅 시에만. 레이더 오류 기인 commIssue 없음. 비·눈 레이더 오류(§163 eng-5) 때 MADS soft disable을 하나 줄일 수 있다.
+- 권고: 리베이스 때(1줄).
+
+### 177.5 탈락 항목
+- ccnc-15 (opendbc PR #4160, 가스 RX 검사를 파워트레인별로 분리): i6N은 bus 1에 0x35만 50 Hz로 있고 0x100은 bus 0에만 있어, 행이 0x35에만 잠길 수 있다. 막으려는 고장이 이 차에서 생길 수 없다. PR도 아직 미병합. 병합 후 동기화 때 재검토.
+- ccnc-18 (#39091, 비활성 중 모델 prev curvature를 실제 곡률로 시드): lateral 비활성이고 v>0.3 m/s면 prev가 매 프레임 모델 출력을 따라가므로 "이전 결합의 잔여값"이 생기지 않는다. 남는 효과는 0.1초 이하 스무딩 시드와 정지 시 고정값인데, carcontroller가 결합 시 휠 기준 앵커·테이퍼(73b/75d/92)로 이미 덮는다. strict frame 리플레이와 kill switch가 필요한 데 비해 효과가 미미하다.
+- ccnc-19 / robust-11 (MADS PAUSE 모드에서 이미 밟은 브레이크에도 정지): MadsSteeringMode 기본값은 0 = REMAIN_ACTIVE(params_keys.h:198, helpers.py:18-21)이고 로그도 REMAIN_ACTIVE 사용을 보여준다(MADS 활성·v>3 m/s·브레이크 중 lateral 활성 92%; db/de 경로에서 panda lateral 허용 100%). PAUSE 분기를 타지 않으므로 이 차에서는 죽은 코드다. 소유자가 PAUSE로 바꾸면 재검토.
+- angle-3 (locationd 2→10, 즉시 적용안): 주행 중 발생 0회로 이득이 없다. robust-5처럼 리베이스 때만.
+- angle-14 (Ford 막힌 조향 메시지 수정 방식의 limiter↔panda 일치 테스트): phase_tests/test_phase75.py가 이미 실제 libsafety steer_angle_cmd_checks_vm에 실제 carcontroller 프레임을 넣어 검사한다(test_real_panda_accepts_every_frame_5_to_130_kph, test_real_panda_rejects_what_exceeds_its_limit). 주행 중 TX 거부 112회(경로당 중앙값 1, 최대 14) 중 55회는 lateral on/off 0.5초 이내, 24회는 운전자 입력 중, 33회 기타로 limiter 불일치 패턴이 아니다. 필요하면 Phase 75에 무작위 명령·입력 퍼징만 추가.
+
+### 177.6 권장 순서
+1. robust-1 (안전 모드 경합): S, 매우 낮은 위험, 한 번 터지면 드라이브 전체 영향.
+2. robust-3 (Params 읽기 루프 밖으로) + robust-2 (sm.seen 가드): selfdrived 묶음 Phase 하나. 둘 다 S.
+3. ccnc-2 시뮬레이터 부분 (roadsim_cal에 2.3도/프레임 slew + 2프레임 지연): 차량 코드 무변경.
+4. robust-6 (pandad 순서 교체), robust-17 (UI 잔상): 각각 S, 같은 빌드에 묶을 수 있다.
+5. ccnc-1 (panda 토크 필드 검사): 다음 panda 재플래시 때.
+6. robust-21 (차선 변경 입력 신선도): desire_helper 다음 작업 때, Phase 127/128 회귀 테스트와 함께.
+7. robust-4 (CPU 최적화): Phase 145 기기 루프 시간 측정 후 필요하면.
+8. robust-5/9/10/22: 다음 상류·opendbc 리베이스 때 일괄.
