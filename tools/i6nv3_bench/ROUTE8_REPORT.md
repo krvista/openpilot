@@ -7334,3 +7334,225 @@ test_phase143 은 래치 시험에 `RAIN_LATCH = True` 고정(fixture)을 걸고
 - 전체 스위트 1948 통과(/home/user/dl/z/t198/suite4.log, 문서 수정 뒤 재실행), test_phase145 37 건.
 
 소유자 확인(12-12): §173 A1 의 cf·d3·d4·d8 '항상 오프로드' 4 회는 업데이트·업데이트 확인을 위해 소유자가 직접 누른 것(이상동작 아님). 기준 구간: de 23:30:29–00:05:21 KST(출발 → 남산 3 호터널 출구 신호 대기, 34.5 분, op 조향 86 %, ACC 75 %)를 소유자가 "조향 아주 만족" 으로 평가 — 다음 빌드 비교 기준.
+
+
+## §176 openpilot 1.0 영향 분석·Autospeed·상류 기여 가능성 (t200)
+
+기준:
+- 업스트림 v1.0: /home/user/dl/up2/op1 (git 4cbaf87a, 2026-12-15; git_src_commit 파일 기준 8773a6b3. 같은 릴리스를 가리키는 두 커밋 ID)
+- 비교용 v0.11.2: /home/user/dl/up2/op0112 (master 6939d172 + 서브모듈)
+- 포크: h2 ff111de1b (읽기 전용)
+- 포크 기준: sunnypilot cfb38312 (2026-08-27)
+- sunnypilot 최신: hkg-angle-steering-2025 @618f893 (2026-12-12)
+- opendbc: 업스트림 master 8dfad633 / sunnypilot 75f8592 (기준 cc4b0862)
+- 패널: sppanda_new bb6cef0d (기준 ea5a83a9)
+
+근거 파일: /home/user/dl/z/t200/impact/ (IMPACT_v1.0.md, 파일별 diff, opendbc_0112_to_1.0.diff, v1_change_sync_status.tsv, conflict_surface.tsv, models_v27.json), /home/user/dl/z/t200/autospeed/NOTES.md, /home/user/dl/z/t200/upstream/UPSTREAMABILITY.md.
+
+정적 분석만 했다. 빌드, 리플레이, 차량 시험은 하지 않았다.
+
+### 176.1 v1.0 개요
+- op1/RELEASES.md:1-14 기준 v1.0의 변경점은 네 가지다.
+  - Autospeed: 예전 Experimental mode. 베타를 벗어나 항상 켜진다.
+  - 설정 속도가 최대 속도 의미로 바뀌었다.
+  - personality 재튜닝.
+  - 상시 졸음 감지와 comma four UI.
+- sunnypilot은 이미 v1.0을 흡수했다. master와 hkg-angle-steering-2025가 v1에서 바뀐 소스 대부분과 일치한다(v1과 동일 188개, v1+SP 변경 112개).
+  - 아직 v0.11.2 상태인 것: locationd.py(INPUT_INVALID_LIMIT 2→10), 설치기 폰트, LFS 에셋.
+  - sp_angle RELEASES.md에 "0.11.3 ... Autospeed" 항목이 있다.
+- 1.0 기반 sunnypilot 정식 릴리스는 아직 없다. 최신 태그는 staging/2026.003.000/2026.12.14-5162다.
+- 포크 기준 cfb38312에는 v0.11.2 내용(accel_boost, navigation, chestnut 대형 모델 폴백)이 없다.
+
+### 176.2 Autospeed 적용 여부 (신뢰도 높음)
+
+v1.0 동작 근거(op1 경로):
+- 플래너는 MPC·크루즈·e2e 후보 중 최소 가속을 항상 쓴다(longitudinal_planner.py:116-121).
+  - op long이 꺼져 있으면 MPC는 레이더만으로 돌고 모델은 쓰지 않는다(:84-89).
+- ExperimentalMode 파라미터가 삭제됐다(params_keys.h). capnp에는 experimentalMode 필드가 DEPRECATED로만 남았다.
+- 계획이 차에 전달되는 경로는 하나뿐이다: `CC.longActive = ... and CP.openpilotLongitudinalControl`(controlsd.py:102).
+  - pcmCruise 차량은 cruise.py:122-127에서 일찍 return한다("initializing is handled by the PCM").
+- Hyundai 조건(opendbc_repo/opendbc/car/hyundai/interface.py):
+  - :40 `alphaLongitudinalAvailable = not CANFD_NO_RADAR_DISABLE`.
+  - :41-43 HDA2(LKA steering) 차량은 펌웨어 목록에 ADAS ECU(values.py:791, 0x730)가 없으면 alpha를 쓸 수 없다.
+  - :132 `openpilotLongitudinalControl = alpha_long and alphaLongitudinalAvailable`. 기본 op long이 켜지는 Hyundai는 없다.
+  - :133 `pcmCruise = not openpilotLongitudinalControl`.
+- 릴리스 채널에서는 alpha 토글이 사라진다.
+  - AlphaLongitudinalEnabled는 PERSISTENT|DEVELOPMENT_ONLY다(params_keys.h:42).
+  - manager.py:34-35가 릴리스 채널에서 이 값을 지운다.
+  - UI도 토글을 숨긴다(mici developer.py:116-121, :151-154).
+  - RELEASE_BRANCHES(common/version.py:13)에는 release-mici, release-tizi, 각 -staging, nightly, nightly-chestnut이 들어 있다.
+
+차종별 결과:
+
+| 차종 | 공식 릴리스(release-mici/tizi, nightly 포함) | 비릴리스 브랜치 + Alpha Long |
+|---|---|---|
+| Ioniq 5 2022-24 (values.py:359-367, flags=EV) | Autospeed 미동작, 순정 SCC | 동작 가능. 단, HDA2 차량은 ADAS ECU가 펌웨어 질의에 응답해야 함 |
+| Ioniq 6 2023-24 (values.py:368-375, EV \| CANFD_NO_RADAR_DISABLE) | 미동작 | 미동작(alpha 자체 불가) |
+| Ioniq 6 N(CE1N)·2025 CCNC·Ioniq 5 N·Ioniq 5 페이스리프트 | 미지원 차종이라 해당 없음 | 해당 없음 |
+
+- 비릴리스 브랜치는 nightly-dev, devel-staging, nightly-chestnut-dev, master, 사용자 브랜치를 뜻한다.
+- 정정: impact 보고서의 "nightly/dev 브랜치에서만"은 틀렸다. nightly도 릴리스 채널이다.
+- CARS.md 126-130행과 각주 1은 v0.11.2와 v1.0이 같다. Hyundai 종방향 지원 범위는 바뀌지 않았다.
+- 순정 SCC 차량에서는 초기 최대 속도 설정과 personality 설정이 숨겨지거나 효과가 없다. 갭 버튼으로 personality를 바꾸는 기능도 없다(selfdrived.py:471).
+  - 모델 FCW는 유지된다. 단, 순정 제동이 -1.25보다 강할 때는 억제된다(selfdrived.py:450-455).
+- comma 블로그(https://blog.comma.ai/1.0release/)에 "always enabled by default"라는 문구가 있다는 보고가 있다. 교차 검증에서는 다시 열어 보지 않았으므로 미검증으로 둔다. 코드와 RELEASES.md:4의 "On supported cars"는 서로 맞는다.
+- i6nv3 결론: 순정 SCC와 CANFD_NO_RADAR_DISABLE 조건 때문에 v1.0의 Autospeed, personality, MPC 모델-리드 융합, curve_speed, accel_boost는 이 차량 주행에 영향이 없다.
+
+### 176.3 영역별 영향
+
+| # | 영역 | i6nv3 관련성 | 병합 난이도 | 권고 |
+|---|---|---|---|---|
+| 1 | 플래너·종방향 (Autospeed, curve_speed, personality, MPC 융합, plannerd) | 주행 영향 없음 | 쉬움 | 리베이스 때 그대로 수용. controlsd 충돌은 작음 |
+| 2 | desire_helper (op1 :31-32, 인게이지 이후 시작한 조향 누름만 차선변경 넛지로 인정) | 있음(포크 +113: BSM 정지, soft push, LaneTurnDesire) | 중 | 선택 이식 + 테스트 추가 |
+| 3a | 과도 조작 판정 (selfdrived/helpers.py) | 포크 Phase 109가 이미 백포트 | 쉬움 | 포크 사본 버리고 상류 채택 |
+| 3b | startupCruiseCanceled (selfdrived.py:262-266, events.py:696-700) | 있음. 차종 조건 없이 부팅 시 순정 크루즈가 켜져 있으면 발생. 포크는 cancel을 막으므로(F3) 문구가 틀림 | 쉬움 | 억제하거나 CCNC·cancel 차단 상황에 맞게 문구 수정. Phase 138 eng-1, 141 문구와 정합 |
+| 3c | locationd/paramsdPermanentError 이벤트 DEPRECATED | 참조 점검 필요 | 쉬움 | 알림, route_extract, 테스트 참조 정리 |
+| 3d | 경고음 warningImmediateSystem/User 분리 | soundd(+12), Phase 141 ui-2 | 쉬움 | 조정 |
+| 4 | 졸음 감지·DM (policy.py:56 _SLEEP_THRESH 0.5, :119 AlwaysOnSleepFilter, selfdrived.py:230-232 sleepWarning) | 있음. 상시 동작하고 미인게이지 상태에서도 작동. 15회 누적 시 재시작 전까지 잠금(policy.py:45, :446-448, :457) | 중 | DM 모델(107163fb)과 정책을 함께 교체. 그 뒤 dm-6(Phase 142) 재적용. 기존 feat-6(§164, Phase 139) 결정과 묶음 |
+| 5 | modeld / OPM10V3 | 있음 | 높음 | 아래 176.4 참조 |
+| 6 | opendbc 안전 코드 | 있음(핵심) | 높음 | sunnypilot 판 채택 후 포크 재적용 |
+| 7 | opendbc 차량 코드 | 있음(핵심) | 높음 | 아래 176.4 참조 |
+| 8 | cereal | 스키마 충돌 | 중 | 번호 재부여 |
+| 9 | UI (comma four) | 있음 | 중 | 수동 재적용 |
+| 10 | 시스템 (encoderd, athenad, hardwared, manager) | 일부 중복 | 중 | 중복분은 상류 채택 |
+| 11 | panda 펌웨어 | 포크 수정 2건 이미 상류에 있음 | 중 | 포크분 버리고, 새 펌웨어 플래시 후 벤치 검증 |
+
+### 176.4 고위험 세부
+
+modeld / OPM10V3:
+- v1.0은 컴파일된 pkl을 쓰고, 프레임 간 recurrent state를 유지한다(modeld.py:157-236).
+- 주행 모델이 바뀌었다(sunnypilot onnx 962396e7 vs v0.11.2 65a08adc). 해시로 추정한 것이며 릴리스 노트에는 언급이 없다.
+- chestnut 대형 모델은 비활성이다(helpers.py:42 return False).
+- 저속 곡률 클램프가 max(1.0, v)에서 max(2.5, v)로 바뀌었다(modeld.py:71, sp modeld_v2:248). 포크는 1.0이다(h2 modeld_v2/modeld.py:309).
+  - action head를 쓰는 모델에서만, 1.39~2.5 m/s 구간에 영향이 있다. OPM10V3가 action head를 쓰는지는 확인하지 못했다.
+- sunnypilot REQUIRED_JSON_VERSION이 18에서 21로, 매니페스트가 driving_models_v27.json으로 바뀌었다. 매니페스트에 OPM10V3가 남아 있다(index 65, generation 12, minimum_selector 21, 2026-10-13 재빌드).
+  - 이 항목은 교차 검증에서 다시 확인하지 않았다.
+  - 선택은 가능하지만 컴파일 산출물이 다르다. 같은 세그먼트 출력 비교와 라우트 리플레이로 재검증해야 한다.
+- 포크의 modeld_v2 수정은 sunnypilot의 327/407행 재작성과 충돌한다. 신뢰도 중.
+
+안전 코드(opendbc/safety):
+- v0.11.2 이후 상류 변경: MISRA 전환, 상태 struct화(b917ecbd), redundant config(4817fef3).
+- 이중 연산(b3b130a3): rx/tx/fwd/tick을 두 사본에서 계산해 비교한다. 다르면 controls_allowed를 해제하고 panda fault safetyRedundancy를 띄운다(spdbc_new safety.h:76-97, :407, :417).
+- sunnypilot 75f8592는 이를 이미 반영했다. MADS 상태도 struct 안에 있다(declarations.h:359-364).
+- 포크는 file-static 전역 변수를 쓴다(h2 hyundai_canfd.h:87-96: hyundai_canfd_angle_steering, hyundai_ccnc 등). 그대로 옮기면 두 사본이 어긋나 조향 권한이 해제될 위험이 있다.
+- 정정: impact 보고서의 "파라미터 비트 정렬"은 실제로는 안전 파라미터 전체의 재인코딩이다.
+  - 포크: 메인 param에 CANFD_ANGLE_STEERING=1024, CCNC=2048(h2 hyundai_canfd.h:312-315). 모델 ID는 safety_param_sp에서 ANGLE_MODEL_SHIFT=4.
+  - sunnypilot: HyundaiSafetyFlagsSP CCNC=16, CANFD_ANGLE_STEERING=128, CANFD_LFA_ALT_STEER=64. 모델 ID는 비트 [11:14], ANGLE_MODEL_SHIFT=11(spdbc_new sunnypilot/car/hyundai/values.py:11-23, hyundai_canfd.h:356-358).
+  - 따라서 포크의 안전 분기, Python 플래그 설정, 안전 테스트를 모두 safety_param_sp 기준으로 다시 맞춰야 한다.
+- 포크 수정량(spdbc_base 대비 추가 행 / sunnypilot 변경 행):
+
+  | 파일 | 포크 추가 | sunnypilot 변경 |
+  |---|---|---|
+  | hyundai_canfd.h | +143 | 372 |
+  | mads.h | +21 | 125 |
+  | safety.h | +3 | 638 |
+  | hyundai_canfd_angle_models.h | +10 | 14 |
+
+- 권고: 상류 안전 코드를 조각조각 가져오지 않는다. sunnypilot 판을 그대로 채택한 뒤 포크 변경을 다시 얹는다. 새 상태 변수는 모두 SafetyState에 넣고, 포크 안전 테스트(test_hyundai_canfd_i6n.py, 1907/1907)를 통과시킨다.
+
+차량 코드(opendbc/car/hyundai):
+- sunnypilot 변경점:
+  - CANFD_ANGLE_STEERING과 CCNC가 HyundaiFlagsSP로 이동했다. 각도 판정은 `steerControlType == angle`로 바뀌었다.
+  - CcncCarController(ccnc.py 223행)와 lfa_alt.py가 새로 생겼다.
+  - lfa_alt는 `not CANFD_LKA_STEER_MSG` 조건이 필요하다(lfa_alt.py:26). Ioniq 6 N의 LKAS_ALT 0x110 경로는 해당하지 않는다. 코드만 보고 판단했다.
+  - 메서드 이름 변경: update_escc, update_mads, update_longitudinal.
+- CarSpecs mass 삭제(op1 car/__init__.py:147-153, spdbc_new도 동일). 포크 HYUNDAI_IONIQ_6_N의 mass=2175(values.py:2000-2003)를 고쳐야 한다.
+  - 슬립 팩터와 곡률이 같게 유지되는지는 미검증이다. 포크 파라미터로 VM 회귀 테스트를 해야 한다.
+- 포크 수정량(spdbc_base 대비):
+
+  | 파일 | 포크 추가 | sunnypilot 변경 |
+  |---|---|---|
+  | carcontroller.py | +3592 | 36(update() 구조 변경) |
+  | values.py | +1702 | 339 |
+  | hyundaicanfd.py | +357 | 9 |
+  | carstate.py | +290 | 10 |
+
+  - hyundaicanfd.py 쪽은 텍스트 충돌이 아니다. 포크의 create_ccnc가 새 파일 ccnc.py와 기능상 겹친다.
+  - 그 밖의 포크 변경: interface.py +61, 신규 mdps_zero.py와 scalar.py, hyundai_canfd.dbc +303.
+- h2는 opendbc_repo를 일반 파일로 포함하고 있다. 그래서 포크 opendbc 변경량은 h2의 git diff가 아니라 spdbc_base와 비교해 측정해야 한다.
+
+cereal:
+- log.capnp: 포크 laneDropout @104(h2 log.capnp:141)가 상류 userBookmarkNotPaired @104(v0.11.2부터 있음)와 충돌한다. v1은 startupCruiseCanceled @105, sleepWarning @106을 추가했다.
+- custom.capnp: 포크 cruiseMainRequired @25 ~ modelOutputInvalid @31이 sunnypilot bigModelReady @25(sp_angle custom.capnp:362)와 충돌한다.
+- 두 곳 모두 번호를 다시 매겨야 한다. 그러면 과거 로그 해석이 바뀌므로, route_extract(v14)와 리플레이 도구에 구 스키마나 이름 매핑이 필요하다.
+- ControlsState(포크 @67-73)는 충돌하지 않는다.
+
+UI와 시스템:
+- UI 재적용 대상: ui-1(alert_renderer +24 vs sp 101), 빗방울과 MADS 아이콘(hud_renderer +85 vs 278), developer.py +102, ui_state.
+- 상류가 이미 해결해 버릴 수 있는 포크 변경:
+  - log-6: encoderd 구독자 대기(encoderd.cc:105, :121-125).
+  - log-5: athenad 업로드 중 항목 캐시(athenad.py:189-196, :732).
+  - log-3: 설정이 바뀔 때만 기록(hardwared.py:476-479).
+  - Phase 109 과도 조작 판정.
+  - panda registers.h 마스크(:21)와 fault 복구.
+- athenad의 RPC 파라미터 검증(UPLOAD_FILE/DATA_PATH 정규식)은 이전 보안 질문과 관련 있다. sunnylink용 log-4 프록시 사전 검사는 계속 필요하다.
+- 계속 유지해야 할 포크 변경: log-1 durable flush, JoystickDebugMode·LongitudinalManeuverMode 게이트, session_gates/stock_lfa_capture, sentry off, pigeond GNSS assist(+253).
+
+### 176.5 리베이스 규모와 경로
+- 목표는 sunnypilot hkg-angle-steering-2025 @618f893(또는 다음 staging)다. commaai v1.0에 직접 올리면 HKG 각도 조향, MADS, sunnylink, 모델 선택을 모두 다시 이식해야 한다.
+- sunnypilot 변경량(cfb38312..618f893): 706커밋.
+  - 저장소 전체: 945파일, +42,458/−27,300.
+  - openpilot/ 아래: 836파일, +38,881/−24,970.
+  - 정정: impact 보고서는 이 두 범위를 섞어 썼다.
+- 포크 openpilot/ 변경: 73파일, +4272/−182(controlsd +1280, selfdrived +296, pigeond +253, desire_helper +113).
+  - 여기에 opendbc 핵심부 약 6.1k행과 phase_tests(294개 이상, 1948 통과)가 더해진다.
+- 단계:
+  1. 618f893 위에서 3-way 병합.
+  2. carcontroller, hyundaicanfd, values를 HyundaiFlagsSP, CcncCarController, mass 삭제에 맞게 수정.
+  3. 안전 코드를 struct와 이중 연산 구조에 맞춰 재적용하고, safety_param_sp를 재인코딩하고, 1907 테스트 통과.
+  4. cereal 번호 재부여(@104→@107 이상, custom @25-31→@26 이상)와 구 로그 매핑.
+  5. modeld_v2 재적용과 OPM10V3 출력 비교(selector 21).
+  6. UI와 시스템 재적용, 중복분 삭제.
+  7. DM 모델·졸음 정책 결정과 startupCruiseCanceled 처리.
+  8. 66개 라우트 오픈루프 리플레이(strict-frame 권한이 HEAD보다 늘지 않을 것), 벤치, 도로 시험.
+- 추정 2~3주에 도로 시간 별도. 신뢰도 중.
+  - 안전·펌웨어 몫 3~4일은 재인코딩 작업을 생각하면 낙관적이다. 불확실로 둔다.
+- 대안: 지금 기준을 유지하면서 다음만 선별 적용한다.
+  - desire_helper 누름 판정.
+  - locationd INPUT_INVALID_LIMIT.
+  - athenad RPC 검증.
+  - DM 졸음 감지와 새 모델(소유자 결정 사항).
+
+### 176.6 상류(commaai) 기여 가능성
+- 규칙:
+  - CONTRIBUTING.md:15-37, 47-53: 우선순위는 안전 > 안정 > 품질 > 기능. 단순하고 테스트된 버그 수정이 가장 잘 받아들여진다. 신규 기능은 대부분 닫힌다. 500행 이상 PR, 목표가 하나가 아닌 PR, UI 디자인 PR은 거절된다. 튜닝 PR에는 전후 그래프가 필요하다.
+  - opendbc 안전 코드: MISRA C:2012와 cppcheck 통과, 변형별 테스트, 뮤테이션 테스트, 라인·브랜치 커버리지 100%.
+  - SAFETY.md: DM이나 과도 조작 판정을 약화하는 포크는 openpilot 이름을 쓸 수 없다.
+- 이 차량의 상류 지원은 없다.
+  - Hyundai 안전·차량 코드에 각도 조향 경로가 없다. "angle" 검색 결과는 토크 차량용 MAX_ANGLE=85 우회뿐이다.
+  - 플래그는 ALT_LIMITS_2=512까지다.
+  - IONIQ_6 펌웨어는 2022-23년 CE MFC뿐이다.
+  - DBC의 LKAS_ALT 각도·ACI gain 신호는 이미 상류에 있다(dbc/generator/hyundai/hyundai_canfd.dbc:73-74 LFA, :152-153 LKAS_ALT). 정정: 이전 보고서는 :134로 적었다.
+- HKG 각도 조향 PR들은 1~2년째 열려 있거나 draft 상태다.
+  - opendbc #2421(Ioniq 5 PE 각도): 한계값이 너무 높다, ISO 한계로 제한하라, 안전 테스트 TODO를 먼저 끝내라, 두 차종이 서로로 인식될 수 있다는 지적.
+  - opendbc #1674(EV9): "gain만으로는 최대 토크를 알 수 없다".
+  - 그 밖에 #1646, #3278.
+- 첫 PR 후보(순서대로):
+  1. openpilot: 빌드 오류 화면 텍스트 32KB 제한(Phase 141 power-2). 128KB를 넘으면 E2BIG로 화면이 뜨지 않는다(op1 common/text_window.py:11). XS, 신뢰도 높음.
+  2. openpilot pigeond 알마낙 저장 실패(Phase 65). 로그에서 "Error storing almanac" 건수를 근거로 이슈를 먼저 올린다. 수정은 수신기 정지 → 저장 → 재시작만 담은 최소판. S-M, 신뢰도 중.
+  3. opendbc DBC 신호 추가(메시지 계열당 PR 1개, 각각 라우트 첨부): HOD_FD_01 0x208, ICSC_02 0x205, 와이퍼 0x35C/0x3D7, BLINKERS_ALT, CCNC_0x162.
+  4. panda CAN protocol-error 인터럽트 폭주 방지(fdcan.h). 이슈를 먼저 올리고, v1.0 panda에 리베이스하고, MISRA와 HITL을 통과시킨다. M.
+  5. 선택 사항: 종방향 매뉴버 프로세스 게이트(process_config.py:40-47), 시계 무효 시 마지막 fix로 시간 aiding. Discord에서 먼저 의견을 묻는다.
+  6. 이슈로만 제기: 지연 학습 상한(lagd.py:28 MAX_LAG 0.65), 주기적 로그 flush.
+- 차량 포트 트랙:
+  - #2421과 공통 HKG 각도 안전 코드를 함께 진행한다.
+  - 그다음 Ioniq 6 N 데이터와 안전 테스트, 최소 플랫폼 PR, 최소 각도 carcontroller 순으로 낸다. 포크 carcontroller를 그대로 내지 않는다.
+  - 요구 사항: 수신 메시지 카운터 검사, gain 대비 최대 MDPS 토크 로그, 플랫폼 고유 식별, 공개 라우트(위치 정보 포함이므로 소유자 동의 필요).
+- 상류 기여 불가:
+  - MADS와 그 위에 만든 기능 전부.
+  - 소유자 취향의 조향 튜닝(Phase 35-145 대부분).
+  - OPM10V3, modeld_v2, 모델 A/B 도구.
+  - 포크 UI·문구·음량, UI 20fps.
+  - dm-6(HOD를 DM 응답으로 인정): DM 약화로 해석될 가능성이 있다.
+  - 포크 인프라.
+- 이미 v1.0에 있음(리베이스 때 삭제): log-3, log-5, log-6, Phase 109 (2)(4), 비유한 모델 출력 일부(controlsd.py:139-147).
+
+### 176.7 교차 검증 정정 반영 목록
+1. nightly와 nightly-chestnut은 릴리스 채널이다. Ioniq 5 Autospeed는 비릴리스 브랜치에서 Alpha Long을 켰을 때만 가능하다.
+2. 945파일(저장소 전체)과 openpilot/ 836파일 통계를 분리했다.
+3. LKAS_ALT 신호 위치를 hyundai_canfd.dbc:73-74, :152-153으로 고쳤다.
+4. 졸음 15회 잠금 위치를 selfdrived.py가 아니라 policy.py(:45, :446-448, :457)로 고쳤다.
+5. 안전 파라미터는 비트 하나 정렬이 아니라 safety_param_sp 전체 재인코딩이다(플래그 16/128/64, 모델 ID shift 4→11).
+6. 수치를 갱신했다: carcontroller +3592, values +1702, hyundaicanfd +357, carstate +290, hyundai_canfd.h +143 vs 372, pigeond +253.
+
+미검증: 블로그 인용, OPM10V3 v27 매니페스트 항목, mass 삭제 후 VM 동등성, 공수 추정.
