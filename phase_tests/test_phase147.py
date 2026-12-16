@@ -241,7 +241,7 @@ def test_low_high_rain_never_above_dry_in_hand_frames(seed, pos):
 # ====================================================================== ext-15: route_extract v15
 def test_ext_15_lever_and_3d7_fields():
   from phase_tests.test_phase75_extract import rx, ev, can_frames, T0
-  assert rx.VERSION == 15
+  assert rx.VERSION >= 15   # v16 (Phase 148) adds the button frames / log-cleanup reads
   ex = rx.Extractor(); msgs = []
   for i in range(300):
     t = T0 + i * 0.01

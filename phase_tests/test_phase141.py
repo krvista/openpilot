@@ -594,13 +594,12 @@ def test_log_5_inflight_item_cached(athena, monkeypatch):
 
 
 # ------------------------------------------------------------------ log-6 (encoderd first keyframe)
-def test_log_6_encoderd_waits_for_subscribers():
+def test_log_6_encoderd_wait_removed():
+  # Phase 148 (report §179 5.2 / §180): the 200 ms wait had no effect (first GOP still dropped on 6 of 17 drives with it,
+  # 1 of 5 without) and is removed: encoderd.cc is upstream's again
   s = src("openpilot/system/loggerd/encoderd.cc")
-  assert "constexpr int ENCODERD_SUB_WAIT_MS = 200;" in s
-  i_init = s.index("e->encoder_open();")
-  i_wait = s.index("if (ENCODERD_SUB_WAIT_MS > 0) util::sleep_for(ENCODERD_SUB_WAIT_MS);")
-  i_loop = s.index("VisionBuf* buf = vipc_client.recv(&extra);")
-  assert i_init < i_wait < i_loop               # after the publishers exist, before the first frame
+  assert "ENCODERD_SUB_WAIT_MS" not in s and "Phase 141" not in s
+  assert "e->encoder_open();" in s and "VisionBuf* buf = vipc_client.recv(&extra);" in s
 
 
 # ------------------------------------------------------------------ power-1 (switch_branch onroad guard)

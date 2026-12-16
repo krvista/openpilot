@@ -79,4 +79,9 @@ def test_input_only():
   """no TX of 0x208 / HOD anywhere and the controller does not read hod_state (no authority path changes)."""
   for f in ("carcontroller.py", "hyundaicanfd.py"):
     src = (HERE / f).read_text()
-    assert "hod_state" not in src and "HOD_FD" not in src and "0x208" not in src
+    assert "HOD_FD" not in src and "0x208" not in src
+    # Phase 148 (owner: HOD an auxiliary input only): the one read stretches the hold-freeze onset (a cap that only
+    # lowers the gain; HOD never starts or ends it)
+    assert src.count("hod_state") == (1 if f == "carcontroller.py" else 0)
+    if f == "carcontroller.py":
+      assert "int(getattr(CS, 'hod_state', -1)))" in src.split("gain_tx = self._hold_climb_freeze(")[1].split("\n\n")[0]

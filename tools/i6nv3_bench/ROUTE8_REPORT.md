@@ -8156,3 +8156,287 @@ UI와 시스템:
 - /home/user/dl/z/t203/improve/: NOTES.md, out/, agg.txt, r/, fightctx.py, holdfight.py, holdesc.py, climbhold.py, pausedho.py, rainrule.py, looptime.py, oscx.py, win.py, gf/, delmsg.py, offsets_dfe4.json.
 - Phase 147: /home/user/dl/z/t203/patch.diff, rp/rp203.py, cmp/cmp203.py, cmp/cmp203.txt, cmp/h2_vs_old_e4.txt, ext15/e4_seg58_v15.npz, suite3.log.
 - 정리: 검증 단계의 가져오기로 /home/user/dl/repo 에 생긴 단일 blob 팩 231 개(3.06 GB)는 수동으로 지웠다(병렬 작업 팩은 건드리지 않음). 원시 rlog 남은 것 없음, 커밋 없음.
+
+
+## §180 버티는 손 이득 동결·로그 완전성·경고 유지·로그 정리 (t204)
+
+기준: HEAD c7161cc04 (Phase 146·147). 소유자 결정(12-17): §179 8 절 개선 제안 1·3·4·5·6 모두 진행 — 로그 중 영점 기록은 바뀔 때만, 유지 권고 항목은 두고 나머지 삭제. 작업 트리 /home/user/dl/w/t204, 커밋 없음. 패치 /home/user/dl/z/t204/patch.diff.
+
+### 1. 버티는 손에서 이득 동결 (Phase 148, `HOLD_CLIMB_FREEZE`)
+
+**소유자 확인 요청 (한 가지)**: 놓은 뒤(120 Nm 아래) 이득을 바로 원래 값으로 돌리지 않고 0.04/프레임 경사로 올린다. 그래서 놓은 뒤 **최대 0.91 초 동안은 손 뗀 프레임에서도 이득이 동결 없는 경우보다 낮다** — 결정 문구 '손 뗀 프레임은 그대로'와 다른 의도적 선택이다. 이유: 바로 돌리면 놓는 프레임에서 이득이 계단처럼 뛴다(아래 표: 5,192 회 중 0.5 넘는 계단 204 회, 최대 0.97; 동결이 없을 때 최대 0.128) — Phase 28·35b 가 막아 온 '놓는 순간 당김'. 수락하면 그대로, 아니면 `HOLD_CLIMB_RELEASE_RAMP = False` 한 줄(놓는 프레임부터 손 뗀 프레임 비트 동일, 대신 계단). 권고: 경사 유지.
+
+**규칙** (carcontroller `_hold_climb_freeze`, values.py `HOLD_CLIMB_*`)
+
+| 항목 | 값 |
+|---|---|
+| 시작 | 원시 \|토크\| ≥ 150 Nm, op 요청(정상 송신 각도 − 핸들, Phase 106 페이드 이전) 반대쪽, \|요청 − 핸들\| ≥ 0.5°, EPS 누름 플래그 없음, 연속 10 프레임(0.1 s). HOD 가 0(손 뗌)이면 30 프레임 |
+| 동결 중 | 메시지 이득 상한 = 직전 프레임에 보낸 이득. 이득이 내려가면 상한도 따라 내려감(이번 프레임 값과 직전 송신 값 중 작은 쪽) — 올라가지 않음 |
+| 감쇠 | 동결 0.5 s 뒤부터 프레임당 0.008 씩 0.3 까지(이미 0.3 아래면 그대로) |
+| 해제 | 원시 \|토크\| < 120 Nm 또는 조향/송신 꺼짐. 해제 뒤 상한은 0.04/프레임(37a 상승 한도; 비 상태에서는 그 프레임의 Phase 133 비 상한 속도 이하)으로 올라가다 이득이 그 아래가 되면 끝 — **손 뗀 프레임에 최대 0.91 s 꼬리(위 확인 요청)**. `HOLD_CLIMB_RELEASE_RAMP = False`: 놓는 프레임에서 상한 제거 |
+| 결합 | **마지막 최솟값**: 111·112·127·129·144 상한, 121·140·124 후속 상한, Phase 145 가드, Phase 133 비 상한 모두 뒤. 그 상한들과 상태(p138_cap·rain_lim_last 등)는 동결이 없을 때와 똑같이 돌고, Phase 145 복제본은 동결을 돌리지 않으며(동결 없는 경로), 복제본 수렴 비교는 동결 전 이득(hcf_pre)으로 함. 그래서 보내는 이득 = 프레임마다 정확히 min(동결 없을 때 이득, 상한) |
+| 그대로 | 누름 판정 350/280/5, 송신 각도, 내부 이득 상태, 다른 모든 출력, 마지막 손 프레임 1 s 뒤부터의 손 뗀 프레임, HOD 는 시작 시간만(혼자서는 걸거나 풀지 않음, 경고를 만들지 않음) |
+| 기록 | carStateSP.steerGuardFlags 비트 4 (16, GF_HOLD_FREEZE: 이번 프레임에 이득을 낮춤) |
+| 킬 | `HOLD_CLIMB_FREEZE = False` → HEAD 와 비트 단위 동일 |
+| 연산 | 프레임당 비교·사칙 몇 개(분기 없는 상수 시간), 복제본에서는 바로 반환 — 조향 루프 지연 없음 |
+
+방향 판단을 송신 각도가 아닌 정상 요청으로 한 이유: Phase 106 누름 페이드가 송신 각도를 핸들 쪽으로 옮기면 반대 여부가 바뀌어, 페이드가 있을 때 오히려 이득이 높아지는 경우가 생겼다(test_phase106 검사로 발견).
+
+**검토 1차 뒤 바꾼 것 (결합 위치)**: 1차에서는 동결이 Phase 145 가드·비 상한 **앞**이었다. 즉시 해제를 시험하자 72 주행 중 13 프레임(a9 118188–, b2 67803–)에서 이득이 HEAD 보다 **높았다**: 동결이 이득을 이미 복제본 상한 아래로 잡아 Phase 145 가드가 묶지 않았고, 그래서 가드의 '묶은 뒤 0.04 로 복귀' 기억(p138_cap)이 사라져 놓는 순간 HEAD(아직 가드 복귀 중)보다 높게 나갔다. 경사 모드에서는 같은 0.04 속도라 우연히 넘지 않았을 뿐이다. 또 복제본이 동결을 같이 돌려 가드의 기준값이 낮아졌다. 이제 동결은 맨 끝의 최솟값이고, 복제본은 동결 없는 경로이며, 비 상태의 복귀 경사는 Phase 133 속도를 넘지 않는다(test_phase133 '비에서 오름은 비 상한 안' 시험이 이 경우를 잡았다). 결과: 다른 출력 차이 0(1차의 복제본 플래그 498 프레임 차이도 사라짐), 이득이 HEAD 보다 높은 프레임 0(두 해제 모드 모두).
+
+**재생 검증** (실제 CarController 개루프 재생 rpv = rp204(와이퍼 레버·HOD 입력), op 주행 72 개 93–e4, 12,161,151 프레임, 조향 19.79 h. 기준 = 본 트리 h2(c7161cc04) 자체를 같은 재생기로 돌린 vf/h2_*; 이번 트리는 기본(경사)과 즉시 해제 두 설정; /home/user/dl/z/t204/rl/ana148b.py·ana148b.json, cmp/cmp148b.py·agg148b.py)
+
+| 항목 | 경사(기본) | 즉시 해제(`RELEASE_RAMP=False`) |
+|---|---|---|
+| 다른 출력(송신 각도 tx·ws, 내부 이득 gl·gs, 적용 각도, 플래그 sf, 리드, 조기 양보 ey, 차선 변경 lc·lo, gp, 비 상태, Phase 145 복제본 플래그 ph, steerGuardFlags 비트 16 외) | **0 프레임 차이** | **0** |
+| 메시지 이득 > HEAD (엄격 손 프레임 포함) | **0** | **0** |
+| 메시지 이득 < HEAD | 282,918 (조향 시간당 143 s) — 손 프레임 260,246, 놓은 뒤 꼬리 22,672 | 253,135 — 모두 손 프레임 |
+| 놓은 뒤 꼬리(손 뗀 프레임) | 최대 0.91 s, 부족분 중앙값 0.124·p90 0.364·최대 0.93; 0.1/0.3/0.5 넘게 낮은 시간 132.4/35.7/7.0 s; 비 상태 9,437 프레임 | 없음(비트 동일) |
+| 마지막 손 프레임 1 s 뒤 | 차이 0 | 차이 0 |
+| 놓는 프레임 이득 계단(5,192 회; HEAD: 중앙값 0.004, 최대 0.128, 0.1 넘음 11) | 중앙값 0.028, 최대 0.128, 0.1 넘음 1 | 중앙값 0.072·p90 0.36·최대 0.97, 0.3 넘음 781·0.5 넘음 204 |
+| 깔끔히 놓음(뒤 1 s 손 없음) 296 회: HEAD 와 다시 같아지기 | 중앙값 0.03 s, p90 0.21 s, 최대 0.91 s | 0 |
+| 동결 작동 | 4,758 s (조향 시간당 240 s), 낮아진 양 평균 0.165 | 같음 |
+| climbhold(버티는 동안 프레임마다 이득 오름, 앞을 보지 않음; HEAD 51.9 s/h) | 14.7 s/h; df 87.2 → 17.3, e0 63.9 → 16.2, e1 47.3 → 16.3, e2 46.8 → 15.2, e3 55.7 → 13.9, e4 125.1 → 35.2 | 13.9 s/h |
+| 그중 동결 중 오름 | **0** — 남은 것은 모두 시작 0.1 s(HOD 0 이면 0.3 s) | 0 |
+| (1차 지표: 0.1 s 앞을 봄, 작동 시간 16.48 h 기준) | 41.4 → 13.9 s/h | 41.4 → 13.7 |
+| 확대 비율 추정(0.5 s 이상 버팀 2,585 회, 1 s 안 350 Nm 1,047 회 = 0.41; 그 직전 0.5 s 에 HEAD 이득이 오른 414 회) | 381 회(92 %)에서 오름 사라짐 | 383 회 |
+| (좁은 정의: 이득 ≥ 0.3 인 버팀 708 회, 확대 188 = 0.27, 직전 1 s 에 0.02 이상 오른 90 회) | 69 회에서 사라짐 → 오름이 원인이라면 최대 0.27 → 0.17 (개루프라 운전자 반응은 모름 — 상한 추정) | 70 회 |
+| 킬 = HEAD | 테스트 digest 동일; 재생 c6·cc·db·e4(비·복제본 구간 포함, 1,170,632 프레임)에서 기록 배열 17 종 모두 0 차이(1차 검증자는 72 주행 전부 확인) | |
+
+1차 재생과의 차이: 기본 설정의 메시지 이득이 1차 결과와 다른 프레임은 72 주행 전체에서 784 개뿐(비 주행 cc·cd·ce·d5·d8·d9·db·de·e3·e4; 비 상태에서 복귀 경사가 비 상한 속도를 따르게 된 것). 그래서 아래 사례(e0·e2 는 이득 배열이 1차와 동일, e4 는 주행 전체 102 프레임 다름)는 그대로 유효하다.
+
+사례 (§179 예시, 버티는 구간 평균 이득 HEAD → new): e4 18:16:54 (15–20 km/h) 0.364 → 0.282, 오름 207 → 31 프레임; e2 20:39:21 0.421 → 0.357; e0 20:16:16 0.449 → 0.225; e0 20:24:51 (154–277 Nm) 0.382 → 0.152, 오름 130 → 0 프레임.
+
+다음 주행 확인: 버팀 뒤 350 Nm 확대 비율이 크게 낮아지는지(좁은 정의 0.27, 넓은 정의 0.41 기준), MADS 싸움 238/h 아래, 차선 중심 SD 증가 없음, steerGuardFlags 16 이 버팀 구간과 놓은 뒤 1 s 안에서만 서는지, 놓은 뒤 복귀가 느리다는 느낌이 없는지(있으면 즉시 해제 대신 경사 속도를 먼저 검토).
+
+### 2. 로그 완전성
+
+**(a) 세그먼트 연속성**
+- tools/i6nv3_bench/seg_check.py: `git ls-tree --name-only` 만(blobless 클론에서 blob 을 받지 않음)으로 drivelog 브랜치의 주행별 세그먼트 번호와 0..최대 사이의 빠진 번호를 출력, 공백이 있으면 종료 코드 1. `--pruned FILE` 로 정리 목록 반영, `--all`, `--json`. 현재(origin/ccnc-drivelog): 72 주행 중 공백 2 — db 6–7, e3 12 (§179 와 같음).
+- 업로드 스크립트 패치 /home/user/dl/z/t204/drivelog_148.patch (drivelog_141.patch 를 적용한 drivelog.sh 위에, `patch -p0`): upload 와 status 에서 기기 세그먼트 목록과 브랜치(보관 + pruned.txt)를 주행별로 대조 — 대기(기기에만 있음), 손실(0..최대 중 기기에도 브랜치에도 없음). 손실이면 경고; 기기 /data 여유가 13 % 미만(deleter 는 10 % 에서 가장 오래된 주행부터 지움)인데 가장 오래된 3 주행에 대기 세그먼트가 있으면 "곧 지워질 주행에 미업로드" 경고. upload 끝(올릴 것이 없어도)에 브랜치 루트 manifest.txt 에 주행별 한 줄(기기 세그먼트 수, 번호 범위, 대기, 손실, 그 줄이 바뀐 시각 UTC)을 기록(기기에 없는 주행의 줄은 유지). **고침(검토 1차)**: 내용이 그대로인 줄은 기존 줄(기존 시각)을 그대로 두고, 결과가 브랜치의 manifest.txt 와 바이트 단위로 같으면 push 를 생략 — 전에는 매 실행이 시각만 바뀐 새 커밋을 만들었다. 함수 단위 시험(t_manifest.sh: 가짜 목록 e3 12 손실, 대기 14, 여유 12 % 경고; 1 분 뒤 다시 써도 바이트 동일; e4 세그먼트 1 업로드 뒤에는 그 줄만 새 시각) 통과, `bash -n` 통과, 패치는 t190 사본에 `patch -p0` 로 적용되어 결과가 drivelog/drivelog.sh 와 같음. 기기에서의 실제 실행은 아직 안 됨. 남는 한계(검증자): 기기·브랜치 양쪽의 최대 번호 뒤에서 잃은 세그먼트는 보이지 않음, '가장 오래된 3 주행'은 주행 카운터 순.
+
+**(b) 크루즈 메인 깜빡임 원인**
+- 원시 로그 확인(e0 세그먼트 3, e4 세그먼트 4): 이 차의 cruiseState.available 은 MADS carstate 가 덮어쓰는 SCC_CONTROL.MainMode_ACC 이다(TCS.ACCEnable 은 깜빡임 동안 0 그대로, accFaulted 0). 0x1AA CRUISE_BUTTONS_ALT 의 버튼 필드는 두 구간 내내 0. 대신 **0x10B(ECAN, DBC 에 없음) 바이트 10 이 약 80 ms 펄스**:
+  - e0 20:14:34: 제동 중(33 km/h) 바이트 10 = 0x08 펄스 186.946 → MainMode 0 186.986 (40 ms 뒤), 0x08 펄스 188.419, 0x08 펄스 190.097 → MainMode 1·ACCMode 1 190.149.
+  - e4 17:56:51: 0x01 펄스 270.576 → ACC 켜짐 270.756; 0x08 펄스 271.503 → MainMode 0 271.552 (49 ms 뒤); 0x08 펄스 272.384 → MainMode 1·ACC 켜짐 272.434.
+  - 해석: 비트 3 은 순정 SCC 메인을 토글하는 버튼, 비트 0 은 SET 계열로 보인다 — 깜빡임은 고장이 아니라 운전자 버튼 입력과 일치. 어떤 물리 버튼인지는 다음 주행에서 소유자가 버튼을 하나씩 눌러 확인 필요.
+- 추출기 v16: btn_raw(0x1AA 버튼 필드가 바뀐 프레임; 바이트 3–6 의 흐르는 값은 무시), btn_10b(0x10B 바이트 10 변화), avail_drop(cruise_avail 하강마다 직전 0x1AA 프레임·1 s 안 버튼 여부·1 s 안 마지막 0x10B 펄스 시각과 값), buttons 에 0x1AA 버튼 이벤트. **고침(검토 1차)**: 0x10B 비트 3/0 은 어떤 물리 버튼인지 확인되지 않았으므로 buttons 에 넣지 않는다(btn_10b·avail_drop 에만; 후보 대응 8 mainCruise / 9 setCruise 는 `b10b_events(btn_10b)` 로 따로 볼 수 있음) — buttons 를 세는 분석이 가설을 실제 누름으로 세어 앞으로의 메인 꺼짐·MADS 꺼짐을 운전자 탓으로 잘못 돌리지 않게. 또 0x1AA 프레임이 없는 로그에서는 carState 버튼 이벤트를 그대로 둔다(전에는 0x10B 만 있으면 0x1AA 형식의 carState 이벤트가 사라졌다). e0 세그먼트 3(검증자 v15/v16 비교에서 buttons 0 → 6 행은 모두 0x10B 에서 온 것, 0x1AA 는 1 행·모두 0): 이제 buttons 는 v15 와 같은 0 행이고 avail_drop 의 t_10b 186.946 값 8 은 그대로(원시 로그는 디스크 정리로 다시 뽑지 않음; 같은 경우를 test_phase148 test_extractor_10b_pulses 가 확인).
+- 장치: carstate `_cruise_avail_log` — available 하강 때 cloudlog 한 줄(SCC MainMode_ACC·ACCMode·VSetDis, TCS ACCEnable·ACC_REQ·DriverBraking, 이번 업데이트의 0x1AA 프레임들과 최근 8 샘플), 복귀 때 꺼진 프레임 수. **고침(검토 1차)**: 하강 줄은 1 s(100 프레임)에 하나, 복귀 줄은 기록된 하강 뒤에만 — 전에는 복귀 줄에 한도가 없어 available 이 떨리면 초당 최대 약 50 줄이 될 수 있었다. 건너뛴 하강은 개수만 세고 서식 계산(SCC/TCS/vl_all 읽기)도 하지 않음. 그래서 떨려도 1 s 에 최대 두 줄. 기록만, available·MADS 규칙 그대로. 0x10B 는 파서에 없어 장치 로그에는 없음(추출기로 봄). 킬 `CRUISE_AVAIL_DROP_LOG = False`.
+
+### 3. Lane Lines Lost 표시 유지 2 초
+
+selfdrived `LANE_DROPOUT_HAND_HOLD_S` 1.0 → 2.0 s. 표시만(controlsd 래치·laneDropout·조향 그대로), HOD 입력 없음. 기록된 'Lane Lines Lost' 시작 58 개(93–e4) 재판정: 1 s 규칙으로 숨는 47, 2 s 규칙 52 — 새로 숨는 5 개는 모두 누름 1.02–1.86 s 뒤(b1 1835.5, ce 1549.3, e1 1428.2·1428.9 = 07:58:20–21, e3 1808.0 = 08:14:18). 누름 2 s 밖이고 토크 120 Nm 미만(손 뗌)인 알림 6 개는 그대로 표시.
+
+### 4. 로그 정리
+
+| 항목 | 변경 | 비고 |
+|---|---|---|
+| Phase 130 carStateSP.fcamLane*, controlsState.laneOneSide* (원시 rlog 는 줄지 않음 — capnp 구조체는 고정 크기; zstd 압축 뒤 약 1.3 kB/s 이하만, 검증자 합성 추정) | 쓰지 않음: card `FCAM_LANES_LOG = False`, controlsd `LANE_ONESIDE_LOG = False`(계산도 안 함, NaN 도 안 씀) | ECAN 0x1B5 파싱(`FCAM_LINES_PARSE`)은 남김 — 끈 게이트 옵션이 다시 쓸 수 있게. 추출기 fcam_l/fcam_r 은 원시 CAN 그대로; 쓰이지 않은 os_el/os_er 은 NaN. 둘 다 True 로 복원 |
+| Phase 131 mdpsZeroOffset* | 값 또는 유효 여부가 바뀐 프레임과 **10 초마다**(card `MDPS_ZERO_LOG_ON_CHANGE`, `MDPS_ZERO_LOG_REFRESH_FRAMES = 1000`) 기록 | 학습 그대로. 추출기 v16 이 마지막 기록값을 유지. 10 초 재기록(검토 1차 제안, 소유자 허용 '낮은 빈도'): 중앙값은 손 뗌·직선·정지 구간에서만 바뀌어 한 세그먼트에 기록이 없을 수 있었음 — 이제 세그먼트 하나만 뽑아도, 첫 세그먼트를 잃은 주행이나 qlog(1/10) 에서도 값이 남음(여전히 매 프레임의 1/1000). 킬 False = 매 프레임 |
+| encoderd 200 ms 대기(Phase 141 log-6) | 삭제 — encoderd.cc 를 상류 코드로 | 효과 없음(§179). clang++ -std=c++17 -Wall -Werror 구문 검사 통과 |
+| manager.py 실행 프로세스 목록(3.28 kB/s 원본, logMessage 약 88 %) | 바뀔 때만 print·cloudlog.debug | **이번 정리의 실제 절감은 대부분 이것.** 킬 `RUNNING_LOG_ON_CHANGE = False` |
+| 유지 | 2 s 내구 플러시, steerGuardFlags, escModeSta, steerCmdGapDeg·steerFlags·laneDropout, carStateSP 플래그, carControlSP 포크 필드, hardwared·proclogd 변경, 포크 cloudlog 줄 | §179 5.2 유지 권고 |
+
+### 5. 시험
+
+- phase_tests/test_phase148.py (30 건): 상수·누름 판정 불변, 킬 = HEAD digest(c7161cc04 에서 만든 값), 버팀 중 이득 오름 0·감쇠·바닥, 120 Nm 아래 해제 뒤 0.04/프레임 복귀와 그 뒤 모든 출력 동일, **해제 모드 스위치**(경사: 짧은 꼬리·계단 없음 / 즉시: 놓는 프레임부터 모든 출력 HEAD 와 동일·계단), **비 상태 경사 ≤ Phase 133 속도**, 각도 불변, 같은 쪽 밀기·140 Nm·0.2° 요청·EPS 누름은 걸리지 않음, HOD 0 은 시작만 늦추고 HOD 혼자는 걸지 않음, 무작위 6 개(낮추기만, 손 뒤 1 s 안), **무작위 4 개 × 두 해제 모드: 이득 ≤ 동결 없을 때, 각도·Phase 145 플래그 동일**, **복제본은 동결을 돌리지 않음·수렴 비교 제외 목록**, 조향 꺼짐 초기화, **결합 순서(Phase 145 가드·비 상한 뒤, 메시지 직전, 그 사이 이득 변경 없음)**, 차선 소실 2 s, 로그 정리(130·131 **10 초 재기록 포함**·encoderd·manager·유지 항목), 크루즈 하강 로그(한 줄·**떨림 때 복귀 줄 없음·건너뛴 하강은 서식 계산 안 함**·간격 뒤 다시 기록·기록만), 추출기 v16(0x1AA·**0x10B 는 buttons 에 넣지 않음·0x1AA 없으면 carState 이벤트 유지**·avail_drop·영점 유지·NaN), seg_check.
+- 이전 시험 수정: 104 이후 HEAD digest 시험(108·114·127·133×2·144·145)에 `HOLD_CLIMB_FREEZE=False` 추가; 99·105 의 "HOD 는 제어기 밖" 시험을 동결 시작 한 곳만 허용하도록; 130(LANE_ONESIDE_LOG 출하값 False, 기작 시험은 켜서), 134(2.0 s), 141(log-6 삭제 확인), 147·75(추출기 v16).
+- phase_tests 전체: **2029 통과** (suite5.log, 12 분). opendbc 안전 시험(test_hyundai, test_hyundai_canfd, test_hyundai_canfd_i6n) 3709 통과(safety5.log). opendbc car/hyundai 시험: 지문 2 건 실패(test_canfd_ecu_whitelist, test_fuzzy_excluded_platforms) — HEAD 에서도 같음, 나머지 통과. encoderd.cc 는 이번 라운드에 바뀌지 않음(1차: clang++ -std=c++17 -Wall -Werror 구문 검사 통과, Phase 141 이전 파일과 바이트 동일).
+
+### 6. 검토 1차 반영 요약
+
+| 지적 | 처리 |
+|---|---|
+| 놓은 뒤 0.93 s 꼬리가 '손 뗀 프레임 그대로'와 다름 | 경사 유지(계단 방지) + `HOLD_CLIMB_RELEASE_RAMP` 스위치 추가, 두 모드를 72 주행 재생으로 비교해 1 절 첫머리에 소유자 확인 요청으로 명시. CHANGELOG·STEERING_RULES 행·§9 킬 행에도 같은 문구 |
+| 보고서의 틀린 사실 4 건 | 손 뗀 프레임 '그대로' 행 고침; 복제본 플래그 차이는 이제 0(결합 위치 변경 뒤; 1차의 498 프레임은 작동 비트 17·묶음 비트 482 였음); 킬은 1차 검증자가 72 주행 전부 확인, 이번 라운드는 4 주행 재확인; Phase 130 절감은 압축 뒤에만(≤ ~1.3 kB/s), 실제 절감은 manager 목록 — card.py 주석도 고침 |
+| 크루즈 복귀 줄 한도 없음 | 기록된 하강 뒤에만 복귀 줄, 건너뛴 하강은 서식 계산 안 함 |
+| 0x10B 를 buttons 에 넣음 | 뺌(btn_10b·avail_drop 에만), 0x1AA 없는 로그는 carState 이벤트 유지 |
+| 매니페스트 매 실행 새 커밋 | 바뀐 줄만 새 시각, 같으면 push 생략 |
+| values.py 주석 첫 문장 모순 | 고침 |
+| 영점 기록 세그먼트 단독성(선택) | 10 초마다 재기록 추가 |
+| (이번에 찾은 것) 즉시 해제 시 HEAD 보다 높은 13 프레임 | 동결을 마지막 최솟값으로 옮기고 복제본에서 끔 → 두 모드 모두 0 |
+
+### 7. 파일
+
+- /home/user/dl/z/t204/patch.diff (전체 diff), drivelog_148.patch, drivelog/ (패치 전후 drivelog.sh, t_manifest.sh 함수 시험)
+- 2차 재생: rl/job.sh·jobk.sh (vf/rpv.py = rp204 로 이 트리 실행), rl/ana148b.py·ana148b.json (기준 vf/h2_*.npz = 본 트리 c7161cc04 재생, 1차 검증자), cmp/cmp148b.py·cmp148b_{0,1}.json·agg148b.py (1차 지표로 다시 계산). 재생 결과 npz 는 디스크 절약을 위해 지움(다시 만들려면 rl/job.sh)
+- 1차: rp/rp204.py, cmp/cmp148.py·cmp148.json·agg148.txt·examples.txt, verify.md (1차 독립 검증)
+- seg/seg_check.txt, ld/ld148.py·ld148.txt (차선 소실 재판정), suite5.log, safety5.log
+
+
+## §181 기기 연산 분포·코어 활용·응답 지연 위험과 재배치 조언 (t205)
+
+조언만 담았다. 코드 수정·커밋·푸시는 없다. 기준 코드는 h2 `c7161cc04`, 측정 대상은 빌드 `ff111de1b` (Phase 145)의 df–e4 전 구간 231개 세그먼트다. 비교군은 Phase 141/145 이전 빌드인 ce·d1 (75개 세그먼트, `de85c8697` / `d381c6915`)이다. 각 루트의 첫 60 s는 제외했다. Phase 148 (t204: hold-climb freeze, 로그 정리)의 영향은 코드를 읽어 반영했고, 주행으로 측정하지는 않았다.
+
+산출물 (`/home/user/dl/z/t205/`, 364 KB)
+- `measure/`: `tables.txt`, `<route>.json`, `chain_<route>.json`, `stale_*.json`, `supp.txt`, 스크립트 `measure.py`, `chain.py`, `stale.py`, `phase2.py`, `supp.py`
+- `analyse/`: `notes.txt`, 스크립트 `core5.py`, `stale_why.py`
+- `adv/scripts/`: 교차 검증용 `chk.py`, `ccgap.py`, `proc.py`
+
+원시 rlog는 e4/30, e1/20, ce/20, e3/8, e0/15만 받았고 분석 후 삭제했다.
+
+### 1. 플랫폼과 스케줄링 (코드 기준, 교차 검증 완료)
+
+- **CPU.** 4+4 구조다. 코어 0–3은 LITTLE, 4–7은 big이다. governor는 `performance`이고 두 클러스터 모두 1689.6 MHz로 상한이 고정되어 있다.
+- **GPU.** 710 MHz 고정, `force_clk_on`.
+- **열 정책.** big 코어는 powersave(오프로드)일 때만 내린다. 주행 중 thermal status는 계속 0이었고 최고 69 °C였다. 측정 주행은 겨울 외기였으므로 여름 여유는 측정되지 않았다.
+- **IRQ.** 기본 마스크 0xf. kgsl → 7, 카메라 → 6, SPI → 3, vidc·i2c·터치·디스플레이 → 1.
+
+| 코어 | 프로세스 (스케줄링) |
+|---|---|
+| 0–2 (풀) | manager {0,1,2}. FIFO 5: python locationd, paramsd, lagd, torqued, calibrationd, dmonitoringd, mapd_manager, native `locationd_llk` (affinity 없이 {0,1,2} 상속). SCHED_OTHER: ui (nice +5), loggerd, uploader, athena/sunnylink, hardwared, ubloxd/pigeond, mapd 바이너리 |
+| 1 | 추가로 sensord (FIFO 1) |
+| 2 | 추가로 proclogd (nice 10, 고정) |
+| 3 | pandad (FIFO 54), encoderd (FIFO 52) |
+| 4 | **card, controlsd: 둘 다 FIFO 53이라 서로 선점 불가** |
+| 5 | selfdrived (FIFO 53), plannerd·radard (FIFO 51) |
+| 6 | camerad 단독 (RT 아님) |
+| 7 | modeld_tinygrad (FIFO 54), dmonitoringmodeld (FIFO 5) |
+
+보정 사항
+- `common/realtime.py`의 `Priority` 주석은 낡았다. 주석은 pandad 55, modeld 55, camerad 54이지만 실제는 54, 54, RT 아님이다. 동작에는 영향이 없다.
+- 코어 4·5에는 AGNOS 시스템 데몬도 SCHED_OTHER로 올라가 있다. 4에는 adsprpcd, agetty, 5에는 NetworkManager, rsyslogd, systemd-resolved, udev, dbus, `/usr/comma` 파이썬 스크립트, manager 런처 프로세스가 있다. 각각 0.4 % 미만이고 FIFO가 선점하므로 타이밍 영향은 없다.
+
+### 2. 측정 결과
+
+#### 2.1 프로세스별 CPU (단일 코어 대비 %, 평균)
+
+| 프로세스 | 값 |
+|---|---|
+| pandad | 55 |
+| card | 50–52 (건조), **57–58 (클론 동작, e3/e4)**, e4 2 s 창 p99 68 / 최대 74 |
+| ui | 38 |
+| python locationd | 36 |
+| selfdrived | 26 |
+| loggerd | 23 |
+| controlsd | 21–23 |
+| modeld | 22 |
+| locationd_llk | 11–15 |
+| dmonitoringmodeld | 14 |
+| sensord | 11 |
+| 그 외 | 10 이하 |
+
+빌드 간 차이는 card의 클론 비용 +7–8 포인트뿐이다. 나머지 프로세스와 온도·메모리는 이전 빌드와 같다. 메모리는 61–63 % 사용, 최소 가용 1.35 GB였다.
+
+#### 2.2 코어별 사용률 (procLog, 2 s 창 기준 평균 / p95 / 최대)
+
+| 코어 | 값 |
+|---|---|
+| 0–2 | 약 70 / 74 / 80 |
+| 3 | 68 / 72 / 75 |
+| **4** | 건조 72–75 / 78–81 / 82–88. **우천·클론(e3, e4) 79 / 88 / 95** |
+| 5 | 38 / 44 / 52 |
+| 6 | 신뢰 불가. 카운터가 약 1 %로 나오지만 camerad 프로세스 혼자 6.4 %다. 거의 유휴인 것은 맞다. |
+| 7 | 33 / 51 / 54 |
+
+- iowait는 0.04–0.13 %로, 이전 빌드(0.2–0.3 %)보다 낮다.
+- `gpuUsagePercent`는 모든 루트에서 0이다. 지표가 깨져 있어 GPU 부하는 측정하지 못했다.
+
+#### 2.3 루프 주기 (p99, ms)
+
+| 메시지 | p99 | 비고 |
+|---|---|---|
+| can | 15.7 | |
+| carState | 16.5 | >20 ms 2.4–4.4 /10⁴ (이전과 동일) |
+| sendcan | 16.3–16.9 | |
+| selfdriveState | 16.8 | |
+| controlsState | 18.6 | 아래 2.5 참고 |
+| modelV2 | 53.1 | 실행 시간 p50 24 ms, p99 26.7 ms. 프레임 드롭 0 |
+| longitudinalPlan | 55 | |
+| ui | – | 12–13 fps (목표 20 fps), 프레임 최대 215–300 ms. 이전 빌드와 동일 |
+
+미해결로 남아 있던 120 ms 정체는 어느 루트에서도 재현되지 않았다. e3의 60 s 공백은 세그먼트 12가 빠진 것이지 정체가 아니다.
+
+#### 2.4 핵심 발견: 코어 4 결합 (원시 로그로 재계산해 확인)
+
+card는 carState를 publish한 뒤 `CI.apply`(CarController와 Phase 145 클론)를 실행하고 sendcan을 보낸다. controlsd는 selfdriveState에 깨어나지만, 같은 코어에 같은 FIFO 53이라 card가 코어를 놓을 때까지 실행하지 못한다.
+
+| 상태 | apply 평균 / p99 (ms) | stale 프레임 |
+|---|---|---|
+| 클론 없음 | 1.9–2.2 / 2.4–2.65 | 0.05–0.29 % |
+| 클론 1개 | 2.9–3.3 / 3.7–4.0 | 0.19–0.79 % |
+| 클론 2개 | **3.87 / 4.99** | **1.91 %** |
+
+stale 프레임은 새 carControl이 없어 10 ms 전 명령으로 액추에이션한 프레임이다.
+
+- e4/30 (우천, 클론 상시 동작): controlsd는 100 % 프레임에서 card에 막혔고, 평균 1.11 ms / p99 1.88 ms를 기다렸다. carState→carControl은 p50 5.52 / p99 8.30 ms, stale 0.47 %.
+- e0/15 (건조, 클론 없음): 막힘 46 %, 평균 대기 0.08 ms, stale 0.05 %.
+- 이전 빌드의 apply는 2.0 / 2.5 ms였다.
+- stale은 pandad가 늦게 보낸 `can` 직후의 따라잡기 프레임(carState 주기 4.5–6 ms)에서만 생긴다. 이때 card가 apply(a) → state_update(b) → apply(b)를 연달아 실행하면서 controlsd를 밀어낸다.
+- 클론은 주기 누락(miss)의 원인이 아니다. 누락 시점의 클론 상태는 기저 비율과 같았다. 클론이 만드는 것은 프레임 안 지연이고, 그것이 stale로 나타난다.
+
+보정 사항
+- card는 `state_update`의 `sm.update(0)`(carState publish 약 0.1 ms 전)에서 carControl을 읽는다. 따라서 carControl 이후의 명목 여유는 약 5.8 ms다. 이전 초안의 2.7 ms는 틀렸다. stale 정의와 비율은 carOutput 기준으로 계산해도 0.472 %로 같다.
+
+#### 2.5 누락의 원인
+
+- carState·sendcan·selfdriveState의 20 ms 초과 간격은 93–100 %가 pandaStates와 겹친다(우연이면 약 25 %). 모두 pandaStates 24–25 ms 뒤에 끝난다.
+- 원인은 pandad의 10 Hz 프레임(get_state, get_can_state 3회, heartbeat, safety config)과, 그 위에 겹치는 2 Hz 프레임(send_peripheral_state, 팬)이다. upstream 동작이고, 발생률은 이전 빌드와 같다.
+- 20 Hz peripheral 처리는 팬·IR 값이 바뀌거나 약 5 s마다만 SPI를 보낸다. 상시 부하가 아니다.
+- controlsState 20 ms 초과(53–62 /10⁴)는 대부분 액추에이션 누락이 아니다. e4/30에서 carState 20 ms 초과는 0건인데 carControl은 52.5 /10⁴였고, 그중 24/31은 carState 한 주기 안의 간격이었다. 긴 pandad 프레임(18–19 ms)에 체인 지연 변동 약 2 ms가 더해진 것이다. **조향 KPI로는 stale 비율과 막힘 비율을 쓴다.**
+- 상관이 없는 것: loggerd 2 s flush, procLog, modelV2, longitudinalPlan, llk, uiDebug, iowait. 누락이 있는 창과 없는 창의 CPU 사용률 차이는 1 포인트 미만이다.
+
+### 3. 위험 (중요도 순)
+
+1. **R-a 코어 4 기아 (조향).** card와 controlsd가 10 ms마다 약 8 ms를 쓰고, 클론이 돌면 stale이 최대 1.91 %까지 오른다. Phase 148의 hold-climb freeze는 `create_canfd_msgs` 안에 있어(t204 `carcontroller.py:775`) 클론도 같은 비용을 낸다. 클론 2개면 3배다. Phase 148 로그 정리(fcamLane·laneOneSide 제거, mdpsZeroOffset은 바뀔 때만 기록)가 일부 상쇄한다.
+2. **R-b pandad 정렬 프레임 (조향, upstream).** 20 ms 초과의 근원이다. 빈도는 2.4–4.4 /10⁴로 매우 드물고, 재검증한 두 세그먼트에서는 0건이었다.
+3. **R-c 풀 코어 {0,1,2} 약 70 % (UI).** 약 50 %가 FIFO 5 상주 부하라 UI가 12–13 fps에 머문다. 조향과는 무관하고 경고 표시가 늦어진다.
+4. **문제없음.** GC(RT 프로세스는 gc 비활성, 1.04 h 동안 RSS 일정: card 72 MB, controlsd 82 MB), GIL(params 스레드 10 Hz), 디스크 I/O, 열.
+
+### 4. 권고 (비용 대비 효익 순)
+
+판정 기준: 조향 응답을 늦출 수 있는 변경은 탈락이다.
+
+**R1. controlsd를 코어 5로 옮긴다 (FIFO 53 유지). 최우선.**
+- 변경: `controlsd.py`의 `config_realtime_process(4, …)` → `(5, …)`, 한 줄.
+- 조향: 빨라진다. card의 sendcan 경로는 그대로이고, controlsd가 card의 apply를 기다리지 않게 된다.
+- 기대 효과 (시뮬레이션)
+  - carState→carControl p50 5.52→4.56 ms, p99 8.3→7.7 ms
+  - stale 0.12–1.91 % → 0.00–0.02 %
+  - 코어 4 사용률 약 79→57 %, 코어 5 약 38→63 %
+- 잔여 위험
+  - selfdrived와 같은 FIFO 53이다. 따라잡기 프레임에서 selfdrived(b)가 controlsd(a) 뒤에서 **최대 4–5 ms** 기다릴 수 있다. 이전 초안의 1.8 ms를 정정한다. 이미 옛 명령이 나간 프레임에서만 생기므로 순효과는 이득이다.
+  - plannerd·radard(FIFO 51)가 10 ms마다 2–5 ms 더 선점된다. 50 ms 예산 안이다.
+  - card와 controlsd를 같은 코어에 두는 배치는 upstream이 오래 써 온 배치다. 새 배치가 검증되지 않은 쪽이므로 한 번의 주행으로 확인하고, 문제가 있으면 한 줄로 되돌린다.
+- 공수: 0.5 h + 주행 1회.
+- 검증 (`chain.py`, `stale.py`)
+  - stale < 0.05 %, 막힘 비율 ≈ 0 %
+  - 클론 동작 중에도 selfdriveState→carControl 약 1.8–2.0 ms
+  - 코어 5 p95 < 80 %
+  - longitudinalPlan·radarState p99 변화 없음
+
+**R4. 클론 비용 절감. 조건부: R1 후에도 stale > 0.05 %일 때만.**
+- 실제 비용은 `_p145_run`(CS 복사와 패킹을 포함한 `create_canfd_msgs` 전체)이다. `_p145_same`은 첫 불일치에서 반환하고, 우천 중(dry 클론 상시 동작)에는 호출되지도 않으므로 절감 대상이 아니다.
+- 유효한 방안은 클론용 pack-free 모드뿐이다. 기대 효과는 클론 2개 apply 3.87 → 약 3.0 ms (추정).
+- 클론을 sendcan 뒤로 미루는 것은 GF_BOUND 때문에 1프레임 지연이 생기므로 불가하다.
+- 위험: 중간. 클론 출력이 비트 단위로 같아야 하며 test_phase145와 replay로 증명해야 한다.
+- 공수: 3–5 h.
+
+**R3. `locationd_llk`를 FIFO 5에서 SCHED_OTHER로. 선택.**
+- mapd 바이너리는 이미 SCHED_OTHER이고 mapd_manager는 0.4 %라, 대상은 llk(약 11 %)뿐이다.
+- 조향 영향은 없다. 다만 llk → mapd → LastGPSPosition 경로를 plannerd의 `smart_cruise_control/map_controller.py`가 읽으므로, 맵 기반 종방향 기능을 쓰면 영향이 있다.
+- CFS에서 nice 0인 llk는 nice +5인 UI보다 가중치가 크다(1024 대 335). 그래서 llk에 nice ≥ 5도 함께 주지 않으면 UI fps 개선은 거의 없다.
+- 공수: 0.5 h. 검증: uiDebug fps, liveLocationKalman p99.
+
+**R2. pandad SPI 분산. 보류 (하지 않음 권장).**
+- safety heartbeat 프로세스(네이티브, 기기에서 재빌드)를 건드려 2.4–4.4 /10⁴짜리 사건을 고치는 일이다.
+- 한다면 가장 위험이 낮은 것은 2 Hz `send_peripheral_state`만 10 Hz 위상에서 떼는 것(예: `frame%50==25`), 또는 10 Hz `get_state` 결과를 재사용하는 것이다.
+- heartbeat와 safety config의 주기는 그대로 유지한다. 기대 효과는 측정되지 않았다.
+
+**하지 말 것**
+- card와 controlsd의 우선순위를 코어 4 안에서 나누는 것: sendcan이 늦어진다.
+- FIFO 5 보조 프로세스를 코어 6·7로 옮기는 것: camerad·modeld 입력 경로가 위험해진다.
+- 주파수 상한 상향: 여름 열 데이터가 없다.
+- llk 제거: mapd가 깨진다.
+- pandad, card, modeld의 코어 이동이나 RT 우선순위 변경: 데이터 근거가 없다.
+- 열 정책 변경.
+
+### 5. 모니터링
+
+- **M1.** `gpuUsagePercent` 수정. `gpu_busy_percentage`를 읽거나 total=0을 처리한다. 원인은 `gpubusy`가 "0 0"을 돌려주는 것으로 추정하지만 기기에서 확인하지 않았다. 0.5 h.
+- **M2/M5.** 주행 후 표준 점검으로 `chain.py`와 `stale.py`를 돌려 stale 비율과 막힘 비율을 본다. 런타임 로깅이 필요 없어 Phase 148 로그 정리 방향과 맞는다. controlsState 20 ms 초과 지표는 KPI로 쓰지 않는다.
+- **M3.** 여름에 cpuTempC > 75 °C와 thermal status를 관찰한다.
+- **M4.** route별 card·controlsd RSS 추이를 본다.
+- **M6.** 코어 6의 per-core 사용률은 무시한다.
+
+**권장 순서:** R1 → 검증 주행 → (stale > 0.05 %이면) R4. R3는 선택, R2는 보류.

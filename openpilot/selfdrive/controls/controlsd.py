@@ -437,7 +437,10 @@ MODEL_NONFINITE_STATE_RESET = True
 # and stay) by the flag's weight - 0 at once while latched, back to 1 over 1.5 s - and holds the lane-centre learning
 # states while latched (the model's lines are the wrong ones). Removes authority only. Kill: LANE_ONESIDE_LOG = False
 # (no flag computed, fields False / NaN); LANE_ONESIDE_GATE = False (shipped).
-LANE_ONESIDE_LOG = True
+# Phase 148 (report §179 5.2 / §180): log cleanup - the flag is not computed and controlsState.laneOneSide* are not written
+# (unused since 12-07; the route extractor reads the factory lines from the raw 0x1B5, fcam_l / fcam_r). card.py no longer
+# writes carStateSP.fcamLane* either (card.py FCAM_LANES_LOG). To bring Phase 130 back set both True (the gate needs both).
+LANE_ONESIDE_LOG = False
 LANE_ONESIDE_GATE = False
 # Phase 105 (report 140): no learning while a hand is on the wheel. Of the lateral states only two LEARN from where the
 # car is: the lane-centre integral (_lc_i, Phase 77) and the Phase 83 'usual spot' average (_lc_usual). Both ran on with a
@@ -1480,8 +1483,7 @@ class Controls(ControlsExt):
     if LANE_ONESIDE_LOG and _os is not None:
       cs.laneOneSide = bool(_os.latched)
       cs.laneOneSideErrLeftM, cs.laneOneSideErrRightM = float(_os.err_l), float(_os.err_r)
-    else:
-      cs.laneOneSideErrLeftM = cs.laneOneSideErrRightM = float('nan')
+    # (Phase 148: with LANE_ONESIDE_LOG off nothing is written - the fields keep the schema defaults False / 0 / 0)
     cs.longControlState = self.LoC.long_control_state
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)

@@ -25,7 +25,7 @@ def feed(h, seq):
 
 def test_shipped_values():
   assert ev.LANE_DROPOUT_NO_HANDS_TEXT is True
-  assert sd.LANE_DROPOUT_HAND_SUPPRESS is True and sd.LANE_DROPOUT_HAND_NM == 120.0 and sd.LANE_DROPOUT_HAND_HOLD_S == 1.0
+  assert sd.LANE_DROPOUT_HAND_SUPPRESS is True and sd.LANE_DROPOUT_HAND_NM == 120.0 and sd.LANE_DROPOUT_HAND_HOLD_S == 2.0   # Phase 148: 1.0 -> 2.0
 
 
 def test_text_has_no_hands_wording():
@@ -54,7 +54,7 @@ def test_hand_torque_and_press_window():
   out = feed(h, [(False, 50.0)] * 10 + [(False, 119.9)] * 5 + [(False, 120.0)] + [(False, -130.0)] + [(False, 0.0)] * 5)
   assert not any(out[:15]) and out[15] and out[16] and not any(out[17:])   # torque counts only while it is there
   out = feed(h, [(True, 400.0)] * 3 + [(False, 0.0)] * (n + 20))
-  assert all(out[:3 + n - 1]) and not any(out[3 + n + 1:])                  # a press keeps it 1 s
+  assert all(out[:3 + n - 1]) and not any(out[3 + n + 1:])                  # a press keeps it LANE_DROPOUT_HAND_HOLD_S
   assert not any(feed(h, [(False, float('nan'))] * 5))                      # no torque reading: not a hand
 
 

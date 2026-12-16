@@ -108,7 +108,7 @@ SF_HAND_GAP = 1 << 29            # opendbc hyundai carcontroller.py SF_HAND_GAP 
 # LANE_DROPOUT_HAND_SUPPRESS = False.
 LANE_DROPOUT_HAND_SUPPRESS = True
 LANE_DROPOUT_HAND_NM = 120.0     # the car controller's strict raw-torque level (FAST_RETURN_NM / LC_HOLD_TURN_STRICT_NM)
-LANE_DROPOUT_HAND_HOLD_S = 1.0
+LANE_DROPOUT_HAND_HOLD_S = 2.0      # Phase 148 (report §179 8.5 / §180): 1.0 -> 2.0 s (e1 07:58:20, e3 08:14:18 prompts 1.3 s after a press)
 # Phase 146 (report §178, upstream v1.0 dc87154): file reads can block for 100+ ms when the disk is busy (Phase 141 log-1
 # fdatasyncs rlog/qlog every 2 s, ~10 % free space), so the two per-frame Params reads of the 100 Hz loop (UsbGpuLoading /
 # UsbGpuActive, upstream ChestnutLoading / ChestnutActive) move to params_thread (10 Hz); update_events uses the cached

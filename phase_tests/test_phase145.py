@@ -34,7 +34,7 @@ KPH = 1 / 3.6
 # sha256 of _trace() on HEAD 0ee01d084 (main tree 3bcc7235b): defaults / with FAST_RETURN_ARM_LAT_ONLY = False
 HEAD_DIGEST = "39e2bea9d4c89d83ecbe2c0b5f95852889f936164bcb85b6d79f755bfa3c088b"
 HEAD_DIGEST_ARM_OFF = "ee9e82f47c9c6f592bcb2693dec30a787e535244a23e413abb71424c970bb153"
-KILL = dict(P138_SHADOW=False, RAIN_DRY_SHADOW=False, RAIN_LATCH=True)
+KILL = dict(P138_SHADOW=False, RAIN_DRY_SHADOW=False, RAIN_LATCH=True, HOLD_CLIMB_FREEZE=False)   # (Phase 148 later)
 
 
 def src(rel):

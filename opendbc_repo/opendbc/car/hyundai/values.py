@@ -828,6 +828,18 @@ class CarControllerParams:
   # (carstate.ccnc_162_stale) and logged once per episode. Log only, no control change. Kill: CCNC_162_STALE_LOG = False.
   CCNC_162_STALE_LOG          = True
   CCNC_162_STALE_NS           = int(0.5e9)
+  # Phase 148 (report §179 8.4 / §180, A3: e0 20:14:34 3.2 s, e4 17:56:51 0.9 s): the cruise main "blip" (cruiseState.
+  # available fell while driving, MADS / ACC dropped) could not be explained: the route extracts had no button events.
+  # On a falling edge of cruiseState.available (CAN FD; on this car SCC_CONTROL.MainMode_ACC, set by the MADS carstate
+  # update - not TCS.ACCEnable, which stayed 0 through the e0 blip) carstate logs (carlog -> cloudlog, one line)
+  # SCC_CONTROL MainMode_ACC / ACCMode / VSetDis, TCS ACCEnable / ACC_REQ / DriverBraking and the raw CRUISE_BUTTONS_ALT
+  # frames of the same update (CRUISE_BUTTONS, ADAPTIVE / NORMAL_CRUISE_MAIN_BTN, LDA_BTN, COUNTER of every frame, and
+  # the last 8 button samples), and one line when it comes back (with the frames it was off; only after a falling edge
+  # that was logged). At most one falling-edge line per CRUISE_AVAIL_DROP_LOG_GAP_FRAMES (the rest are counted, not
+  # formatted). LOG ONLY: available, the MADS rule 'main off = steering off' and every control path unchanged.
+  # Kill: CRUISE_AVAIL_DROP_LOG = False.
+  CRUISE_AVAIL_DROP_LOG          = True
+  CRUISE_AVAIL_DROP_LOG_GAP_FRAMES = 100
   # Phase 99 (t143): read the car's capacitive hands-on detection, HOD_FD_01_200ms (0x208, ECAN, 200 ms) HOD_Dir_Status
   # (0 hands off, 1 / 2 touch soft / strong, 3 / 4 grip soft / strong, 7 invalid), into CarState.hod_state (-1 = not
   # parsed / not received for HOD_STALE_NS). INPUT ONLY: nothing transmits, fakes or answers it, it never gates canValid
@@ -1259,6 +1271,38 @@ class CarControllerParams:
   # authority. Kill: RAIN_DRY_SHADOW = False (= rain mode as Phase 37a / 133, no clone).
   RAIN_DRY_SHADOW        = True
   RAIN_DRY_TAIL_FRAMES   = 6000
+  # Phase 148 (report §179 8.1 / §180, t204): a hand HOLDING against op below the press threshold. df-e4: sustained
+  # 150-349 Nm opposing holds (no EPS flag, op's wire >= 1 deg the other way, gain >= 0.3) 87-350 s/h, 161 episodes of
+  # >= 0.5 s, gain median 0.46-0.59 during them, 26 % grew into a >= 350 Nm press within 1 s; the gain still ROSE during
+  # the hold 39-145 s/h (no SHOVE / HEAVY / DRVPR flag ever stands there). Freeze: once raw |torque| >= HOLD_CLIMB_NM
+  # has pushed against sign(op's request - wheel) (the normal wire, before the Phase 106 fade) for HOLD_CLIMB_FRAMES
+  # frames in a row with no EPS press flag (HOD 0 = the car reads hands off: HOLD_CLIMB_FRAMES_HOD0 instead; HOD only
+  # stretches the onset, it never starts or ends a freeze), the
+  # message gain may not rise above the gain sent on the frame before (the cap follows the gain down, never up: no rise
+  # for as long as the hold lasts); after HOLD_CLIMB_DECAY_FRAMES of the freeze the
+  # cap falls at HOLD_CLIMB_DECAY_RATE / frame to HOLD_CLIMB_FLOOR (never raised to it). Release: raw |torque| below
+  # HOLD_CLIMB_RELEASE_NM (= FAST_RETURN_NM, a let-go) or lateral / wire off; then the cap climbs back at the 37a rise
+  # cap, in rain no faster than the Phase 133 rate (no step). A cap on the message gain only, the final min (after the
+  # Phase 145 guards and the Phase 133 rain limit, whose state runs as without it; the Phase 145 clones do not run it):
+  # never more authority; press thresholds 350 / 280 / 5 and every phase machine untouched. Kill: HOLD_CLIMB_FREEZE =
+  # False (= Phase 147 exactly).
+  # HOLD_CLIMB_RELEASE_RAMP (owner decision pending, §180 1): the climb-back after a let-go runs in hands-off frames -
+  # a deliberate deviation from 'hands-off frames untouched': for up to 0.91 s after a let-go the message gain is below
+  # the gain without the freeze (72 routes, 19.8 h: 22,672 frames, median short 0.124, at most 0.93; 7.0 s short by more
+  # than 0.5; 9,437 of the frames in rain, where the ramp is no faster than the Phase 133 rate). Chosen so the gain does
+  # not step up on the let-go frame (the yank Phase 28 / 35b guard against): with False the cap is dropped on the
+  # let-go frame and hands-off frames equal the gain without the freeze, but 781 of 5,192 let-go frames step up by more
+  # than 0.3 (204 by more than 0.5, at most 0.97; without the freeze at most 0.128).
+  HOLD_CLIMB_FREEZE       = True
+  HOLD_CLIMB_RELEASE_RAMP = True
+  HOLD_CLIMB_NM           = 150.0
+  HOLD_CLIMB_RELEASE_NM   = 120.0
+  HOLD_CLIMB_FRAMES       = 10       # 0.1 s
+  HOLD_CLIMB_FRAMES_HOD0  = 30       # 0.3 s while the capacitive HOD reads 0 (hands off)
+  HOLD_CLIMB_MIN_DEG      = 0.5      # |wire - wheel| below this: no direction to oppose (the run restarts)
+  HOLD_CLIMB_DECAY_FRAMES = 50       # 0.5 s
+  HOLD_CLIMB_DECAY_RATE   = 0.008    # / frame
+  HOLD_CLIMB_FLOOR        = 0.3
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s

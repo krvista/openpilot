@@ -26,6 +26,9 @@ from openpilot.common.basedir import BASEDIR
 from openpilot.sunnypilot.system.params_migration import run_migration
 
 BUILD_FAILED_MARKER = os.path.join(BASEDIR, ".build_failed")   # Phase 141 (power-2): written by build.py
+# i6n Phase 148 (report §179 5.2 / §180): manager_thread prints / cloudlogs the running-process list only when it changed
+# (every 0.5 s loop before: 3.28 kB/s raw, ~88 % of the logMessage bytes). Kill: False (every loop, as upstream).
+RUNNING_LOG_ON_CHANGE = True
 
 
 def manager_init() -> None:
@@ -159,6 +162,7 @@ def manager_thread() -> None:
 
   started_prev = False
   ignition_prev = False
+  running_prev = None   # Phase 148: the process list last printed / logged
 
   while True:
     sm.update(1000)
@@ -193,8 +197,11 @@ def manager_thread() -> None:
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
                        for p in managed_processes.values() if p.proc)
-    print(running)
-    cloudlog.debug(running)
+    # i6n Phase 148 (report §179 5.2 / §180): the list only when it changed (it was 3.28 kB/s of logMessage, ~88 %)
+    if not RUNNING_LOG_ON_CHANGE or running != running_prev:
+      print(running)
+      cloudlog.debug(running)
+      running_prev = running
 
     # send managerState
     msg = messaging.new_message('managerState', valid=True)

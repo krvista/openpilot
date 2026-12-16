@@ -29,6 +29,15 @@ from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_ca
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
+# i6n Phase 148 (report §179 5.2 / §180): log cleanup. FCAM_LANES_LOG: carStateSP.fcamLane* (Phase 130, with
+# controlsState.laneOneSide*) not written; True brings them back (with controlsd LANE_ONESIDE_LOG, the Phase 130 flag).
+# capnp structs are fixed size, so this does not shrink the raw rlog; only the compressed size gains (<= ~1.3 kB/s).
+# MDPS_ZERO_LOG_ON_CHANGE: carStateSP.mdpsZeroOffset* (Phase 131) only on the frames where the offset or its validity
+# changed, and again every MDPS_ZERO_LOG_REFRESH_FRAMES (10 s at 100 Hz, so each segment carries the value) - the other
+# frames read 0 / 0 / False; the route extractor holds the last written value; False = every frame.
+FCAM_LANES_LOG = False
+MDPS_ZERO_LOG_ON_CHANGE = True
+MDPS_ZERO_LOG_REFRESH_FRAMES = 1000
 
 EventName = log.OnroadEvent.EventName
 
@@ -114,6 +123,8 @@ class Car:
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
+    self._mz_logged = None   # Phase 148: the (offset, valid) last written to carStateSP.mdpsZeroOffset*
+    self._mz_age = 0         # Phase 148: carState frames since that write
 
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
@@ -261,14 +272,21 @@ class Car:
     # i6n Phase 128: a soft push toward the blinker side at the carState rate, for the desire helper (20 Hz)
     CS_SP.laneChangeSoftPush = self.lc_soft_push.update(bool(CS.leftBlinker), bool(CS.rightBlinker), float(CS.steeringTorque))
     # i6n Phase 130: the factory camera's lane lines (input only; qualities -1 = unknown), read by controlsd for its
-    # log-only one-sided mismatch flag
-    _fl, _fr, _ql, _qr = getattr(self.CI.CS, 'fcam_lines', (0.0, 0.0, -1, -1))
-    CS_SP.fcamLaneLeftM, CS_SP.fcamLaneRightM = float(_fl), float(_fr)
-    CS_SP.fcamLaneQualLeft, CS_SP.fcamLaneQualRight = max(-1, min(7, int(_ql))), max(-1, min(7, int(_qr)))
-    # i6n Phase 131: the MDPS zero offset learned this ignition (log only)
+    # log-only one-sided mismatch flag. Phase 148: not written (FCAM_LANES_LOG; the route extractor reads the raw 0x1B5)
+    if FCAM_LANES_LOG:
+      _fl, _fr, _ql, _qr = getattr(self.CI.CS, 'fcam_lines', (0.0, 0.0, -1, -1))
+      CS_SP.fcamLaneLeftM, CS_SP.fcamLaneRightM = float(_fl), float(_fr)
+      CS_SP.fcamLaneQualLeft, CS_SP.fcamLaneQualRight = max(-1, min(7, int(_ql))), max(-1, min(7, int(_qr)))
+    # i6n Phase 131: the MDPS zero offset learned this ignition (log only). Phase 148: written only on the frames where
+    # the offset or its validity changed, and every MDPS_ZERO_LOG_REFRESH_FRAMES (MDPS_ZERO_LOG_ON_CHANGE; the learning
+    # itself is unchanged)
     _b, _n, _ok = getattr(self.CI.CS, 'mdps_zero', (0.0, 0, False))
-    CS_SP.mdpsZeroOffsetDeg, CS_SP.mdpsZeroOffsetN = float(_b), max(0, min(int(_n), 2 ** 32 - 1))
-    CS_SP.mdpsZeroOffsetValid = bool(_ok)
+    _mz = (float(_b), bool(_ok))
+    self._mz_age = getattr(self, "_mz_age", 0) + 1
+    if not MDPS_ZERO_LOG_ON_CHANGE or _mz != getattr(self, "_mz_logged", None) or self._mz_age >= MDPS_ZERO_LOG_REFRESH_FRAMES:
+      self._mz_logged, self._mz_age = _mz, 0
+      CS_SP.mdpsZeroOffsetDeg, CS_SP.mdpsZeroOffsetN = float(_b), max(0, min(int(_n), 2 ** 32 - 1))
+      CS_SP.mdpsZeroOffsetValid = bool(_ok)
     # i6n Phase 142 (ui-6): the rain-mode weight of the last control step, for the UI droplet (display only)
     _rw = float(getattr(self.CI.CC, 'rain_w', 0.0) or 0.0)
     CS_SP.rainWeight = min(1.0, max(0.0, _rw)) if math.isfinite(_rw) else 0.0

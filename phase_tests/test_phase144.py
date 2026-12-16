@@ -70,6 +70,7 @@ def test_shipped():
 
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CURVE_YIELD", False)
+  monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
   assert scenario_trace() == HEAD_DIGEST
 
 

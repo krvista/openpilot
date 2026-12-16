@@ -115,11 +115,13 @@ def test_shipped_values():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0          # 350 / 280 unchanged
 
 
-def test_dry_bit_identical_to_head():
+def test_dry_bit_identical_to_head(monkeypatch):
+  monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
   assert digest(False) == HEAD_DIGEST_DRY
 
 
-def test_kill_switch_identical_to_head_in_rain():
+def test_kill_switch_identical_to_head_in_rain(monkeypatch):
+  monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
   assert digest(True, on=False) == HEAD_DIGEST_RAIN
 
 

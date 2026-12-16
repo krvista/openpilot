@@ -165,7 +165,7 @@ def gate_run(trace, hold=10):
 
 def test_shipped_values():
   assert P.FCAM_LINES_PARSE is True and P.FCAM_LINES_STALE_NS == int(0.5e9)
-  assert cd.LANE_ONESIDE_LOG is True and cd.LANE_ONESIDE_GATE is False
+  assert cd.LANE_ONESIDE_LOG is False and cd.LANE_ONESIDE_GATE is False   # Phase 148: log cleanup (was True)
   assert (lo.BAD_M, lo.GOOD_M, lo.ON_S, lo.RELEASE_S, lo.FCAM_Q_MIN, lo.FCAM_ABS_M) == (0.4, 0.15, 0.3, 1.5, 2, (0.3, 1.99))
 
 
@@ -285,12 +285,13 @@ def test_needs_the_full_on_time_and_releases_slowly():
 
 
 # ------------------------------------------------------------------ controlsd: log only as shipped, the gate when on
-def ctl(gate, fcam, n=700, migrate_at=300):
+def ctl(gate, fcam, n=700, migrate_at=300, log=True):
   """the car in a straight lane; from `migrate_at` the model's left line lies 0.6 m outside (std 0.6) while the
   factory camera keeps both lines (fcam False: the factory camera unknown). Per frame: (curvature, angle, latched,
   err_l)."""
-  keep = cd.LANE_ONESIDE_GATE, cd.LEARN_FREEZE_HANDS
+  keep = cd.LANE_ONESIDE_GATE, cd.LEARN_FREEZE_HANDS, cd.LANE_ONESIDE_LOG
   cd.LANE_ONESIDE_GATE = gate
+  cd.LANE_ONESIDE_LOG = log    # Phase 148 ships it off (log cleanup): the Phase 130 mechanism is tested switched on
   try:
     s = H.mk_controls(); cs = s.sm['carState']; cs.vEgo = 25.0
     s.get_fcam_lines = (lambda sm: (-1.8, 1.8, 3, 3)) if fcam else (lambda sm: (0.0, 0.0, -1, -1))
@@ -308,7 +309,7 @@ def ctl(gate, fcam, n=700, migrate_at=300):
                   g.err_l if g is not None else float('nan')))
     return out
   finally:
-    cd.LANE_ONESIDE_GATE, cd.LEARN_FREEZE_HANDS = keep
+    cd.LANE_ONESIDE_GATE, cd.LEARN_FREEZE_HANDS, cd.LANE_ONESIDE_LOG = keep
 
 
 def test_shipped_steering_is_bit_identical_with_and_without_the_flag():
@@ -340,10 +341,5 @@ def test_publish_fields(monkeypatch):
 
 
 def test_log_kill_switch():
-  keep = cd.LANE_ONESIDE_LOG
-  cd.LANE_ONESIDE_LOG = False
-  try:
-    out = ctl(False, True)
-    assert not any(o[2] for o in out) and math.isnan(out[-1][3])
-  finally:
-    cd.LANE_ONESIDE_LOG = keep
+  out = ctl(False, True, log=False)   # (Phase 148: also the shipped value)
+  assert not any(o[2] for o in out) and math.isnan(out[-1][3])

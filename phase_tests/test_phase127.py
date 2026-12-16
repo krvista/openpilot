@@ -132,6 +132,7 @@ def arms(rows):
 
 def test_kill_switch_is_head(monkeypatch):
   monkeypatch.setattr(P, "VM_REJECT_ANCHOR", False)  # Phase 140 (later)
+  monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
   assert digest(on=False) == HEAD_DIGEST
 
 

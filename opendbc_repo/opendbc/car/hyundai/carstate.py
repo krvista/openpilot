@@ -96,6 +96,12 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.hod_state = -1
     # Phase 117: drive-mode ESC state (ICSC_02.DMIC_EscModSta; 2 = normal, 5 = N2), -1 = unknown. Input only.
     self.esc_mode = -1
+    # Phase 148: cruiseState.available falling-edge log (values.py CRUISE_AVAIL_DROP_LOG); log only
+    self.cruise_avail_prev = None
+    self.cruise_avail_off_frames = 0
+    self.cruise_avail_log_age = 10**6
+    self.cruise_avail_log_skipped = 0
+    self.cruise_avail_drop_logged = False   # the last falling edge was logged (its 'back' line is due)
     # Phase 130: factory-camera lane lines (left y, right y, left quality, right quality); qualities -1 = unknown. Input only.
     self.fcam_lines = (0.0, 0.0, -1, -1)
     # Phase 131: MDPS zero offset b against the steering-angle sensor, learned this ignition (log only)
@@ -480,6 +486,11 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     if self.CP.openpilotLongitudinalControl:
       ret.cruiseState.available = self.get_main_cruise(ret)
 
+    # Phase 148 (values.py CRUISE_AVAIL_DROP_LOG): after the final value (here SCC_CONTROL.MainMode_ACC, MADS update_mads_canfd)
+    if CarControllerParams.CRUISE_AVAIL_DROP_LOG:
+      self._cruise_avail_log(cp_cam if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else cp, cp,
+                             bool(ret.cruiseState.available))
+
     if (self.CP.flags & HyundaiFlags.CCNC) and (self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT):
       ccnc_162 = cp.vl["CCNC_0x162"]
       self.fault_lfa = int(ccnc_162["FAULT_LFA"])
@@ -505,6 +516,51 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     ret.blockPcmEnable = not self.recent_button_interaction()
 
     return ret, ret_sp
+
+  def _cruise_avail_log(self, cp_scc, cp, avail: bool) -> None:
+    """Phase 148 (values.py CRUISE_AVAIL_DROP_LOG): one carlog line on a falling edge of cruiseState.available (on this
+    car SCC_CONTROL.MainMode_ACC, set by the MADS update) with the SCC_CONTROL / TCS values and the raw
+    CRUISE_BUTTONS_ALT frames of this update, and one when it comes back - only after a falling edge that was logged.
+    Falling edges within CRUISE_AVAIL_DROP_LOG_GAP_FRAMES of the last logged one are only counted (nothing formatted).
+    Log only."""
+    P = CarControllerParams
+    self.cruise_avail_log_age = min(self.cruise_avail_log_age + 1, 10**6)
+    prev, self.cruise_avail_prev = self.cruise_avail_prev, avail
+    off_frames = self.cruise_avail_off_frames
+    self.cruise_avail_off_frames = 0 if avail else min(off_frames + 1, 10**6)   # frames off, this one included
+    if prev is None or avail == prev:
+      return
+    if not avail:
+      if self.cruise_avail_log_age < P.CRUISE_AVAIL_DROP_LOG_GAP_FRAMES:
+        self.cruise_avail_log_skipped += 1
+        self.cruise_avail_drop_logged = False
+        return
+      self.cruise_avail_log_age = 0
+      self.cruise_avail_drop_logged = True
+    elif not self.cruise_avail_drop_logged:
+      return   # the matching falling edge was not logged: no 'back' line either
+    else:
+      self.cruise_avail_drop_logged = False
+    name = self.cruise_btns_msg_canfd
+    try:
+      tcs = cp.vl["TCS"]
+      tcs_s = f"ACCEnable={int(tcs['ACCEnable'])} ACC_REQ={int(tcs.get('ACC_REQ', -1))} DriverBraking={int(tcs.get('DriverBraking', -1))}"
+      scc = cp_scc.vl.get("SCC_CONTROL", {}) if hasattr(cp_scc.vl, "get") else cp_scc.vl["SCC_CONTROL"]
+      tcs_s = (f"SCC MainMode_ACC={int(scc.get('MainMode_ACC', -1))} ACCMode={int(scc.get('ACCMode', -1))} " +
+               f"VSetDis={scc.get('VSetDis', -1)}; TCS {tcs_s}")
+      va = cp.vl_all.get(name, {}) if hasattr(cp.vl_all, "get") else cp.vl_all[name]
+      sigs = [k for k in ("COUNTER", "CRUISE_BUTTONS", "ADAPTIVE_CRUISE_MAIN_BTN", "NORMAL_CRUISE_MAIN_BTN", "LDA_BTN") if k in va]
+      frames = [",".join(f"{k}={int(va[k][i])}" for k in sigs) for i in range(min((len(va[k]) for k in sigs), default=0))]
+      last = cp.vl.get(name, {}) if hasattr(cp.vl, "get") else cp.vl[name]
+      last_s = ",".join(f"{k}={int(last[k])}" for k in sigs if k in last)
+    except Exception as e:   # never let a log line break carstate
+      tcs_s, frames, last_s = f"unreadable ({e})", [], ""
+    if not avail:
+      carlog.warning(f"i6n: cruise available fell: {tcs_s}; {name} frames this update [{'; '.join(frames)}] last {last_s}; " +
+                     f"main {list(self.main_buttons)} cruise {list(self.cruise_buttons)} (skipped {self.cruise_avail_log_skipped})")
+      self.cruise_avail_log_skipped = 0
+    else:
+      carlog.warning(f"i6n: cruise available back after {off_frames} frames: {tcs_s}; {name} frames [{'; '.join(frames)}]")
 
   @staticmethod
   def read_hod_state(cp, ts_ref: int) -> int:

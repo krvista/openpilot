@@ -137,7 +137,7 @@ def test_car_controller_hand_flags():
 def test_hand_flags_are_output_only_and_hod_stays_out_of_the_controller():
   src = open(os.path.join(ROOT, "opendbc_repo/opendbc/car/hyundai/carcontroller.py")).read()
   assert src.count("self.hand_flags") == 2                              # init + the one assignment: nothing reads it
-  assert "hod_state" not in src
+  assert src.count("hod_state") == 1   # Phase 148: only the hold-freeze onset (an auxiliary input to a lowering cap)
   card = open(os.path.join(ROOT, "openpilot/selfdrive/car/card.py")).read()
   assert "CS_SP.handFlags" in card and "'hod_state'" in card
   ctl = open(os.path.join(ROOT, "openpilot/selfdrive/controls/controlsd.py")).read()

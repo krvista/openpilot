@@ -98,6 +98,28 @@ Saved (carState-rate grid, T relative to the first log message):
   (bus 1, ~10 Hz, 24 bytes): wipe_park = byte 4 bit 2 (1 wiper parked, 0 while the arm moves, ~1.0 s per stroke),
   wipe_auto = byte 5 bit 1 (the AUTO wipe-request pulse), rain_lvl = byte 3 (rain-sensor level: non-zero only in AUTO
   with rain, 0 in dry AUTO and in LOW / HIGH / OFF); all -1 before the first frame, sample-and-held on the grid.
+  v16 (12-17, t204 Phase 148, report §180): buttons now also come from the raw CCNC button frames CRUISE_BUTTONS_ALT
+  (0x1AA = 426, ECAN, bus 1 preferred): CRUISE_BUTTONS (byte 4 bits 4-6: 1 res/accel -> type 3, 2 set/decel -> 4, 3 gap ->
+  11, 4 cancel -> 5), ADAPTIVE_CRUISE_MAIN_BTN (byte 4 bit 2 -> 8 mainCruise), NORMAL_CRUISE_MAIN_BTN (byte 5 bit 1 -> 7
+  altButton2), LDA_BTN (byte 4 bit 7 -> 6 lkas), one press / release row per edge (the df-e4 extracts had none: this car's
+  carState.buttonEvents stayed empty). With 0x1AA frames in the log, those types come from them and carState supplies
+  only the others (blinkers, the camera's LFA button); without them, carState as before. btn_raw = rows (t, src,
+  counter, cruise_btn, main_adaptive, main_normal, lda, byte3, byte4, byte5, byte6, byte7) for the first 0x1AA frame and
+  every frame in which one of the four button fields changed (bytes 3-6 also carry running values), t route-relative.
+  btn_10b = rows (t, byte 10, byte 11, byte 12) of 0x10B (ECAN bus 1, not in the DBC) on every change of byte 10 (byte
+  11 reads 0x20): on this car the cruise buttons that act show there - 0x1AA stayed all 0 through both blips (bit 3: the
+  main toggle?, an ~80 ms pulse 30-50 ms before SCC_CONTROL.MainMode_ACC fell in e0 20:14:34 / e4 17:56:51 and again
+  before it came back; bit 0: set?, before ACC engaged). Which physical buttons these are is unconfirmed, so they stay
+  out of buttons (b10b_events / B10B_TYPES are the candidate mapping, not used for buttons). avail_drop =
+  rows (t_edge, t_frame, cruise_btn, main_adaptive, main_normal, lda, byte3, byte4, byte5, pressed_1s, t_10b,
+  byte10_10b) for every falling edge of cruise_avail: the last 0x1AA frame at or before the edge (t_frame -1 / fields
+  -1 without one), whether any 0x1AA button bit was set in the second before, and the last 0x10B byte-10 pulse in the
+  second before the edge (up to 20 ms after; -1 / 0 none). The device logs SCC / TCS / 0x1AA at the edge (carstate
+  CRUISE_AVAIL_DROP_LOG, logMessage
+  'i6n: cruise available fell'). Phase 148 log cleanup: os_flag / os_el / os_er read False / NaN / NaN when the build no
+  longer writes them (controlsState.laneOneSide* all at the schema defaults); mdps_b / mdps_b_n / mdps_b_ok hold the
+  last written value (the build writes carStateSP.mdpsZeroOffset* only when the offset or its validity changes; a frame
+  with all three at the defaults is 'not written').
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -111,7 +133,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 15
+VERSION = 16
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -134,6 +156,54 @@ def parse_mdps(dd):
 def _sbits(d, start, size):
   v = (int.from_bytes(d, "little") >> start) & ((1 << size) - 1)
   return v - (1 << size) if v & (1 << (size - 1)) else v
+
+
+def parse_buttons_alt(dd):
+  """v16: CRUISE_BUTTONS_ALT (0x1AA): CRUISE_BUTTONS (bits 36-38), ADAPTIVE_CRUISE_MAIN_BTN (34), NORMAL_CRUISE_MAIN_BTN
+  (41), LDA_BTN (39)."""
+  return (dd[4] >> 4) & 7, (dd[4] >> 2) & 1, (dd[5] >> 1) & 1, (dd[4] >> 7) & 1
+
+
+# v16: CRUISE_BUTTONS value -> car.capnp ButtonEvent.Type (3 accelCruise, 4 decelCruise, 11 gapAdjustCruise, 5 cancel)
+BTN_CRUISE_TYPE = {1: 3, 2: 4, 3: 11, 4: 5}
+BTN_RAW_TYPES = (3, 4, 5, 6, 7, 8, 11)   # the types the 0x1AA frames supply (6: LDA_BTN)
+
+
+def raw_button_events(rows):
+  """v16: btn_raw rows -> (t, type, pressed) events, one per edge of each button."""
+  ev, prev = [], (0, 0, 0, 0)
+  for r in rows:
+    t, cb, ma, mn, lda = r[0], int(r[3]), int(r[4]), int(r[5]), int(r[6])
+    if cb != prev[0]:
+      if prev[0] in BTN_CRUISE_TYPE:
+        ev.append((t, BTN_CRUISE_TYPE[prev[0]], False))
+      if cb in BTN_CRUISE_TYPE:
+        ev.append((t, BTN_CRUISE_TYPE[cb], True))
+    for v, pv, typ in ((ma, prev[1], 8), (mn, prev[2], 7), (lda, prev[3], 6)):
+      if v != pv:
+        ev.append((t, typ, bool(v)))
+    prev = (cb, ma, mn, lda)
+  return ev
+
+
+# v16: 0x10B (ECAN bus 1, not in the DBC) byte 10 bits -> ButtonEvent.Type. e0 12-14 20:14:34 and e4 12-16 17:56:51 (the
+# cruise-main blips): a ~80 ms pulse of bit 3 came 30-50 ms before SCC_CONTROL.MainMode_ACC went 0 and again before it
+# came back (with ACC on), bit 0 30-180 ms before ACC engaged; 0x1AA stayed all 0. Candidate mapping (UNCONFIRMED until
+# the owner presses each button on a drive, so not written to buttons): bit 3 -> 8 (mainCruise: the button that toggled
+# the factory SCC main), bit 0 -> 9 (setCruise). For analyses that want it explicitly: b10b_events(btn_10b rows).
+B10B_TYPES = {3: 8, 0: 9}
+
+
+def b10b_events(rows):
+  """v16: 0x10B byte 10 rows (t, byte10, byte11, byte12) -> (t, type, pressed) per edge of bits 3 and 0."""
+  ev, prev = [], 0
+  for r in rows:
+    t, b = r[0], int(r[1])
+    for bit, typ in B10B_TYPES.items():
+      if (b ^ prev) >> bit & 1:
+        ev.append((t, typ, bool(b >> bit & 1)))
+    prev = b
+  return ev
 
 
 def parse_fcam(dd):
@@ -239,10 +309,31 @@ class Extractor:
     self.hod = []   # v10
     self.wiper = []   # v12
     self.wip3d7 = []  # v15
+    self.btn_raw = []; self.btn_last = None; self.btn_bus1 = False   # v16
+    self.b10b = []; self.b10b_last = None   # v16: 0x10B byte 10 (the cruise buttons that act on this car)
+    self.mz_last = (0.0, 0, False)   # v16: the last written mdpsZeroOffset*
     self.model = parse_model_params({}); self.models = []   # v13
     self.passive = False
     self.events = []; self.prev_ev = set()
     self.t0 = None; self.commit = ""
+
+  def _btn_frame(self, t, src, dd):
+    """v16: one CRUISE_BUTTONS_ALT frame -> btn_raw when a button field changed (the first frame too). Bytes 3-6 carry
+    running values (byte 4 bits 0-1 count 0-3 every frame, byte 6 creeps up; e0 12-14), so only the decoded buttons
+    decide; the row keeps the raw bytes 3-7."""
+    b = parse_buttons_alt(dd)
+    if self.btn_last is not None and b == self.btn_last:
+      return
+    self.btn_last = b
+    self.btn_raw.append((t - self.t0, src, dd[2], *b, *[dd[i] if len(dd) > i else -1 for i in range(3, 8)]))
+
+  def _mz(self, x):
+    """v16: carStateSP.mdpsZeroOffset* - all three at the defaults = not written this frame (Phase 148 writes them only
+    on a change): the last written value."""
+    v = (getattr(x, "mdpsZeroOffsetDeg", 0.0), getattr(x, "mdpsZeroOffsetN", 0), getattr(x, "mdpsZeroOffsetValid", False))
+    if v != (0.0, 0, False):
+      self.mz_last = v
+    return self.mz_last
 
   def feed(self, m):
     w = m.which(); t = m.logMonoTime * 1e-9
@@ -263,14 +354,15 @@ class Extractor:
       self.cc.append((t, c.latActive, c.actuators.steeringAngleDeg, c.actuators.accel))
     elif w == "controlsState":
       x = m.controlsState
+      _os = (getattr(x, "laneOneSide", False), getattr(x, "laneOneSideErrLeftM", 0.0), getattr(x, "laneOneSideErrRightM", 0.0))
+      if not _os[0] and _os[1] == 0.0 and _os[2] == 0.0:
+        _os = (False, float("nan"), float("nan"))   # v16: not written (Phase 148 log cleanup / older logs)
       self.ct.append((t, x.desiredCurvature, x.curvature, getattr(x, "steerCmdGapDeg", 0.0), getattr(x, "steerFlags", 0),
-                      getattr(x, "laneOneSide", False), getattr(x, "laneOneSideErrLeftM", 0.0),
-                      getattr(x, "laneOneSideErrRightM", 0.0)))   # v11
+                      *_os))   # v11
     elif w == "carStateSP":
       self.sp.append((t, getattr(m.carStateSP, "steerFlags", 0), getattr(m.carStateSP, "gatewayFlags", 0),
                       getattr(m.carStateSP, "lateralControlPaused", False), getattr(m.carStateSP, "lateralPausedReason", 0),
-                      getattr(m.carStateSP, "mdpsZeroOffsetDeg", 0.0), getattr(m.carStateSP, "mdpsZeroOffsetN", 0),
-                      getattr(m.carStateSP, "mdpsZeroOffsetValid", False),   # v11
+                      *self._mz(m.carStateSP),   # v11; v16: the last written value
                       getattr(m.carStateSP, "rainWeight", 0.0), getattr(m.carStateSP, "rainActive", False)))   # v14
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1)))
@@ -402,6 +494,14 @@ class Extractor:
           self.wiper.append((t, c.dat[18] & 1, c.dat[18], c.dat[2], c.dat[18] & 3))   # v14: + byte 18, byte 2; v15: + lever
         elif c.address == 0x3D7 and c.src == 1 and len(c.dat) >= 6:   # v15 wiper activity / rain sensor
           self.wip3d7.append((t, (c.dat[4] >> 2) & 1, (c.dat[5] >> 1) & 1, c.dat[3]))
+        elif c.address == 0x10B and c.src == 1 and len(c.dat) >= 12:   # v16 (undocumented, byte 10 = button pulses)
+          if c.dat[10] != self.b10b_last:
+            self.b10b_last = c.dat[10]
+            self.b10b.append((t - self.t0, c.dat[10], c.dat[11], c.dat[12] if len(c.dat) > 12 else -1))
+        elif c.address == 0x1AA and c.src in (0, 1) and len(c.dat) >= 8:   # v16 CRUISE_BUTTONS_ALT
+          if c.src == 1 or not self.btn_bus1:
+            self.btn_bus1 = self.btn_bus1 or c.src == 1
+            self._btn_frame(t, c.src, bytes(c.dat))
       if nrej:
         self.rj.append((t, nrej))
     elif w == "sendcan":
@@ -410,6 +510,34 @@ class Extractor:
           self.wr.append((t, *parse_lkas_alt(bytes(c.dat))[:4]))
         elif c.address == 866 and len(c.dat) >= 8:
           self.lnt.append((t, c.dat[7] & 3, (c.dat[7] >> 4) & 3))
+
+  def _buttons(self):
+    """v16: carState.buttonEvents, with the 0x1AA types taken from the raw frames when the log has them. The 0x10B
+    pulses are not buttons here (the physical button is unconfirmed): they stay in btn_10b / avail_drop."""
+    if not self.btn_raw:
+      return np.array(self.btn, float).reshape(-1, 3)
+    ev = [b for b in self.btn if int(b[1]) not in BTN_RAW_TYPES] + raw_button_events(self.btn_raw)
+    ev.sort(key=lambda b: b[0])
+    return np.array(ev, float).reshape(-1, 3)
+
+  def _avail_drop(self, t, avail):
+    """v16: one row per cruise_avail falling edge with the last 0x1AA frame at or before it."""
+    rows = []
+    br = np.array(self.btn_raw, float).reshape(-1, 12)
+    for k in np.flatnonzero(avail[:-1] & ~avail[1:]) + 1:
+      te = float(t[k])
+      j = int(np.searchsorted(br[:, 0], te, side="right")) - 1 if len(br) else -1
+      if j >= 0:
+        win = br[(br[:, 0] > te - 1.0) & (br[:, 0] <= te)]
+        pr = float(bool(len(win) and (win[:, 3:7] != 0).any()) or bool((br[j, 3:7] != 0).any()))
+        row = [te, br[j, 0], *br[j, 3:7], *br[j, 7:10], pr]
+      else:
+        row = [te, -1.0, -1, -1, -1, -1, -1, -1, -1, 0.0]
+      # the last 0x10B byte-10 pulse (non-zero) in the second before the edge: its time and value (-1 / 0: none)
+      pul = [r for r in self.b10b if te - 1.0 < r[0] <= te + 0.02 and int(r[1]) != 0]
+      row += [pul[-1][0], pul[-1][1]] if pul else [-1.0, 0.0]
+      rows.append(tuple(row))
+    return np.array(rows, float).reshape(-1, 12)
 
   def result(self):
     CS = np.array(self.cs, float)
@@ -460,7 +588,7 @@ class Extractor:
       mads_active=res(self.mads, 3, kind="since") > 0.5, mads_available=res(self.mads, 4, kind="since") > 0.5,
       panda_ctrl=res(self.pnd, 1, -1.0, kind="since").astype(np.int64),
       panda_lat=res(self.pnd, 2, -1.0, kind="since").astype(np.int64),
-      buttons=np.array(self.btn, float).reshape(-1, 3),
+      buttons=self._buttons(),
       lead=res(self.ld, 1, kind="since") > 0.5, lead_d=res(self.ld, 2, kind="since"), lead_v=res(self.ld, 3, kind="since"),
       lat_granted=res(self.ccsp, 1, 1.0, kind="since") > 0.5, lat_reason=res(sp, 4, kind="since").astype(np.int64),
       cb_esa=res(cbm, 5, kind="since").astype(np.int64), cb_esa_gain=res(cbm, 6, kind="since"),
@@ -503,6 +631,9 @@ class Extractor:
       wipe_auto=res(self.wip3d7, 2, -1.0, kind="since").astype(np.int64),
       rain_lvl=res(self.wip3d7, 3, -1.0, kind="since").astype(np.int64),
       rain_w=res(sp, 8, kind="since"), rain_act=res(sp, 9, kind="since") > 0.5,
+      # v16
+      btn_raw=np.array(self.btn_raw, float).reshape(-1, 12), btn_10b=np.array(self.b10b, float).reshape(-1, 4),
+      avail_drop=self._avail_drop(CS[:, 0] - t0, CS[:, 15] > 0.5),
       # v11
       os_flag=res(ct, 5, kind="hold") > 0.5, os_el=res(ct, 6, kind="hold"), os_er=res(ct, 7, kind="hold"),
       mdps_b=res(sp, 5, kind="hold"), mdps_b_n=res(sp, 6, kind="hold").astype(np.int64), mdps_b_ok=res(sp, 7, kind="hold") > 0.5,
