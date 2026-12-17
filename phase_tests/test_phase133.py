@@ -164,6 +164,8 @@ def test_rain_rise_within_the_rain_cap(scen):
       # Phase 150 (later): the 0.2 s climb-back after a let-go from the hold-climb freeze (at most ~20 % below the gain
       # without it) is not slowed by the rain rate; test_phase150 checks it stays within 0.2 s and never above
       lim += (1.0 - P.HOLD_CLIMB_SCALE) * b['g'] + 0.004
+      if P.HOLD_CLIMB_SOFT_FLAT:   # Phase 152 (later): from the fixed level, max(0.04, gap / 18) per frame (test_phase152)
+        lim = max(lim, max(P.ACIGAIN_RATE_UP_CAP_V[0], 1.0 / (P.HOLD_CLIMB_RETURN_FRAMES - 2)) + 0.004 + 1e-6)
     assert b['g'] - a['g'] <= lim, (scen.__name__, a, b)
     hi_off += (ob['g'] - oa['g']) > lim
   if scen in (letgo_on_request, heavy_hand, lane_change, fast_highway):

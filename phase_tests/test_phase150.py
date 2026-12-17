@@ -17,6 +17,14 @@ from opendbc.car.hyundai import carcontroller as ccmod
 from opendbc.car.hyundai.values import CarControllerParams as P
 
 GRID = 0.004
+# sha256 of test_phase148._trace() on d3586803b (main tree, Phase 150 default = HOLD_CLIMB_SOFT_FLAT False here)
+P150_DIGEST = "7b0bdcccaa8e56bd6c248041a2892bf901ca3f66c465d60a95ccb7db12977f90"
+
+
+@pytest.fixture(autouse=True)
+def _phase150_path(monkeypatch):
+  """Phase 152: every test here runs the Phase 150 cap (HOLD_CLIMB_SOFT_FLAT = False: it tracks 0.8 x the gain)"""
+  monkeypatch.setattr(P, "HOLD_CLIMB_SOFT_FLAT", False)
 
 
 def run(sc, rain_w=None):
@@ -67,6 +75,7 @@ def test_kill_switches():
     assert _trace() == P148_DIGEST                   # Phase 148
   d = _trace()
   assert d not in (HEAD_DIGEST, P148_DIGEST)
+  assert d == P150_DIGEST                            # HOLD_CLIMB_SOFT_FLAT = False (this file's fixture) = Phase 150
 
 
 # ====================================================================== behaviour
@@ -215,4 +224,4 @@ def test_docs():
   assert "HOLD_CLIMB_SOFT" in entry and "0.2 초" in entry and "20 %" in entry
   rules = src("tools/i6nv3_bench/STEERING_RULES.md")
   assert "`HOLD_CLIMB_SOFT = False`" in rules[rules.index("## 9."):rules.index("## 10.")]
-  assert "| 148, 150 |" in rules
+  assert "| 148, 150, 152 |" in rules             # (Phase 152 added to the hold row)

@@ -193,7 +193,7 @@ _P145_OWN = frozenset(('p145_kind', 'p138_shadow', 'p138_v', 'p138_diff', 'p138_
 # aci_gain_wire: hcf_pre, the gain before the freeze, is compared in its place below; rain_lim_rate is set afresh every
 # frame).
 _P148_HCF = frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound', 'aci_gain_wire', 'rain_lim_rate',
-                       'hcf_ret'))   # (Phase 150: hcf_ret)
+                       'hcf_ret', 'hcf_flat'))   # (Phase 150: hcf_ret; Phase 152: hcf_flat)
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 _P138_DORMANT = frozenset(('fr_angle', 'fr_rate', 'fr_gain', 'fr_frames', 'fr_after_gain', 'fr_after_wire', 'fr_restarts', 'mh_gain'))
 # objects (not plain values or containers) a Phase 145 clone shares with the controller: constants and inputs, only read
@@ -786,6 +786,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                   # HOLD_CLIMB_SOFT, the 37a rise cap without)
     self.hcf_bound = False        # telemetry: the cap lowered the message gain this frame
     self.hcf_ret = 0              # Phase 150 (HOLD_CLIMB_SOFT): frames since the release (the cap's 0.2 s climb-back)
+    self.hcf_flat = None          # Phase 152 (HOLD_CLIMB_SOFT_FLAT): the fixed level set at the onset (0.8 x the gain sent
+                                  # the frame before it); None: not on / not flat
     self.hcf_pre = 0.0            # the message gain before the freeze (= aci_gain_wire without it; Phase 145 compares this)
     self.rain_lim_on = False      # the limit bound this frame
     self.rain_lim_rate = None     # Phase 148: this frame's rain climb rate (None: the limit cannot act); the freeze's ramp
@@ -1153,7 +1155,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if not P.HOLD_CLIMB_FREEZE or self.p145_kind is not None:
       return gain_tx                  # (a Phase 145 clone is the path without the freeze)
     if gain_tx is None or not active:
-      self.hcf_run, self.hcf_on, self.hcf_frames, self.hcf_cap, self.hcf_ret = 0, False, 0, None, 0
+      self.hcf_run, self.hcf_on, self.hcf_frames, self.hcf_cap, self.hcf_ret, self.hcf_flat = 0, False, 0, None, 0, None
       return gain_tx
     if P.HOLD_CLIMB_SOFT:
       return self._hold_climb_soft(gain_tx, tq_raw, err, eps_press, hod)
@@ -1194,7 +1196,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     20 % lower. While on: cap = max(HOLD_CLIMB_SCALE x gain_tx, cap - HOLD_CLIMB_DROP_RATE) from the gain sent the frame
     before the onset (it follows gain_tx up once there). Release: the cap climbs by max(0.04, gap / frames left) to
     gain_tx and is dropped when the gain is under it, HOLD_CLIMB_RETURN_FRAMES after the release frame at the latest.
-    Only min(gain_tx, cap)."""
+    Only min(gain_tx, cap). Phase 152 (HOLD_CLIMB_SOFT_FLAT): at the onset hcf_flat = HOLD_CLIMB_SCALE x the gain sent the
+    frame before; while on the cap moves down at HOLD_CLIMB_DROP_RATE to hcf_flat and never rises (the message gain still
+    follows a lower gain_tx: min(gain_tx, cap)); the release climb-back is the same, without the HOLD_CLIMB_SCALE x gain_tx
+    floor (with a fixed level that floor would step up on the let-go frame)."""
     P = CarControllerParams
     t = tq_raw if math.isfinite(tq_raw) else 0.0
     e = err if math.isfinite(err) else 0.0
@@ -1204,24 +1209,30 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     g = float(gain_tx)
     tgt = math.floor(P.HOLD_CLIMB_SCALE * g / 0.004 + 1e-6) * 0.004    # the lowest the cap goes this frame
     if self.hcf_on and a < P.HOLD_CLIMB_RELEASE_NM:
-      self.hcf_on, self.hcf_frames, self.hcf_ret = False, 0, 0
+      self.hcf_on, self.hcf_frames, self.hcf_ret, self.hcf_flat = False, 0, 0, None
       if not P.HOLD_CLIMB_RELEASE_RAMP:
-        self.hcf_cap = None           # instant release (a step of at most ~20 %)
+        self.hcf_cap = None           # instant release (a step of at most ~20 %; with the flat level more)
     elif not self.hcf_on and self.hcf_run >= (P.HOLD_CLIMB_FRAMES_HOD0 if hod == 0 else P.HOLD_CLIMB_FRAMES):
       self.hcf_on, self.hcf_frames, self.hcf_ret = True, 0, 0
       _last = math.floor(float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004
       self.hcf_cap = _last if self.hcf_cap is None else min(self.hcf_cap, _last)
+      if P.HOLD_CLIMB_SOFT_FLAT:      # Phase 152: the level is set once, from the gain sent the frame before the onset
+        self.hcf_flat = math.floor(P.HOLD_CLIMB_SCALE * float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004
     if self.hcf_on:
       self.hcf_frames = min(self.hcf_frames + 1, 10**6)
       _down = math.floor((self.hcf_cap - P.HOLD_CLIMB_DROP_RATE) / 0.004 + 1e-6) * 0.004
-      self.hcf_cap = max(tgt, _down)
+      if self.hcf_flat is not None:   # Phase 152: down to the fixed level, never up
+        self.hcf_cap = min(self.hcf_cap, max(self.hcf_flat, _down))
+      else:
+        self.hcf_cap = max(tgt, _down)
     elif self.hcf_cap is not None:
       if self.hcf_ret >= P.HOLD_CLIMB_RETURN_FRAMES or g <= self.hcf_cap + 1e-9:
         self.hcf_cap = None           # back to the gain without the freeze (0.2 s after the release at the latest)
       else:
         left = max(1, P.HOLD_CLIMB_RETURN_FRAMES - 2 - self.hcf_ret)
         step = max(P.ACIGAIN_RATE_UP_CAP_V[0], (g - self.hcf_cap) / left)
-        self.hcf_cap = min(1.0, max(tgt, math.ceil((self.hcf_cap + step) / 0.004 - 1e-6) * 0.004))
+        _lo = 0.0 if P.HOLD_CLIMB_SOFT_FLAT else tgt   # (Phase 152: no step up to 0.8 x gain_tx on the let-go)
+        self.hcf_cap = min(1.0, max(_lo, math.ceil((self.hcf_cap + step) / 0.004 - 1e-6) * 0.004))
         self.hcf_ret += 1
         if g <= self.hcf_cap + 1e-9:
           self.hcf_cap = None
@@ -3865,7 +3876,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # final min, after every other cap, the Phase 145 guard and the Phase 133 rain limit, so every one of them (and their
     # state: p138_cap, rain_lim_last) runs exactly as without it and the message gain is never above it. The Phase 145
     # clones do not run it and their convergence check reads hcf_pre (_P148_HCF). Kill: False. Phase 150
-    # (HOLD_CLIMB_SOFT): at most ~20 % below the gain without it and back to it within 0.2 s of the let-go.
+    # (HOLD_CLIMB_SOFT): at most ~20 % below the gain without it and back to it within 0.2 s of the let-go. Phase 152
+    # (HOLD_CLIMB_SOFT_FLAT): the level is fixed at the onset (0.8 x the gain sent before it) and never rises while held.
     self.hcf_pre = gain_tx if gain_tx is not None else 0.0
     gain_tx = self._hold_climb_freeze(gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active),
                                       steer_torque_safe, tx_angle - steer_angle_safe, bool(CS.out.steeringPressed),

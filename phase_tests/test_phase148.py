@@ -303,7 +303,7 @@ def test_clones_run_without_the_freeze():
   i = s.index("  def _hold_climb_freeze(")
   assert "if not P.HOLD_CLIMB_FREEZE or self.p145_kind is not None:\n      return gain_tx" in s[i:i + 2500]
   assert ccmod._P148_HCF == frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound', 'aci_gain_wire', 'rain_lim_rate',
-                                       'hcf_ret'))   # (Phase 150: hcf_ret)
+                                       'hcf_ret', 'hcf_flat'))   # (Phase 150: hcf_ret; Phase 152: hcf_flat)
   assert 'hcf_pre' not in ccmod._P148_HCF   # compared in place of aci_gain_wire (= it with the kill)
   assert "k in _P148_HCF" in s[s.index("  def _p145_same("):s.index("  def _p145_guard(")]
   cc = Sim().cc
