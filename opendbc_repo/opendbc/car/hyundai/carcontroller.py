@@ -1199,7 +1199,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     Only min(gain_tx, cap). Phase 152 (HOLD_CLIMB_SOFT_FLAT): at the onset hcf_flat = HOLD_CLIMB_SCALE x the gain sent the
     frame before; while on the cap moves down at HOLD_CLIMB_DROP_RATE to hcf_flat and never rises (the message gain still
     follows a lower gain_tx: min(gain_tx, cap)); the release climb-back is the same, without the HOLD_CLIMB_SCALE x gain_tx
-    floor (with a fixed level that floor would step up on the let-go frame)."""
+    floor (with a fixed level that floor would step up on the let-go frame). Phase 153 (HOLD_CLIMB_RATCHET, with the flat
+    level): while on, the cap also follows gain_tx down every frame (min(cap, floor(gain_tx))), so the message gain never
+    rises while the freeze is on; the release is unchanged."""
     P = CarControllerParams
     t = tq_raw if math.isfinite(tq_raw) else 0.0
     e = err if math.isfinite(err) else 0.0
@@ -1223,6 +1225,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       _down = math.floor((self.hcf_cap - P.HOLD_CLIMB_DROP_RATE) / 0.004 + 1e-6) * 0.004
       if self.hcf_flat is not None:   # Phase 152: down to the fixed level, never up
         self.hcf_cap = min(self.hcf_cap, max(self.hcf_flat, _down))
+        if P.HOLD_CLIMB_RATCHET:      # Phase 153: a lower gain becomes the new cap (the gain sent this frame)
+          self.hcf_cap = min(self.hcf_cap, math.floor(g / 0.004 + 1e-6) * 0.004)
       else:
         self.hcf_cap = max(tgt, _down)
     elif self.hcf_cap is not None:

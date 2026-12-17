@@ -1330,6 +1330,15 @@ class CarControllerParams:
   # vs the gain without the freeze is 20 % at the onset and grows while that gain rises during the hold. Kill:
   # HOLD_CLIMB_SOFT_FLAT = False (= Phase 150 exactly).
   HOLD_CLIMB_SOFT_FLAT     = True
+  # Phase 153 (report §187, t211; owner 12-17: 'when it goes lower, that becomes the new cap'). With Phase 152 the message
+  # gain followed the gain without the freeze down and back up to the fixed level, so it still rose during a hold
+  # (14.9 s/h of the climb while held, all of it such a dip and return). HOLD_CLIMB_RATCHET: while the freeze is on, every
+  # frame (also during the 0.02 / frame drop to the level) the cap also follows the gain sent this frame down: cap =
+  # min(cap, floor(gain sent)); it never rises until the release, so the message gain never rises while the freeze is
+  # on. The onset level, the drop and the release (back to the gain without the freeze within HOLD_CLIMB_RETURN_FRAMES,
+  # max(0.04, gap / frames left) per frame, not slowed by rain) are unchanged; the gap at the release can be larger.
+  # Kill: HOLD_CLIMB_RATCHET = False (= Phase 152 exactly).
+  HOLD_CLIMB_RATCHET       = True
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s
