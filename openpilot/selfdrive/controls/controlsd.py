@@ -320,7 +320,7 @@ RAIN_SLIP_GUARD = True
 # LANE_CENTER_I_TRANSFER = False, LANE_CENTER_I_HOLD = False (LANE_CENTER_I_HOLD_STOP off); LANE_CENTER_I_HAND_HEAD
 # (below) is then exactly inert (the shadow equals the integral).
 LANE_CENTER_I_CAP_FREE = 0.30e-3
-LANE_CENTER_I_CAP_WIDEN = True
+LANE_CENTER_I_CAP_WIDEN = False   # Phase 156: off with the wire compensation on (controlsd = HEAD; t216 chain check)
 # Review r1: LANE_CENTER_I_FF_B DEFAULT OFF. Under a hand the integral's output is HEAD's (LANE_CENTER_I_HAND_HEAD below),
 # but the request it adds hands off (~1 deg of wheel on e5) is still on the wire when a hand arrives - the car controller
 # chases HEAD's request at the governor rate, and nothing there knows the feed-forward part to take it off at once. The
@@ -328,7 +328,7 @@ LANE_CENTER_I_CAP_WIDEN = True
 # 8-12 % of e5 / de's 60-120 Nm frames above HEAD's force. The wire compensation (values.py MDPS_ZERO_COMP) is the form
 # of this correction that the car controller can take off under a hand. With both off, WIDEN / TRANSFER below are inert.
 LANE_CENTER_I_FF_B = False
-LANE_CENTER_I_TRANSFER = True
+LANE_CENTER_I_TRANSFER = False   # Phase 156: off with the wire compensation on (controlsd = HEAD; t216 chain check)
 # Review r2: LANE_CENTER_I_HOLD DEFAULT OFF (= HEAD: the integral resets at every lateral-off). The hold restores _lc_i
 # but not the hand shadow _lcb_ih (HEAD's integral, reset to 0 at the same lateral-off), so after a held gap the
 # hands-off output differs from HEAD's for the rest of the engagement and steps to the shadow at the next hand onset

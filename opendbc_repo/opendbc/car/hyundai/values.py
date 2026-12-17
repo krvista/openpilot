@@ -938,8 +938,11 @@ class CarControllerParams:
   # message gain - 380-590 gain dips / h on e5 / de with MDPS_ZERO_COMP_PREFADE_NM = 60; the pre-fade (35) brings that
   # back to the earlier ~60 / h but takes the shift off most hands-off frames there (35-60 Nm is 70-75 % HOD 0), leaving
   # e5 +19.3 -> +18.6 cm 20-60 s after engagement (PREFADE 60: +15.8; |b| >= 0.4 routes +5.9 -> +2.7 cm). The owner
-  # chooses: off (shipped), on with PREFADE 35 (few gain dips, small effect) or 60 (the effect, 6-10 gain dips / min).
-  MDPS_ZERO_COMP = False
+  # chooses: off, on with PREFADE 35 (few gain dips, small effect) or 60 (the effect, 6-10 gain dips / min).
+  # Phase 156 (owner 12-18: 'verified, turn it on'): ON with PREFADE 60 (the verified effect), and controlsd's
+  # LANE_CENTER_I_CAP_WIDEN / LANE_CENTER_I_TRANSFER off, so controlsd stays exactly HEAD (the chained check's
+  # 0-violation configuration; t216 cf216b row '(1) wire only').
+  MDPS_ZERO_COMP = True
   MDPS_ZERO_COMP_MAX_DEG = 1.5
   MDPS_ZERO_COMP_HYST_DEG = 0.07       # a step back toward 0
   MDPS_ZERO_COMP_HYST_OUT_DEG = 0.10   # review r1: a step away from 0 (one full grid step; b ~ 0: no 0.1 shift for 0.07)
@@ -947,7 +950,7 @@ class CarControllerParams:
   MDPS_ZERO_COMP_STEP_FRAMES = 10
   MDPS_ZERO_COMP_DOWN_DEG = 0.1        # per frame in the pre-fade band (MDPS_ZERO_COMP_PREFADE_NM .. HAND_NM)
   MDPS_ZERO_COMP_HAND_NM = 60.0        # = HAND_ON_NM: at and above it the shift a hand does not allow comes off at once
-  MDPS_ZERO_COMP_PREFADE_NM = 35.0     # review r1: the fade starts at a light touch (raw |torque|), not at 60
+  MDPS_ZERO_COMP_PREFADE_NM = 60.0     # Phase 156: = HAND_NM (no pre-fade; review r1 offered 35 = fewer gain dips, small effect)
   MDPS_ZERO_COMP_QUIET_FRAMES = 30
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0

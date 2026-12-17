@@ -32,6 +32,7 @@ import openpilot.selfdrive.controls.controlsd as cd
 P153_DIGEST = "5a2218b926f4fb205b701522634994113916d32078b84ff63d227fdefdc48542"
 # sha256 of _trace_mz() below on h2 2502518b4 (HEAD ignores CS.mdps_zero_fast; STEERING_ANGLE_2 = wheel + b as input)
 P153_MZ_DIGEST = "2514d53650e094ef2e813a636ae2e3125a5ba75fb0190979b34b7973025e4ea7"
+P156_MZ_DIGEST = "d0f7bb55c665923acad02c115d3456b4c74fc72cc51b8464159c57d2c6549dbe"   # shipped on, PREFADE 60, Phase 154 kills
 
 _MZ = [None]
 
@@ -117,36 +118,35 @@ def pair(sc, b=0.6, c=None):
 
 # ====================================================================== constants / kill switches
 def test_constants():
-  assert P.MDPS_ZERO_COMP is False                     # review r1: shipped off (see values.py)
+  assert P.MDPS_ZERO_COMP is True                      # Phase 156: shipped on (owner 12-18; review r1 had it off)
   assert P.MDPS_ZERO_FAST_LEARN is True and P.MDPS_ZERO_FAST_ACT is True
   assert P.MDPS_ZERO_COMP_MAX_DEG == 1.5 and P.MDPS_ZERO_COMP_HAND_NM == P.HAND_ON_NM == 60.0
   assert (P.MDPS_ZERO_COMP_HYST_DEG, P.MDPS_ZERO_COMP_STEP_FRAMES, P.MDPS_ZERO_COMP_DOWN_DEG) == (0.07, 10, 0.1)
   assert P.MDPS_ZERO_COMP_HYST_OUT_DEG == 0.10
-  assert P.MDPS_ZERO_COMP_PREFADE_NM == 35.0
+  assert P.MDPS_ZERO_COMP_PREFADE_NM == 60.0           # Phase 156 (review r1 default 35)
   assert P.MDPS_ZERO_FAST_ACT_W_N == (100, 600) and P.MDPS_ZERO_FAST_MIN_BLOCKS == 5
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
   assert cd.LANE_CENTER_I_CAP == 0.45e-3 and cd.LANE_CENTER_I_CAP_FREE == 0.30e-3 and cd.LANE_CENTER_KI == 0.06e-3
   assert not cd.LANE_CENTER_I_FF_B                     # review r1: shipped off (see controlsd.py)
-  assert cd.LANE_CENTER_I_TRANSFER and not cd.LANE_CENTER_I_HOLD and not cd.LANE_CENTER_I_HOLD_STOP   # review r2: off
-  assert cd.LANE_CENTER_I_CAP_WIDEN and cd.LANE_CENTER_I_HAND_HEAD
+  assert not cd.LANE_CENTER_I_TRANSFER and not cd.LANE_CENTER_I_HOLD and not cd.LANE_CENTER_I_HOLD_STOP   # review r2: off
+  assert not cd.LANE_CENTER_I_CAP_WIDEN and cd.LANE_CENTER_I_HAND_HEAD   # Phase 156: off (controlsd = HEAD)
   assert (cd.LANE_CENTER_I_HAND_NM, cd.LANE_CENTER_I_HAND_BLEND_S) == (60.0, 1.5)
   assert (cd.LANE_CENTER_I_HOLD_GAP_S, cd.LANE_CENTER_I_HOLD_MIN_KPH) == (10.0, 30.0)
 
 
 def test_kill_is_head():
   # (integrated with Phase 154: its digests are of Phase 153, so they are checked with the Phase 154 kills; Phase 154's
-  # own tests check its digest)
+  # own tests check its digest). Phase 156: shipped ON; the kill MDPS_ZERO_COMP = False = Phase 153 / 154.
   from phase_tests.test_phase153 import P153_KILL
   with cfg(**P153_KILL):
-    assert _trace() == P153_DIGEST                   # shipped (off): = Phase 153
-    assert _trace_mz() == P153_MZ_DIGEST             # shipped (off), offset fed + STEERING_ANGLE_2 offset: = HEAD
-    with cfg(MDPS_ZERO_COMP=True):
-      assert _trace() == P153_DIGEST                 # no learned offset fed: identical with the compensation on
-      assert _trace_mz() != P153_MZ_DIGEST           # the switch acts
-  with cfg(MDPS_ZERO_COMP=True):
-    on = _trace_mz()
-  off = _trace_mz()
-  assert on != off                                   # with Phase 154 too: the switch acts
+    with cfg(MDPS_ZERO_COMP=False):
+      assert _trace() == P153_DIGEST                 # kill: = Phase 153
+      assert _trace_mz() == P153_MZ_DIGEST           # kill, offset fed + STEERING_ANGLE_2 offset: = HEAD
+    assert _trace() == P153_DIGEST                   # shipped (on), no learned offset fed: identical
+    assert _trace_mz() == P156_MZ_DIGEST             # shipped (on): the switch acts
+  with cfg(MDPS_ZERO_COMP=False):
+    off = _trace_mz()
+  assert _trace_mz() != off                          # with Phase 154 too: the switch acts
 
 
 # ====================================================================== sign and hands-off behaviour
@@ -229,16 +229,17 @@ def test_strict_frames_never_more_than_head(b, cmd, wheel, tq):
 
 
 def test_prefade_band_fades_at_0p1_per_frame_and_returns_hands_off():
-  sc = sc_(cmd=3.0, wheel=1.0, tq=-45.0, start=400, length=200)       # 35-60 Nm: a light touch, the pre-fade band
-  new, ref = pair(sc, b=0.8)
-  k = np.array([r[4] for r in new])
-  assert k[399] == 8
-  assert (np.abs(np.diff(k[400:600])) <= 1).all()                     # <= 0.1 deg per frame
-  assert k[420] == 0                                                   # bus = wire + 0.8 moves AWAY from the wheel: off
-  assert (k[600:600 + P.MDPS_ZERO_COMP_QUIET_FRAMES - 1] == 0).all()   # quiet frames before the return
-  assert k[-1] == 8                                                    # back hands-off at 1 deg/s
-  new, ref = pair(sc, b=-0.8)                                          # bus = wire - 0.8 moves TOWARD it: kept
-  assert all(r[4] == -8 for r in new[399:600])
+  with cfg(MDPS_ZERO_COMP_PREFADE_NM=35.0):                           # the 35 option (Phase 156 ships 60: no band)
+    sc = sc_(cmd=3.0, wheel=1.0, tq=-45.0, start=400, length=200)       # 35-60 Nm: a light touch, the pre-fade band
+    new, ref = pair(sc, b=0.8)
+    k = np.array([r[4] for r in new])
+    assert k[399] == 8
+    assert (np.abs(np.diff(k[400:600])) <= 1).all()                     # <= 0.1 deg per frame
+    assert k[420] == 0                                                   # bus = wire + 0.8 moves AWAY from the wheel: off
+    assert (k[600:600 + P.MDPS_ZERO_COMP_QUIET_FRAMES - 1] == 0).all()   # quiet frames before the return
+    assert k[-1] == 8                                                    # back hands-off at 1 deg/s
+    new, ref = pair(sc, b=-0.8)                                          # bus = wire - 0.8 moves TOWARD it: kept
+    assert all(r[4] == -8 for r in new[399:600])
 
 
 @pytest.mark.parametrize("b,cmd,wheel,tq", [(1.0, 3.0, 1.0, -80.0), (1.0, 3.0, 1.0, 80.0), (-1.0, -2.0, 0.5, 100.0),
@@ -369,7 +370,8 @@ def test_card_publishes_every_frame():
   assert m.mdpsZeroFlags == 3 and m.wiperMode == -1
   assert "_mzf = int(getattr(self.CI.CC, 'mdps_zero_flags', 0))" in s and "CS_SP.mdpsZeroFlags = _mzf & 0xFF" in s
   cc = Sim().cc
-  assert not cc.mdps_zero_comp_on() and cc.mdps_zero_bus_deg() == 0.0   # shipped off: mdpsZeroCompDeg = Bus = 0
+  with cfg(MDPS_ZERO_COMP=False):
+    assert not cc.mdps_zero_comp_on() and cc.mdps_zero_bus_deg() == 0.0   # kill: mdpsZeroCompDeg = Bus = 0
   with cfg(MDPS_ZERO_COMP=True):
     assert cc.mdps_zero_comp_on()
     cc.mzc_bus_c = 7
@@ -433,6 +435,7 @@ def test_feed_forward_sign_and_no_double_correction(monkeypatch):
 
 
 def test_free_range_widens_opposite_to_the_b_correction(monkeypatch):
+  monkeypatch.setattr(cd, "LANE_CENTER_I_CAP_WIDEN", True)           # (Phase 156: shipped off)
   assert cd._lcb_free_bounds(ctl(), 20.0) == (-0.30e-3, 0.30e-3)       # no b: HEAD's range
   s = ctl(b=-0.5, c=-0.5)
   kd = cd._lcb_kd(s, 20.0)
@@ -449,10 +452,12 @@ def test_free_range_widens_opposite_to_the_b_correction(monkeypatch):
   assert cd._lcb_free_bounds(s, 20.0) == (-0.30e-3, 0.30e-3)
 
 
-def test_hand_output_is_heads_integral_and_blends_back():
+def test_hand_output_is_heads_integral_and_blends_back(monkeypatch):
   """review r1 major: in hand frames the integral's output equals HEAD's integral on the same inputs (the widened
   range / transfer / I_b act only hands-off); after the hand it blends back over LANE_CENTER_I_HAND_BLEND_S"""
   from phase_tests.test_phase73 import model, term
+  monkeypatch.setattr(cd, "LANE_CENTER_I_CAP_WIDEN", True)           # (Phase 156: shipped off)
+  monkeypatch.setattr(cd, "LANE_CENTER_I_TRANSFER", True)
   base = ctl(b=-0.9, c=-0.9, k=-0.9)
   s = types.SimpleNamespace(VM=base.VM, sm=base.sm)
   ref = types.SimpleNamespace()                                      # HEAD: no carStateSP
@@ -574,12 +579,13 @@ def test_shipped_controlsd_is_head_whatever_the_learner_says():
   """review r1: shipped (wire compensation and b feed-forward off) the lane-centre term is HEAD's bit for bit, with any
   learned b on carStateSP (WIDEN / TRANSFER inert: nothing corrects b outside the integral)"""
   from phase_tests.test_phase73 import model, term
-  base = ctl(b=0.9, c=0.0, k=0.0)                                    # what card.py publishes with MDPS_ZERO_COMP off
-  s = types.SimpleNamespace(VM=base.VM, sm=base.sm)
-  seq = [term(model(centre=0.3), s=s, n=400)[0] for _ in range(4)]
-  s2 = types.SimpleNamespace()
-  ref = [term(model(centre=0.3), s=s2, n=400)[0] for _ in range(4)]
-  assert seq == ref
+  for b, c, k in ((0.9, 0.0, 0.0), (0.9, 0.9, 0.9), (-0.6, -0.6, -0.3), (1.2, 1.2, 0.0)):   # off / Phase 156 on (target, bus)
+    base = ctl(b=b, c=c, k=k)                                        # what card.py publishes
+    s = types.SimpleNamespace(VM=base.VM, sm=base.sm)
+    seq = [term(model(centre=0.3), s=s, n=400)[0] for _ in range(4)]
+    s2 = types.SimpleNamespace()
+    ref = [term(model(centre=0.3), s=s2, n=400)[0] for _ in range(4)]
+    assert seq == ref, (b, c, k)
 
 
 # ====================================================================== docs

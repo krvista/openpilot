@@ -430,7 +430,12 @@ def test_first_frame_with_lateral_on_starts_at_the_wheel(params):
   sim, tx = first()
   assert tx[0] == pytest.approx(5.0, abs=0.06) and min(tx) > 4.7      # (the 0.15 deg command band)
   params.FIRST_FRAME_ANCHOR = False
-  assert first()[1][0] == pytest.approx(0.2, abs=0.11)                # the old behaviour: from 0 deg
+  _mz = params.MDPS_ZERO_COMP
+  params.MDPS_ZERO_COMP = False                                       # (Phase 156: the shift's window starts at STEERING_ANGLE_2)
+  try:
+    assert first()[1][0] == pytest.approx(0.2, abs=0.11)              # the old behaviour: from 0 deg
+  finally:
+    params.MDPS_ZERO_COMP = _mz
 
 
 def test_first_frame_starts_the_engage_taper_and_the_wire_reference():

@@ -1814,17 +1814,36 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         k1 = k0 + (1 if t_c > k0 else -1)
         self.mzc_step_age = 0
     k1 = int(_clip(k1, -lim_c, lim_c))
+    # Phase 156: a Phase 151 slip hold (rain; slip_hold = the held side, set by the rain output stage this frame) - the
+    # shift never moves the bus further out on the held side (the hold's contract: no outward motion there)
+    _sh = int(getattr(self, 'slip_hold', 0) or 0)
+    if _sh and (k1 - k0) * _sh > 0:
+      k1 = k0
     # the panda's reference: the bus angle sent last (a rejected echo / a governor resync: STEERING_ANGLE_2)
-    if (bool(getattr(CS, "tx_rejected", False)) or resync or self.mzc_bus_last_c is None) and s2_ok:
+    # Phase 156 (review): on a governor resync the panda still holds the angle really sent (it resets to the measured
+    # angle only after a rejection). The window starts from STEERING_ANGLE_2 only when the wire itself jumped there
+    # (HEAD's dry resync); when an output stage kept the wire within the window of what was sent (the Phase 151 rain
+    # slew), it stays on the bus angle sent last - centring it on STEERING_ANGLE_2 then pushed the shift far past
+    # MDPS_ZERO_COMP_MAX_DEG and the bus out of the panda window.
+    _last = self.mzc_bus_last_c
+    if bool(getattr(CS, "tx_rejected", False)) and s2_ok:
       ref = int(round(s2 * 10.0))
+    elif _last is None:
+      ref = int(round(s2 * 10.0)) if s2_ok else w_c
+    elif resync and s2_ok:
+      _jump = gov_can is None or abs(w_c - (int(_last) - k0)) > int(gov_can[0])
+      ref = int(round(s2 * 10.0)) if _jump else int(_last)
     else:
-      ref = int(self.mzc_bus_last_c) if self.mzc_bus_last_c is not None else w_c
+      ref = int(_last)
     if gov_can is not None:
       _d_c, _a_c, _ = gov_can
       wlo, whi = max(ref - _d_c, -_a_c) - w_c, min(ref + _d_c, _a_c) - w_c   # the shifts the window allows
     else:   # (TX_GOVERNOR killed: no window; the shift moves at most one 0.1 step per frame, also when a hand takes it off)
       wlo, whi = k0 - 1, k0 + 1
     k = int(_clip(k1, wlo, whi)) if wlo <= whi else 0
+    # Phase 156 (review): the shift never beyond MDPS_ZERO_COMP_MAX_DEG while the window allows it (the window wins)
+    if wlo <= whi and max(wlo, -lim_c) <= min(whi, lim_c):
+      k = int(_clip(k, max(wlo, -lim_c), min(whi, lim_c)))
     self.mzc_hand = (hand or pre) and k != k0
     bus_c = w_c + k
     self.mzc_bus_c = k
@@ -1845,7 +1864,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
             r = min(r, gn / gs)
         gain_tx = math.floor(max(gain_tx * r, 0.0) / 0.004 + 1e-6) * 0.004
       if self.mzc_gain_cap is not None:   # the climb back after a cut, never above g0 (HEAD)
-        gain_tx = min(gain_tx, min(1.0, math.floor((self.mzc_gain_cap + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004))
+        # Phase 156 (review): no rise while the hold freeze / the rain hold ratchet is on (their no-rise rule), and in
+        # rain no faster than this frame's Phase 133 rate (their state never sees this cut)
+        if bool(getattr(self, 'hcf_on', False)):
+          up = 0.0
+        else:
+          up = P.ACIGAIN_RATE_UP_CAP_V[0]
+          if getattr(self, 'rain_lim_rate', None) is not None:
+            up = min(up, float(self.rain_lim_rate))
+        gain_tx = min(gain_tx, min(1.0, math.floor((self.mzc_gain_cap + up) / 0.004 + 1e-6) * 0.004))
       self.mzc_gain_cap = gain_tx if gain_tx < g0 - 1e-6 else None
     if k == 0:
       return gain_tx, wire_tx
