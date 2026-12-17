@@ -1303,6 +1303,22 @@ class CarControllerParams:
   HOLD_CLIMB_DECAY_FRAMES = 50       # 0.5 s
   HOLD_CLIMB_DECAY_RATE   = 0.008    # / frame
   HOLD_CLIMB_FLOOR        = 0.3
+  # Phase 150 (report §184, t208; owner 12-17: 'the reduction is too strong - only about 20 %, so the driver feels it
+  # easing, and back to the original level within 0.2 s after letting go'). HOLD_CLIMB_SOFT (same onset / release
+  # conditions as above): while the freeze is on the message gain = min(gain without it, cap), the cap starting at the
+  # gain sent the frame before the onset and moving at HOLD_CLIMB_DROP_RATE / frame toward HOLD_CLIMB_SCALE x this
+  # frame's gain without the freeze (the 20 % drop takes at most 0.1 s), then tracking it (up and down: never more than
+  # 20 % + one 0.004 grid step below the gain without it, never above it); no 0.3 floor, no long decay. Release (raw
+  # |torque| < HOLD_CLIMB_RELEASE_NM): the cap climbs back by max(0.04, gap / frames left of
+  # HOLD_CLIMB_RETURN_FRAMES - 2) per frame (gap = gain without it - cap; not slowed by the Phase 133 rain rate - the
+  # step is at most 20 %), never below HOLD_CLIMB_SCALE x the gain without it, and is dropped once the gain is under
+  # it or HOLD_CLIMB_RETURN_FRAMES after the release frame at the latest: every frame later than 0.2 s after a
+  # let-go is the gain without the freeze bit for bit. Kill: HOLD_CLIMB_SOFT = False (= Phase 148 exactly: no rise,
+  # 0.3 floor, 37a climb-back).
+  HOLD_CLIMB_SOFT          = True
+  HOLD_CLIMB_SCALE         = 0.8
+  HOLD_CLIMB_DROP_RATE     = 0.02    # / frame
+  HOLD_CLIMB_RETURN_FRAMES = 20      # 0.2 s
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s

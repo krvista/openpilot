@@ -11,7 +11,10 @@
   alert  selfdrived LANE_DROPOUT_HAND_HOLD_S 1.0 -> 2.0 s (display only).
   clean  Phase 130 fields not written (card FCAM_LANES_LOG, controlsd LANE_ONESIDE_LOG), Phase 131 mdpsZeroOffset* only
          on change (card MDPS_ZERO_LOG_ON_CHANGE), encoderd 200 ms wait removed, manager process list only on change
-         (RUNNING_LOG_ON_CHANGE)."""
+         (RUNNING_LOG_ON_CHANGE).
+  Phase 150 (t208): the default is now HOLD_CLIMB_SOFT = True (at most ~20 % lower, back within 0.2 s; test_phase150).
+  This file checks the Phase 148 freeze as the HOLD_CLIMB_SOFT = False path, which still equals Phase 148 bit for bit
+  (P148_DIGEST below was made by running _trace() on the main tree at 1de5d8498, Phase 148 default)."""
 import contextlib
 import hashlib
 import inspect
@@ -30,6 +33,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KPH = 1 / 3.6
 # sha256 of _trace() on HEAD c7161cc04 (main tree, Phase 147)
 HEAD_DIGEST = "066044e2440a6d07f58752e041a7302ec938a8acbb1afdfc76d4528feb6dce6d"
+# sha256 of _trace() on 1de5d8498 (main tree, Phase 148 default = HOLD_CLIMB_SOFT False here)
+P148_DIGEST = "9cc56cfd15cdcac76d34936357ba28882f83de78f72baf37fa6d50810b238eda"
+_SOFT_DEFAULT = P.HOLD_CLIMB_SOFT
+
+
+@pytest.fixture(autouse=True)
+def _phase148_path(monkeypatch):
+  """Phase 150: every test here runs the Phase 148 freeze (HOLD_CLIMB_SOFT = False)"""
+  monkeypatch.setattr(P, "HOLD_CLIMB_SOFT", False)
 
 
 def src(rel):
@@ -125,6 +137,11 @@ def test_constants():
   # press thresholds unchanged (350 Nm x 5 frames EPS flag, 280 Nm release level)
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0 and P.FAST_RETURN_NM == 120.0
   assert ccmod.GF_HOLD_FREEZE == 1 << 4
+
+
+def test_soft_off_is_phase148_bit_for_bit():
+  assert _SOFT_DEFAULT is True                     # Phase 150 default (test_phase150)
+  assert _trace() == P148_DIGEST                   # HOLD_CLIMB_SOFT = False (this file's fixture) = Phase 148 exactly
 
 
 def test_kill_switch_is_head_bit_for_bit():
@@ -285,7 +302,8 @@ def test_clones_run_without_the_freeze():
   s = src("opendbc_repo/opendbc/car/hyundai/carcontroller.py")
   i = s.index("  def _hold_climb_freeze(")
   assert "if not P.HOLD_CLIMB_FREEZE or self.p145_kind is not None:\n      return gain_tx" in s[i:i + 2500]
-  assert ccmod._P148_HCF == frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound', 'aci_gain_wire', 'rain_lim_rate'))
+  assert ccmod._P148_HCF == frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound', 'aci_gain_wire', 'rain_lim_rate',
+                                       'hcf_ret'))   # (Phase 150: hcf_ret)
   assert 'hcf_pre' not in ccmod._P148_HCF   # compared in place of aci_gain_wire (= it with the kill)
   assert "k in _P148_HCF" in s[s.index("  def _p145_same("):s.index("  def _p145_guard(")]
   cc = Sim().cc

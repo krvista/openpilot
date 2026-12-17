@@ -92,7 +92,8 @@ def run(scen, rain, on=None, n=WARM + 900):
       out.append({"tx": m['ADAS_StrAnglReqVal'], "g": m['ADAS_ACIAnglTqRedcGainVal'], "strict": strict,
                   "st": (cc.aci_gain_sent, cc.aci_gain_last, cc.fr_on, cc.fr_after, cc.fr_gain, cc.ey_cap, cc.lc_cap, cc.mh_on),
                   "rw": getattr(cc, 'rain_w', 0.0), "cap": getattr(cc, 'climb_cap', 0.04), "mh": bool(getattr(cc, 'mh_on', False)),
-                  "wheel": x['wheel'], "v": x['v']})
+                  "wheel": x['wheel'], "v": x['v'],
+                  "hc": getattr(cc, 'hcf_cap', None) is not None, "hon": bool(getattr(cc, 'hcf_on', False))})
     return out
   finally:
     if keep is not None:
@@ -159,6 +160,10 @@ def test_rain_rise_within_the_rain_cap(scen):
   hi_off = 0
   for a, b, oa, ob in zip(on[WARM - 1:], on[WARM:], off[WARM - 1:], off[WARM:], strict=False):
     lim = (P.MATCH_HANDOVER_RATE_RAIN if b['mh'] else b['cap']) + 0.004 + 1e-6
+    if P.HOLD_CLIMB_SOFT and a['hc'] and not b['hon']:
+      # Phase 150 (later): the 0.2 s climb-back after a let-go from the hold-climb freeze (at most ~20 % below the gain
+      # without it) is not slowed by the rain rate; test_phase150 checks it stays within 0.2 s and never above
+      lim += (1.0 - P.HOLD_CLIMB_SCALE) * b['g'] + 0.004
     assert b['g'] - a['g'] <= lim, (scen.__name__, a, b)
     hi_off += (ob['g'] - oa['g']) > lim
   if scen in (letgo_on_request, heavy_hand, lane_change, fast_highway):
