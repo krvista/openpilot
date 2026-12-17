@@ -37,7 +37,7 @@ TIMEOUT_TEXT_COUNTS_MADS = True
 # box would overlap the band's text). factoryLfaActive / lfaHoldOffPaused always carry text2, so they are not listed.
 # Display only. False = HEAD (full-height alert).
 MICI_COMPACT_STATUS_LINE = True
-COMPACT_STATUS_EVENTS = ('lateralPausedStatus', 'laneTurnLeft', 'laneTurnRight')
+COMPACT_STATUS_EVENTS = ('lateralPausedStatus', 'laneTurnLeft', 'laneTurnRight', 'heavyRainNotice')   # (Phase 151: + heavyRainNotice)
 
 # Phase 146 (report §178, upstream v1.0 6537be2): an alert of the previous onroad session is not shown in the next one.
 # On the onroad / offroad transition the held alert (kept for the fade-out) is dropped, and a selfdriveState received

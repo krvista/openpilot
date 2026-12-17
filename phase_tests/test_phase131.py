@@ -3,6 +3,7 @@ steeringTorque) on near-straight, still, hands-off frames of one ignition is lea
 (mdpsZeroOffsetDeg / N / Valid). LOG ONLY: nothing reads it, the sent angle and every CarState field are unchanged.
 Kill: MDPS_ZERO_LEARN = False (values.py)."""
 import os
+import re
 
 import pytest
 
@@ -174,7 +175,9 @@ def test_log_only_nothing_reads_it():
   import openpilot.selfdrive.controls.controlsd as cd
   for mod in (ccm, cd):
     src = open(mod.__file__).read()
-    assert "mdps_zero" not in src and "mdpsZeroOffset" not in src
+    # Phase 155: the wire compensation reads the FAST learner (CS.mdps_zero_fast, carStateSP.mdpsZero{Fast,Comp}Deg);
+    # the Phase 131 value itself (CS.mdps_zero, carStateSP.mdpsZeroOffset*) is still read by nothing
+    assert not re.search(r"mdps_zero\b", src) and "mdpsZeroOffset" not in src
   card = open(os.path.join(ROOT, "openpilot", "selfdrive", "car", "card.py")).read()
   assert "CS_SP.mdpsZeroOffsetDeg" in card and "getattr(self.CI.CS, 'mdps_zero'" in card
 

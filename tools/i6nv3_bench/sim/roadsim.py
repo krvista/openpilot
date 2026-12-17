@@ -60,6 +60,7 @@ HEAD_NAMES = (
   "LANE_AVOID_RELEASE", "LANE_AVOID_DEV_M", "LANE_AVOID_CURVE", "LANE_AVOID_USUAL_S", "LANE_AVOID_RECOVER_S",
   "LANE_AVOID_RESET_S", "LANE_AVOID_WARMUP_S",
   "MODEL_K_TRIM", "MODEL_K_TRIM_K", "MODEL_K_TRIM_V_MS",
+  "LANE_CENTER_RAIN_FADE", "LANE_CENTER_PROB_RAIN", "LANE_CENTER_RAIN_FALL_TAU_S", "LANE_CENTER_RAIN_RISE_PER_S",
 )
 # used only when controlsd.py is not there (the file copied out of the repository): the values of Phase 90
 FALLBACK = dict(
@@ -74,6 +75,8 @@ FALLBACK = dict(
   LANE_AVOID_RELEASE=True, LANE_AVOID_DEV_M=(0.20, 0.45), LANE_AVOID_CURVE=0.25, LANE_AVOID_USUAL_S=10.0,
   LANE_AVOID_RECOVER_S=1.5, LANE_AVOID_RESET_S=5.0, LANE_AVOID_WARMUP_S=3.0,
   MODEL_K_TRIM=0.07, MODEL_K_TRIM_K=(8e-3, 11e-3), MODEL_K_TRIM_V_MS=(20.0 / 3.6, 30.0 / 3.6),
+  LANE_CENTER_RAIN_FADE=True, LANE_CENTER_PROB_RAIN=(0.6, 0.9), LANE_CENTER_RAIN_FALL_TAU_S=0.5,
+  LANE_CENTER_RAIN_RISE_PER_S=0.5,
 )
 
 
@@ -101,6 +104,11 @@ def read_controlsd(path=CONTROLSD, names=HEAD_NAMES):
 _SRC = read_controlsd()
 HEAD_FROM_SOURCE = tuple(k for k in HEAD_NAMES if k in _SRC)      # all of HEAD_NAMES inside the repository
 HEAD = {k: _SRC.get(k, FALLBACK[k]) for k in HEAD_NAMES}
+# Phase 155: controlsd clamps the integral itself at LANE_CENTER_I_CAP_FREE; LANE_CENTER_I_CAP caps the output I_free + I_b
+# (= the integral while LANE_CENTER_I_FF_B is off). This model has no I_b, so its integral clamp is the free cap.
+_CAP_FREE = read_controlsd(names=("LANE_CENTER_I_CAP_FREE",)).get("LANE_CENTER_I_CAP_FREE")
+if _CAP_FREE is not None:
+  HEAD["LANE_CENTER_I_CAP"] = _CAP_FREE
 
 # chain after controlsd + simulator-only knobs. Every constant can be overridden: params(NAME=..)
 CHAIN = dict(
@@ -109,6 +117,8 @@ CHAIN = dict(
   HYST_SPEED_MS=(7.0, 12.0), HYST_DEG=(0.50, 0.15),                                # car controller backlash band
   QUANT_DEG=0.1,                      # CAN resolution of the request
   TX_JERK=3.59,                       # m/s^3: TX governor / panda limit on the request rate (deg/s = TX_JERK / v^2 * deg_per_k)
+  TX_JERK_RAIN=0.0,                   # Phase 151: the rain wire slew (m/s^3) on motion AWAY from the wheel only (an unwind
+                                      # toward straight is not slowed: hands off); 0 = off
   ACT_DELAY_S=0.14,                   # transport: controlsd -> CAN -> ADAS controller relay (~30 ms) -> MDPS starts moving
   WHEEL_TAU_S=0.06,                   # MDPS first-order lag (request -> wheel = ACT_DELAY - 0.02 + WHEEL_TAU ~ 0.18 s)
   VEH_TAU_S=0.09,                     # wheel -> path curvature (command -> curvature ~ 0.26-0.29 s in total)
@@ -264,9 +274,13 @@ class Obs:
     wheel_deg       wheel angle in curvature-sign degrees
     k_prev          the previous frame's final command
     plan_off        plan(L) - centre(L), m (Phase 83 watches it against its usual value); = -cL_minus_plan
+    rain_w          Phase 151: the car controller's rain weight (carStateSP.rainWeight), 0 dry (default)
   """
   __slots__ = ("t", "v", "new_frame", "k_action", "k_lead", "c0", "cL_minus_plan", "L", "psi_lane", "k_lane",
-               "k_lane_ahead", "lane_prob", "usable", "k_meas", "wheel_deg", "k_prev", "plan_off")
+               "k_lane_ahead", "lane_prob", "usable", "k_meas", "wheel_deg", "k_prev", "plan_off", "rain_w")
+
+  def __init__(self):
+    self.rain_w = 0.0
 
 
 def fit_lead_s(v, P):
@@ -289,6 +303,9 @@ def head_controller(P):
   AV = bool(P["LANE_AVOID_RELEASE"]); ADEV = P["LANE_AVOID_DEV_M"]; ACRV = P["LANE_AVOID_CURVE"]; AUS = P["LANE_AVOID_USUAL_S"]
   AREC = P["LANE_AVOID_RECOVER_S"]; ARST = P["LANE_AVOID_RESET_S"]; AWARM = P["LANE_AVOID_WARMUP_S"]
   TRIM = P["MODEL_K_TRIM"]; TRIMK = P["MODEL_K_TRIM_K"]; TRIMV = P["MODEL_K_TRIM_V_MS"]
+  RF = bool(P.get("LANE_CENTER_RAIN_FADE", False)); RPROB = P.get("LANE_CENTER_PROB_RAIN", (0.6, 0.9))
+  RTAU = P.get("LANE_CENTER_RAIN_FALL_TAU_S", 0.5); RRISE = P.get("LANE_CENTER_RAIN_RISE_PER_S", 0.5)
+  rsm = [1.0]                            # Phase 151: smoothed rain lane confidence
   a_lp = DT / (TAU + DT); a_wo = DT / (ELWO + DT); a_el = DT / (ELTAU + DT); a_rec = DT / (AREC + DT)
   s = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]     # p, integ, pe, entry-lead lp, washout, fit
   av = [None, 1.0, 0, 0]                 # usual, wa, gap, n_us
@@ -300,12 +317,19 @@ def head_controller(P):
       k_act *= 1.0 - _interp(abs(k_act), TRIMK, (0.0, TRIM)) * _interp(o.v, TRIMV, (0.0, 1.0))
     v = max(o.v, 1.0); w = 0.0; raw = 0.0; e0 = 0.0; raw_e = 0.0; raw_f = 0.0; seen = False; w_i = 0.0
     usual, wa, gap, n_us = av
+    lp = getattr(o, "lane_prob", math.nan)                                        # Phase 151 (every frame, as controlsd)
+    q = _interp(lp, RPROB, (0.0, 1.0)) if math.isfinite(lp) else 0.0
+    rsm[0] = rsm[0] + DT / (RTAU + DT) * (q - rsm[0]) if q < rsm[0] else min(q, rsm[0] + RRISE * DT)
+    rw = min(float(getattr(o, "rain_w", 0.0) or 0.0), 1.0)
+    rain_fade = RF and rw >= 1e-3
     if o.new_frame and NZ > 0.0:         # camera fit noise: AR(1) at the model rate
       nz[0] += 0.05 / 0.35 * (-nz[0]) + rng.normal() * 0.12e-3 * NZ * math.sqrt(2 * 0.05 / 0.35)
       nz[1] += 0.05 / 0.55 * (-nz[1]) + rng.normal() * 1.5e-3 * NZ * math.sqrt(2 * 0.05 / 0.55)
     if o.usable and W > 0.0:
       dist = o.L
       w = _interp(o.lane_prob, PROB, (0.0, 1.0)) * _interp(v, SPD, (0.0, 1.0))
+      if rain_fade:                                                              # Phase 151
+        w = w + rw * (min(w, rsm[0] * _interp(v, SPD, (0.0, 1.0))) - w)
       if AV and w > 0.0:                                                         # Phase 83
         off = o.plan_off
         if usual is None:
@@ -367,7 +391,8 @@ def head_controller(P):
     if pulse * rawl <= 0.0:
       pulse = 0.0
     s[3] += a_el * (pulse - s[3])
-    return k_act + s[0] + s[1] + s[2] + s[5] + s[3], (s[0], s[1], s[2], s[3], s[5], wa)
+    i_out = s[1] * (1.0 + rw * (min(1.0, rsm[0]) - 1.0)) if rain_fade else s[1]   # Phase 151: the integral fades too
+    return k_act + s[0] + i_out + s[2] + s[5] + s[3], (s[0], s[1], s[2], s[3], s[5], wa)
 
   step.state = s            # [P, I, E, entry lead, washout, fit] - may be preset (e.g. the integral at a segment start)
   step.avoid = av           # [usual, weight, gap frames, frames averaged]
@@ -421,6 +446,7 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
   b_psi = M["b_psi"]; p0 = M.get("p0", 0.0); wn = M["plan_wn"]
   TS = P["LANE_CENTER_T_S"]; Lmin, Lmax = P["LANE_CENTER_L_M"]
   lin = bool(P["LINEAR"]); quant = P["QUANT_DEG"]; cj = P["CURV_JERK"]; txj = P["TX_JERK"]; gain = P["ACT_GAIN"]
+  txr = float(P.get("TX_JERK_RAIN", 0.0))
   n_del = max(int(round((P["ACT_DELAY_S"] + P["EXTRA_DELAY_S"]) / DT)), 0)
   a_w = DT / (P["WHEEL_TAU_S"] + DT); a_v = DT / (P["VEH_TAU_S"] + DT)
   e = float(scn.get("e0", p0)); psi = float(scn.get("psi0", 0.0))
@@ -429,6 +455,7 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
   wheel = k0 * DEGl[0]; kveh = k0; hyst = wheel; req = wheel; kprev = k0
   E = [0.0] * n; EM = [0.0] * n; PS = [0.0] * n; KM = [0.0] * n; KC = [0.0] * n; KCAR = [0.0] * n; WH = [0.0] * n; RQ = [0.0] * n
   PARTS = [None] * n
+  rwl = np.asarray(scn["rain_w"], float).tolist() if "rain_w" in scn else None
   o = Obs(); o.k_action = k0; o.k_lead = 0.0; o.c0 = -(e - shl[0]); o.cL_minus_plan = 0.0; o.plan_off = 0.0; o.L = 30.0; o.psi_lane = -psi
   o.k_prev = k0; o.k_lane = KSl[0]; o.k_lane_ahead = (KA0[0], KA1[0], KA2[0])
   em = e - shl[0]; kmodel = k0
@@ -453,6 +480,8 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
       o.k_action = kmodel; o.k_lead = KLl[j]; o.c0 = -em; o.cL_minus_plan = -plan_rel; o.plan_off = plan_rel; o.L = L; o.psi_lane = -pm
       o.k_lane = KSl[j]; o.k_lane_ahead = (KA0[j], KA1[j], KA2[j])
     o.t = i * DT; o.v = v; o.new_frame = nf; o.lane_prob = probl[i]; o.usable = usl[i]
+    if rwl is not None:
+      o.rain_w = rwl[i]                     # Phase 151: scn['rain_w'] (the lane fade)
     o.k_meas = gain * GVl[i] * kveh + Dl[i]; o.wheel_deg = wheel; o.k_prev = kprev
     out = ctrl(o)
     if isinstance(out, tuple):
@@ -476,6 +505,9 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
         hyst = ang + h
       a_q = round(hyst / quant) * quant if quant > 0.0 else hyst
       rl = txj / (v * v) * 1e3 * dk * DT
+      if txr > 0.0 and (a_q - req) * (a_q - wheel) > 0.0 and abs(a_q - wheel) > abs(req - wheel) \
+         and not (req * a_q > 0.0 and abs(a_q) < abs(req)):
+        rl = min(rl, txr / (v * v) * 1e3 * dk * DT)       # Phase 151: away from the wheel, not an unwind
       if a_q > req + rl:
         req = req + rl
       elif a_q < req - rl:

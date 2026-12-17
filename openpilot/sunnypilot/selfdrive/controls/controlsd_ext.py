@@ -81,7 +81,8 @@ class ControlsExt(ModelStateBase):
     cloudlog.info("controlsd_ext got CarParamsSP")
 
     self.sm_services_ext = ['radarState', 'selfdriveStateSP', 'pandaStates', 'carStateSP',   # Phase 75: + pandaStates, carStateSP
-                            'gpsLocationExternal']                                        # Phase 76
+                            'gpsLocationExternal',                                        # Phase 76
+                            'liveLocationKalman']                                         # Phase 151: slip guard yaw
     self._gps_fix_seen = False
     self._gps_frames = 0                   # Phase 142: controlsd frames since start (capped)
     self._gps_fix_guard = gps_fix_guard_frames()   # Phase 142: 1500 on a cold boot (clock invalid), else 0
@@ -134,6 +135,20 @@ class ControlsExt(ModelStateBase):
     if not _fresh(sm, 'carStateSP'):
       return 0
     return int(getattr(sm['carStateSP'], 'handFlags', 0))
+
+  @staticmethod
+  def get_mdps_zero_fast(sm: messaging.SubMaster) -> tuple[float, float, float]:
+    """Phase 155: carStateSP (mdpsZeroFastDeg, mdpsZeroCompDeg, mdpsZeroBusDeg) - the fast MDPS zero offset learned this
+    ignition, the wire compensation's target and the shift actually on the bus last step (deg, + = left); zeros when
+    missing / stale / non-finite."""
+    if not _fresh(sm, 'carStateSP'):
+      return 0.0, 0.0, 0.0
+    cs_sp = sm['carStateSP']
+    b, c = float(getattr(cs_sp, 'mdpsZeroFastDeg', 0.0)), float(getattr(cs_sp, 'mdpsZeroCompDeg', 0.0))
+    k = float(getattr(cs_sp, 'mdpsZeroBusDeg', 0.0))
+    if not (math.isfinite(b) and math.isfinite(c) and math.isfinite(k)):
+      return 0.0, 0.0, 0.0
+    return b, c, k
 
   @staticmethod
   def get_fcam_lines(sm: messaging.SubMaster) -> tuple[float, float, int, int]:
@@ -267,6 +282,12 @@ class ControlsExt(ModelStateBase):
     CC_SP.cornerAhead = min(max(ca, 0.0), 1.0) if math.isfinite(ca) else 0.0
     ad = float(getattr(self, '_ant_add_deg', 0.0) or 0.0)
     CC_SP.cornerAheadAddDeg = min(max(ad, -5.0), 5.0) if math.isfinite(ad) else 0.0
+    # Phase 151: the slip / understeer guard's held side (controlsd rain_guard.py; the car controller acts on it in rain)
+    try:
+      sh = int(getattr(self, 'slip_hold_side', 0) or 0)
+    except (TypeError, ValueError):
+      sh = 0
+    CC_SP.slipHoldSide = sh if sh in (-1, 1) else 0
 
     return CC_SP
 

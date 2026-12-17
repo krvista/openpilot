@@ -131,7 +131,9 @@ class TestPhase37aRainMode:
     run_signal(sim, P.RAIN_WIPER_ON_FRAMES + 50, v=20.0, wiper=True, wiper_stale=True)
     assert not sim.s.rain_active and sim.s.rain_w == 0.0
 
-  def test_rain_tightens_rise_cap_and_jerk_cap(self):
+  def test_rain_tightens_rise_cap_and_jerk_cap(self, monkeypatch):
+    # Phase 151 (later): the internal rain tables act only with RAIN_POSTFILTER = False (test_postfilter_keeps_dry_tables)
+    monkeypatch.setattr(P, "RAIN_POSTFILTER", False)
     v = 27.8
     sim = Sim(); settle(sim)
     run_signal(sim, P.RAIN_WIPER_ON_FRAMES + 2500, v=v, wiper=True)        # rain_w -> ~0.999
@@ -180,3 +182,11 @@ class TestPhase37aDbcAndParser:
     dat[18] = 0x00
     cp.update([(2_000_000, [(0x35c, bytes(dat), cp.bus)])])
     assert cp.vl["CCNC_WIPER"]["FRONT_WIPER_ON"] == 0
+
+
+def test_postfilter_keeps_dry_tables():
+  """Phase 151: with RAIN_POSTFILTER the internal paths read rain weight 0 (the rain tables are not used)"""
+  sim = Sim(); settle(sim)
+  run_signal(sim, P.RAIN_WIPER_ON_FRAMES + 2500, v=27.8, wiper=True)
+  assert sim.cc.rain_w > 0.99 and P.RAIN_POSTFILTER is True
+  assert sim.cc._rain_w_int() == 0.0

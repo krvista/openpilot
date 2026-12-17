@@ -898,6 +898,76 @@ class CarControllerParams:
   MDPS_ZERO_BIN_DEG = 0.1
   MDPS_ZERO_UPDATE_FRAMES = 100
   MDPS_ZERO_MIN_N = 3000   # 30 s of qualifying frames
+  # Phase 155 (report §191, t216; owner 12-17): THE LEARNED MDPS ZERO OFFSET IS COMPENSATED ON THE WIRE. Route e5 (b
+  # +0.98) drifted ~17 cm right 20-60 s after each engagement: the MDPS closes on STEERING_ANGLE_2 = SAS + b, so the
+  # wheels sat ~b right of op's request (45 ignitions: wire - SAS = 0.97 b, r 0.93; k_yaw - k_ctrl = +0.33e-3 / deg of
+  # b toward the right). SIGN: the bus angle = the normal wire + c with c ~ +b (+ = left; b = STEERING_ANGLE_2 -
+  # steeringAngleDeg + twist x torque), so that the MDPS-frame angle equals op's SAS-frame request.
+  # (1) Fast learner (mdps_zero.py MdpsZeroFast; Phase 131 MdpsZeroOffset stays and still logs): sample y = SA2 - SAS
+  # + MDPS_ZERO_TWIST_DEG_PER_NM x tq - MDPS_ZERO_FAST_MOTOR_DEG_PER_NM x STEERING_OUT_TORQUE + MDPS_ZERO_FAST_OFFSET_DEG
+  # (the motor-torque term flattens mild curves), gate: v >= MDPS_ZERO_FAST_MIN_KPH, |aEgo| <= MDPS_ZERO_MAX_ACCEL,
+  # |rate| <= MDPS_ZERO_FAST_MAX_RATE_DPS, |angle| <= MDPS_ZERO_FAST_MAX_ANGLE_DEG, |ay = v^2 tan(rad(angle) /
+  # steerRatio) / wheelbase| <= MDPS_ZERO_FAST_MAX_LAT_ACCEL, |tq| <= MDPS_ZERO_FAST_MAX_TQ and no EPS press for MDPS_ZERO_FAST_QUIET_FRAMES, HOD not
+  # 3-4 (MDPS_ZERO_FAST_HOD_GRIP_GATE; learning only), |y| <= MDPS_ZERO_RANGE_DEG. Grouped median of an
+  # MDPS_ZERO_FAST_BIN_DEG histogram. Confidence nb = 1-s blocks (MDPS_ZERO_FAST_BLOCK_FRAMES aligned frames) with >=
+  # MDPS_ZERO_FAST_BLOCK_MIN samples; nothing below MDPS_ZERO_FAST_MIN_BLOCKS; applied shrunk toward 0 by the margin
+  # table (MDPS_ZERO_FAST_MARGIN_*). A1: a second histogram over MDPS-active frames (0xEA LKA_ANGLE_ACTIVE == 2: the MDPS
+  # follows the wire) takes over with weight clip((n - W0) / (W1 - W0), 0, 1), W = MDPS_ZERO_FAST_ACT_W_N (the all-frame
+  # estimate carries a per-drive mode bias, sd 0.13 deg). Per ignition only (state in the CarState instance; never Params).
+  # Logs (40 ignitions): usable after a median of 98 s of driving (Phase 131: 528 s), before the first hands-off op frame
+  # >= 30 km/h on 36 / 40; mean residual over sustained hands-off op frames 0.187 -> 0.023 deg. Kill of the learner:
+  # MDPS_ZERO_FAST_LEARN = False (target 0; controlsd's b feed-forward 0 too). MDPS_ZERO_FAST_ACT = False: all-frame only.
+  # (2) Wire (carcontroller._mdps_zero_comp, the last step before the message): bus = wire + shift, the shift on the 0.1
+  # grid toward the target (one step per MDPS_ZERO_COMP_STEP_FRAMES when |target - shift| >= MDPS_ZERO_COMP_HYST_DEG =
+  # MDPS_ZERO_COMP_UP_DPS) after MDPS_ZERO_COMP_QUIET_FRAMES without a hand, clipped to +-MDPS_ZERO_COMP_MAX_DEG and to
+  # the panda window from the bus angle sent last. HAND (EPS flag, driver_pressed, raw |tq| >= MDPS_ZERO_COMP_HAND_NM, or
+  # strict): only the part of the shift that moves the bus toward the wheel in BOTH frames (SAS and STEERING_ANGLE_2),
+  # never past it, is kept - |bus - wheel| and gain x |bus - wheel| never above the wire without the shift; review r1:
+  # the rest comes off AT ONCE in every hand frame (was 0.1 deg / frame below strict: 9-12 % of 60-120 Nm frames on the
+  # large-b routes had more force than HEAD), within the panda window; a hand frame the window cannot clear lowers the
+  # message gain by the force ratio and the gain climbs back at the 37a rise cap, never above HEAD's gain of the frame.
+  # MDPS_ZERO_COMP_PREFADE_NM .. HAND_NM: the part outside the allowed range comes off at MDPS_ZERO_COMP_DOWN_DEG / frame
+  # (fewer gain cuts at 60). Review r1: no internal frame any more - the controller runs exactly as HEAD (measured angle,
+  # governor, every gain path, aci_gain_wire) and the shift is a post-step on the message only, so "the wire without the
+  # shift" IS HEAD's wire of the frame (the r0 internal frame SA2 - shift let the gain ramps drift from HEAD: e5 f81285
+  # gain 0.040 vs 0.032 under a strict hand). After an engagement, a rejected echo or a governor resync the window starts
+  # from STEERING_ANGLE_2 and the shift restarts from what it allows. Kill: MDPS_ZERO_COMP = False (= Phase 153 exactly).
+  # Review r1 (t216): DEFAULT OFF. Made safe (every hand frame: force and gain <= HEAD, 0 frames over on e5 / de / d9 full
+  # routes), but not clearly effective: at the brief's hand line (raw |torque| >= 60, 40-50 % of those frames read HOD 0)
+  # the shift a hand does not allow must leave within the panda window, and every frame the window cannot clear cuts the
+  # message gain - 380-590 gain dips / h on e5 / de with MDPS_ZERO_COMP_PREFADE_NM = 60; the pre-fade (35) brings that
+  # back to the earlier ~60 / h but takes the shift off most hands-off frames there (35-60 Nm is 70-75 % HOD 0), leaving
+  # e5 +19.3 -> +18.6 cm 20-60 s after engagement (PREFADE 60: +15.8; |b| >= 0.4 routes +5.9 -> +2.7 cm). The owner
+  # chooses: off (shipped), on with PREFADE 35 (few gain dips, small effect) or 60 (the effect, 6-10 gain dips / min).
+  MDPS_ZERO_COMP = False
+  MDPS_ZERO_COMP_MAX_DEG = 1.5
+  MDPS_ZERO_COMP_HYST_DEG = 0.07       # a step back toward 0
+  MDPS_ZERO_COMP_HYST_OUT_DEG = 0.10   # review r1: a step away from 0 (one full grid step; b ~ 0: no 0.1 shift for 0.07)
+  MDPS_ZERO_COMP_UP_DPS = 1.0          # 0.1 deg per MDPS_ZERO_COMP_STEP_FRAMES
+  MDPS_ZERO_COMP_STEP_FRAMES = 10
+  MDPS_ZERO_COMP_DOWN_DEG = 0.1        # per frame in the pre-fade band (MDPS_ZERO_COMP_PREFADE_NM .. HAND_NM)
+  MDPS_ZERO_COMP_HAND_NM = 60.0        # = HAND_ON_NM: at and above it the shift a hand does not allow comes off at once
+  MDPS_ZERO_COMP_PREFADE_NM = 35.0     # review r1: the fade starts at a light touch (raw |torque|), not at 60
+  MDPS_ZERO_COMP_QUIET_FRAMES = 30
+  MDPS_ZERO_FAST_LEARN = True
+  MDPS_ZERO_FAST_MIN_KPH = 20.0
+  MDPS_ZERO_FAST_MAX_TQ = 120.0
+  MDPS_ZERO_FAST_QUIET_FRAMES = 20
+  MDPS_ZERO_FAST_MAX_RATE_DPS = 4.5
+  MDPS_ZERO_FAST_MAX_ANGLE_DEG = 30.0
+  MDPS_ZERO_FAST_MAX_LAT_ACCEL = 1.5
+  MDPS_ZERO_FAST_MOTOR_DEG_PER_NM = 0.0515
+  MDPS_ZERO_FAST_OFFSET_DEG = 0.03
+  MDPS_ZERO_FAST_HOD_GRIP_GATE = True
+  MDPS_ZERO_FAST_BIN_DEG = 0.02
+  MDPS_ZERO_FAST_UPDATE_SAMPLES = 20
+  MDPS_ZERO_FAST_BLOCK_FRAMES = 100
+  MDPS_ZERO_FAST_BLOCK_MIN = 30
+  MDPS_ZERO_FAST_MIN_BLOCKS = 5
+  MDPS_ZERO_FAST_MARGIN_BLOCKS = [5, 10, 20, 30, 60, 120]
+  MDPS_ZERO_FAST_MARGIN_DEG = [0.13, 0.08, 0.08, 0.06, 0.055, 0.05]
+  MDPS_ZERO_FAST_ACT = True            # A1 (False = all-frame only)
+  MDPS_ZERO_FAST_ACT_W_N = (100, 600)
   # Phase 105 (report 140): the car controller tells controlsd that a hand is on the wheel (carStateSP.handFlags):
   # the EPS flag or driver_pressed (HF_PRESS), or the hold-compensated driver torque at or above HAND_ON_NM (HF_TORQUE).
   # Output only: nothing in the car controller reads it. The kill switches are in controlsd.py.
@@ -1339,6 +1409,66 @@ class CarControllerParams:
   # max(0.04, gap / frames left) per frame, not slowed by rain) are unchanged; the gap at the release can be larger.
   # Kill: HOLD_CLIMB_RATCHET = False (= Phase 152 exactly).
   HOLD_CLIMB_RATCHET       = True
+  # Phase 151 (report §185, t209; owner 12-17: 'rain mode = compute exactly the normal way, then only make it slower /
+  # softer at the end'). RAIN_POSTFILTER: the controller's internal rain behaviour is off - the 37a rain rise-cap table
+  # (gain ramp), the 37a recovery jerk table, the 37c 30 Nm yield start and the Phase 104 post-release rain jerk table all
+  # read rain weight 0 (_rain_w_int), so every internal state machine, the normal wire and the normal gain are the dry
+  # ones on every frame. Rain acts only at the output, after the Phase 145 (P138) guard, each stage only slower / smaller:
+  #   (A) wire slew (_rain_wire_filter): motion of the sent wire AWAY from the wheel at most RAIN_SLEW_JERK (lateral-jerk
+  #       equivalent, VM conversion; blended from MAX_LATERAL_JERK by rain_w; off while that blend is >= RAIN_SLEW_OFF_JERK).
+  #       Motion toward the wheel is never slowed; with no hand on (no EPS flag / driver_pressed, HOD not 1-4, driver
+  #       torque below the dry yield start, raw below FAST_RETURN_NM) a step that keeps the wire on its side and reduces
+  #       |wire| (unwinding toward straight) is not slowed either. The sent wire always lies between the wheel and the
+  #       normal wire (never further out, never across), inside the panda window from the angle really sent; where that
+  #       window cannot reach the segment the nearest allowed angle is sent and the message gain is lowered so that
+  #       gain x |wire - wheel| is not above the normal one (0 across the wheel), as the final min. The normal chain
+  #       (wire_sent_last / wire_fade_on, Phase 106) is never written by it: it runs as dry.
+  #   (B) gain rise: the Phase 133 limiter (RAIN_CLIMB_SCALE, unchanged) - now the only place the gain rises more slowly.
+  #   (1) slip hold: with CarControlSP.slipHoldSide (controlsd rain_guard.py, yaw vs wheel-angle curvature) the wire does
+  #       not move further out on that side (RAIN_SLIP_HOLD; rain only).
+  # The Phase 145 dry clone (RAIN_DRY_SHADOW) is not created (nothing internal differs from dry any more); the P138
+  # clone runs unchanged and skips the output stages (its convergence check skips their state, _P151_POST). Telemetry:
+  # steerGuardFlags bit 5 slew bound, 6 slip hold bound, 7 Phase 133 bound. Dry (rain_w < RAIN_CLIMB_MIN_W, no hold, the
+  # sent wire back on the normal one) is bit-identical. Kill: RAIN_POSTFILTER = False (= Phase 153 exactly: internal rain
+  # tables, dry clone, no output filter). Per item: RAIN_SLEW_JERK = 0.0, RAIN_CLIMB_SCALE = False, RAIN_SLIP_HOLD = False.
+  RAIN_POSTFILTER          = True
+  RAIN_SLEW_JERK           = 2.0     # m/s^3 at rain_w = 1 (0.0: no wire slew)
+  RAIN_SLEW_OFF_JERK       = 3.4     # blended jerk at or above this: the slew is off (the rain_w decay tail)
+  RAIN_SLIP_HOLD           = True
+  # (review round 1) RAIN_SLIP_HOLD_ROUND_IN: during a slip hold with no hand on, an outward step on the held side rounds
+  # the wheel bound to the inside and never goes further out than the angle sent last frame (no 0.1 deg creep outward).
+  # RAIN_FB_CLIMB: after a frame whose gain the filter limited (panda-window fallback, the hold rounding), that limit
+  # climbs back at ACIGAIN_RATE_UP_CAP_V[0] / frame (no step from 0 to the normal gain). Kills: False.
+  RAIN_SLIP_HOLD_ROUND_IN  = True
+  RAIN_FB_CLIMB            = True
+  # (review round 2) RAIN_HOLD_RATCHET: the Phase 148/152/153 freeze also on the real output in rain: from a hold frame
+  # with rain_w >= RAIN_CLIMB_MIN_W the message gain is capped at the final gain sent the frame before, dropping to 0.8 x
+  # it (as Phase 152) and following the gain down (as Phase 153), so it never rises during a hold even while the Phase
+  # 133 rain limit is still climbing; kept to the let-go, then the cap climbs back as the Phase 150 release (0.2 s).
+  # Only a min; dry never arms it. Kill: False.
+  RAIN_HOLD_RATCHET        = True
+  # Phase 154 (report §190, t215; owner 12-17: items 1 and 3 of §188, the 0.2 s return kept). On e8 the ratchet went deep
+  # (late-hold gain median 0.35 of the onset peak; a momentary 0 gain without the freeze pinned the cap at 0) and the
+  # release fired on one frame below 120 Nm with the hand still there (median 108-111 Nm), so the 0.2 s return jumped the
+  # gain 0 -> ~0.9 under the hand (10 cases), with a re-press within 1 s in 60 %. With the Phase 153 freeze (flat level +
+  # ratchet) only:
+  # (1) HOLD_CLIMB_RELEASE_FRAMES / _HARD_NM: the freeze ends only when raw |torque| < HOLD_CLIMB_RELEASE_NM for
+  #     HOLD_CLIMB_RELEASE_FRAMES frames in a row, or < HOLD_CLIMB_RELEASE_HARD_NM on one frame; otherwise it stays on
+  #     (72 + 3 routes: 15 frames keep 3,001 of 6,011 Phase 153 releases where the hand came back >= 120 Nm first, 20
+  #     only 15 more). The return after the release is Phase 153's (0.2 s).
+  # (3) HOLD_CLIMB_RATCHET_FLOOR: the ratchet never takes the cap below this x the gain sent the frame before the onset
+  #     (the message gain still = min(gain without the freeze, cap): it follows a lower gain, the cap stays >= the floor;
+  #     still never rises while on). HOLD_CLIMB_REGRAB_FRAMES: an opposing hold (>= HOLD_CLIMB_NM against op, no EPS
+  #     flag) pushing the same way as the hold before, during the climb-back or within this many frames after the
+  #     release, re-enters the freeze on that frame (no 0.1 s onset) from the current cap (the gain sent the frame
+  #     before, not above the climb-back cap, not below the floor), with the level and floor of the hold before (not
+  #     reset); a hold the other way starts afresh (the 0.1 s onset, a new level and floor).
+  # Kill: HOLD_CLIMB_RELEASE_FRAMES = 1 and HOLD_CLIMB_RELEASE_HARD_NM = 0 (Phase 153 release), HOLD_CLIMB_RATCHET_FLOOR =
+  # 0 (Phase 153 ratchet), HOLD_CLIMB_REGRAB_FRAMES = 0 (no re-grab); all four = Phase 153 exactly.
+  HOLD_CLIMB_RELEASE_FRAMES  = 15      # 0.15 s
+  HOLD_CLIMB_RELEASE_HARD_NM = 80.0
+  HOLD_CLIMB_RATCHET_FLOOR   = 0.5
+  HOLD_CLIMB_REGRAB_FRAMES   = 100     # 1 s
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s

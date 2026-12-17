@@ -29,7 +29,7 @@ def test_shipped_values():
   assert cd.LANE_FIT_GAIN == 0.35 and cd.LANE_FIT_ARM_M == 1.8 and cd.LANE_FIT_T_S == 1.5 and cd.LANE_FIT_RANGE_S == 1.0
   assert cd.LANE_FIT_SPEED_MS == pytest.approx([40 * KPH, 55 * KPH]) and cd.LANE_FIT_RANGE_M == (15.0, 45.0)   # Phase 88
   assert cd.LANE_CENTER_KE == [0.0, 0.0, 0.0, 0.0]                    # replaced by the fit
-  assert cd.LANE_CENTER_KI == 0.06e-3 and cd.LANE_CENTER_I_CAP == 0.30e-3
+  assert cd.LANE_CENTER_KI == 0.06e-3 and cd.LANE_CENTER_I_CAP_FREE == 0.30e-3   # Phase 155: output cap LANE_CENTER_I_CAP 0.45e-3
 
 
 def test_quadratic_fit_reads_offset_heading_and_curvature():

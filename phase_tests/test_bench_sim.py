@@ -31,7 +31,8 @@ def as_tuple(x):
 def test_every_controller_constant_is_read_from_controlsd():
   assert rs.HEAD_FROM_SOURCE == rs.HEAD_NAMES and os.path.samefile(rs.CONTROLSD, cd.__file__)
   for k in rs.HEAD_NAMES:
-    assert rs.HEAD[k] == pytest.approx(as_tuple(getattr(cd, k))), k
+    src_k = "LANE_CENTER_I_CAP_FREE" if k == "LANE_CENTER_I_CAP" else k   # Phase 155: the model's integral clamp
+    assert rs.HEAD[k] == pytest.approx(as_tuple(getattr(cd, src_k))), k
     assert rs.DEFAULTS[k] == rs.HEAD[k] and rs.params()[k] == rs.HEAD[k]
   assert set(rs.FALLBACK) == set(rs.HEAD_NAMES)
 

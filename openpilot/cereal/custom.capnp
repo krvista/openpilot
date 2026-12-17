@@ -361,6 +361,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     lateralPausedStatus @29;  # i6n Phase 102: persistent status line while the request stays passive
     escModeOff @30;           # i6n Phase 117 (removed in Phase 137, 12-08): no longer raised; ordinal kept
     modelOutputInvalid @31;   # i6n Phase 140 (audit ctl-3): the model action stayed non-finite (fault, MADS soft disable)
+    heavyRainNotice @32;      # i6n Phase 151: wiper lever LOW / HIGH with MADS active - informational status line only
   }
 }
 
@@ -416,6 +417,10 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # (the request without the Phase 106 fade minus the request with it; controlsd). actuators.steeringAngleDeg stays the
   # request without the fade, so every gain path of the car controller reads it as before. 0 (default) = no fade.
   pressFadeDeg @12 :Float32;
+  # i6n Phase 151: the slip / understeer guard's held side (controlsd selfdrive/controls/lib/rain_guard.py; yaw-rate vs
+  # wheel-angle curvature), steeringAngleDeg sign: +1 / -1, 0 = none (default: old logs, replay). The car controller
+  # acts on it only in rain mode: the wire does not move further out on that side (values.py RAIN_SLIP_HOLD).
+  slipHoldSide @13 :Int8;
 
   struct Param {
     key @0 :Text;
@@ -531,6 +536,27 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # GF_* - a clone bound the wire / gain, pre-138 clone running, dry clone running, a clone run failed and was dropped),
   # mirrored by card.py. Telemetry only: nothing reads it.
   steerGuardFlags @17 :UInt8;
+  # i6n Phase 151: the front-wiper lever position (CCNC_WIPER byte 18 bits 0-1: 0 OFF, 1 AUTO, 2 LOW, 3 HIGH), mirrored by
+  # card.py; -1 = not known (message stale / missing). Read by selfdrived for the heavy-rain notice (display only).
+  # (steerGuardFlags since Phase 151: bit 5 rain wire slew bound, bit 6 slip hold bound, bit 7 Phase 133 rain gain bound)
+  wiperMode @18 :Int8 = -1;
+  # i6n Phase 155 (report §191): the fast per-ignition MDPS zero offset (opendbc hyundai mdps_zero.py MdpsZeroFast) and what
+  # the wire applies of it, mirrored by card.py every frame (controlsd reads them). mdpsZeroFastDeg: the learner's target c
+  # (deg, + = left; 0 until confident; computed even when the wire compensation is off). mdpsZeroCompDeg: the part the
+  # wire applies (= mdpsZeroFastDeg with values.py MDPS_ZERO_COMP on, else 0). controlsd's lane-centre b feed-forward
+  # uses their difference, so it is 0 while the wire applies the offset. mdpsZeroCompBlocks: the learner's confidence
+  # (1-s blocks with enough samples).
+  mdpsZeroFastDeg @19 :Float32;
+  mdpsZeroCompDeg @20 :Float32;
+  mdpsZeroCompBlocks @21 :UInt16;
+  # i6n Phase 155 review r1: the shift actually on the bus last step (deg; carcontroller mzc_bus_c / 10: 0 while ramping
+  # in from 0, under a hand, or with the compensation off). controlsd widens the integral's free range by this, not by
+  # the target.
+  mdpsZeroBusDeg @22 :Float32;
+  # i6n Phase 155 review r2: the wire shift's telemetry (moved out of steerGuardFlags, whose bits 5-7 Phase 151 uses;
+  # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),
+  # mirrored by card.py. Telemetry only: nothing reads it.
+  mdpsZeroFlags @23 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

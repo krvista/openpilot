@@ -36,7 +36,7 @@ from openpilot.sunnypilot.selfdrive.car.cruise_helpers import CruiseHelper
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
-from openpilot.sunnypilot.selfdrive.selfdrived.lateral_info import LateralInfo
+from openpilot.sunnypilot.selfdrive.selfdrived.lateral_info import LateralInfo, HeavyRainNotice
 
 DEVICE_STATE_DEAD_S = 15.0   # i6n: hardwared silent this long -> commIssue (a 7 s hiccup is not)
 # i6n Phase 46 (report §32): on this device the driving model's first output comes 10-11.6 s after the first carState
@@ -386,6 +386,7 @@ class SelfdriveD(CruiseHelper):
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
 
     self.lateral_info = LateralInfo()   # i6n Phase 75o
+    self.heavy_rain = HeavyRainNotice()  # i6n Phase 151
     self.model_nonfinite_frames = 0     # i6n Phase 140 (audit ctl-3): consecutive frames with a non-finite model action
     CruiseHelper.__init__(self, self.CP)
     self.button_state_tracker = ButtonStateTracker()
@@ -767,6 +768,10 @@ class SelfdriveD(CruiseHelper):
     # i6n Phase 75o: steering request passive / factory LFA steering / hold-off paused (carStateSP, when fresh)
     cs_sp = self.sm['carStateSP'] if (self.sm.alive['carStateSP'] and self.sm.seen['carStateSP']) else None
     for e in self.lateral_info.update(CS, cs_sp, self.sm['carControl'].latActive, bool(self.mads.enabled)):
+      self.events_sp.add(e)
+
+    # i6n Phase 151: heavy-rain notice (wiper lever LOW / HIGH, MADS active; informational, never over a status line)
+    for e in self.heavy_rain.update(cs_sp, bool(self.mads.active), self.sm['carControl'].latActive, self.events_sp.names):
       self.events_sp.add(e)
 
     self.update_model_output_invalid()   # i6n Phase 140 (audit ctl-3)

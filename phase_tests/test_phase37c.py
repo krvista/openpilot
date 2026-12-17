@@ -59,9 +59,17 @@ class TestPhase37cGripStart:
     gs = [_resting(v=v, dtq=40.0)[1] for v in (11.1, 12.5, 13.9, 15.3, 16.7)]
     assert all(b >= a - 0.004 - 1e-9 for a, b in zip(gs, gs[1:])), gs
 
-  def test_rain_pins_start_at_30(self):
+  def test_rain_pins_start_at_30(self, monkeypatch):
+    monkeypatch.setattr(P, "RAIN_POSTFILTER", False)   # Phase 151 (later): the 30 Nm rain start only with the kill
     _, g_rain = _resting(v=20.0, dtq=40.0, rain=True)
     _, g_dry = _resting(v=20.0, dtq=40.0)
     assert g_rain < g_dry - 0.05, (g_rain, g_dry)
     _, g_kill = _resting(v=20.0, dtq=40.0, kill=True)
     assert abs(g_rain - g_kill) <= 0.02, (g_rain, g_kill)   # rain start 30 == old dry start
+
+
+def test_postfilter_keeps_the_dry_start():
+  """Phase 151: with RAIN_POSTFILTER the rain start is the dry one (the resting-hand gain equals the dry gain)"""
+  _, g_rain = _resting(v=20.0, dtq=40.0, rain=True)
+  _, g_dry = _resting(v=20.0, dtq=40.0)
+  assert P.RAIN_POSTFILTER is True and g_rain >= g_dry - 0.05

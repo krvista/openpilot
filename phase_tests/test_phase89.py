@@ -224,6 +224,7 @@ def test_controlsd_trace_matches_the_commit_before_the_removal(monkeypatch):
   monkeypatch.setattr(cd, "LEARN_FREEZE_HANDS", False)               # Phase 105 (later) holds the integral while pressed
   monkeypatch.setattr(cd, "PRESS_MODEL_ONLY", False)                 # Phase 106 (later) fades the lane terms on the wire
   monkeypatch.setattr(cd, "HAND_LANE_GAP", False)                    # Phase 115 (later) narrows the wire to a hand with the lines faded
+  monkeypatch.setattr(cd, "LANE_CENTER_I_HOLD", False)               # Phase 155 (later) keeps the integral over a < 10 s gap
   for k in ("ANT_PRETURN", "ANT_UNWIND", "ANT_FIRM"):                 # Phase 107 (later) anticipates corners
     monkeypatch.setattr(cd, k, False)
   digest, samples, flags = ctl_trace(H.mk_controls())

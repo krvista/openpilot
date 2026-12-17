@@ -291,8 +291,26 @@ class Car:
     _rw = float(getattr(self.CI.CC, 'rain_w', 0.0) or 0.0)
     CS_SP.rainWeight = min(1.0, max(0.0, _rw)) if math.isfinite(_rw) else 0.0
     CS_SP.rainActive = bool(getattr(self.CI.CC, 'rain_active', False))   # Phase 143: the flag itself (droplet on / off)
+    # i6n Phase 155: the fast MDPS zero offset of this frame and the part the wire applies (every frame: controlsd's
+    # lane-centre b feed-forward reads their difference)
+    _fz = getattr(self.CI.CS, 'mdps_zero_fast', None)
+    _fc, _fnb = (float(_fz[0]), int(_fz[2])) if _fz is not None else (0.0, 0)
+    _fc = _fc if math.isfinite(_fc) else 0.0
+    _on = getattr(self.CI.CC, 'mdps_zero_comp_on', None)
+    CS_SP.mdpsZeroFastDeg = _fc
+    CS_SP.mdpsZeroCompDeg = _fc if (_on is not None and _on()) else 0.0
+    CS_SP.mdpsZeroCompBlocks = max(0, min(_fnb, 65535))
+    _bus = getattr(self.CI.CC, 'mdps_zero_bus_deg', None)   # review r1: the shift really on the bus
+    _bd = float(_bus()) if _bus is not None else 0.0
+    CS_SP.mdpsZeroBusDeg = _bd if math.isfinite(_bd) else 0.0
+    _mzf = int(getattr(self.CI.CC, 'mdps_zero_flags', 0))   # review r2 (MZF_*; not in steerGuardFlags)
+    CS_SP.mdpsZeroFlags = _mzf & 0xFF
     # i6n Phase 145: the clone guard (GF_* bits: bound / pre-138 clone / dry clone / clone failed), telemetry only
     CS_SP.steerGuardFlags = int(getattr(self.CI.CC, 'guard_flags', 0)) & 0xFF
+    # i6n Phase 151: the wiper lever position for selfdrived's heavy-rain notice (display only); -1 = not known
+    _wm = getattr(self.CI.CS, 'wiper_mode', None)
+    _ws = bool(getattr(self.CI.CS, 'wiper_stale', True))
+    CS_SP.wiperMode = -1 if (_wm is None or _ws) else (int(_wm) & 3)
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

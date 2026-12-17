@@ -462,7 +462,8 @@ CONFIGS = [
           # decides latActive — without it the whole lateral path replays as inactive
           "lateralDelay", "lateralManeuverPlan", "radarState", "selfdriveStateSP",
           "pandaStates", "carStateSP",   # i6n Phase 75k / 75l
-          "gpsLocationExternal"],        # Phase 141 (dm-1): controlsd_ext (Phase 76) sets carControlSP.gpsFixSeen from it
+          "gpsLocationExternal",         # Phase 141 (dm-1): controlsd_ext (Phase 76) sets carControlSP.gpsFixSeen from it
+          "liveLocationKalman"],         # Phase 151: the slip guard's yaw (carControlSP.slipHoldSide)
     subs=["carControl", "controlsState", "carControlSP"],
     ignore=["logMonoTime", ],
     init_callback=get_car_params_callback,

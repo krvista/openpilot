@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.bsm_guard import BsmLaneGuard, BSM_LANE_GUARD_M, BSM_LANE_GUARD_MIN_PROB
 from openpilot.selfdrive.controls.lib.lowconf_rate_cap import LowConfRateCap, LOWCONF_CAP_DPS, LOWCONF_RELEASE_DPS
 from openpilot.selfdrive.controls.lib.lane_oneside import LaneOneSideGate
+from openpilot.selfdrive.controls.lib.rain_guard import RainSlipGuard, RAIN_SLIP_YAW_MAX_AGE_S
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -260,7 +261,7 @@ LANE_CENTER_L_M = (12.0, 80.0)
 LANE_CENTER_ACC = 0.4
 LANE_CENTER_TAU_S = 0.3
 LANE_CENTER_KI = 0.06e-3       # Phase 77 (was 0.03e-3)
-LANE_CENTER_I_CAP = 0.30e-3    # Phase 77 (was 0.15e-3)
+LANE_CENTER_I_CAP = 0.45e-3    # Phase 77 (was 0.15e-3): 0.30e-3. Phase 155: cap of the OUTPUT I_free + I_b (below)
 LANE_CENTER_I_MAX_K = 1.0e-3
 LANE_CENTER_I_BLEED_S = 20.0
 LANE_CENTER_PROB = [0.5, 0.8]
@@ -268,6 +269,93 @@ LANE_CENTER_SPEED_MS = [30.0 / 3.6, 45.0 / 3.6]
 LANE_CENTER_WIDTH_M = (2.5, 4.6)
 LANE_CENTER_WIDTH_RATIO = 0.25
 LANE_CENTER_BIAS_M = -0.034
+# Phase 151 (report §185, t209): rain lane-centre fade. In rain mode (carStateSP.rainWeight, the car controller's rain_w)
+# the lane-centre weight is no higher than a SMOOTHED confidence of the inner lines: q = interp(lane_min_p,
+# LANE_CENTER_PROB_RAIN, [0, 1]), falling with LANE_CENTER_RAIN_FALL_TAU_S, rising at most LANE_CENTER_RAIN_RISE_PER_S
+# (so a flickering line in rain does not switch the terms on and off), blended by the rain weight:
+#   w = w_dry + rw (min(w_dry, s x speed weight) - w_dry); the integral's contribution is scaled by the same rain fade
+#   (1 + rw (min(1, s) - 1)) - only ever LOWER lane-centre terms (the model plan stays in charge as they fade).
+# A stale / missing carStateSP ramps the weight out at LANE_CENTER_RAIN_RISE_PER_S (no instant jump). Dry (rw below
+# 1e-3) is bit-identical. SHIPPED OFF (design gate 6c, report §185): in the roadsim lane-loss-in-a-curve set (50-120 km/h,
+# loss 1 / 3 s, every ENSEMBLE model) the slower return of the lane terms after the lines come back adds up to +5.9 cm
+# of excursion (gate +2 cm) and +28 % command step (gate +10 %); a faster rise (1 - 5 / s) still fails (+3.2 - 4.5 cm).
+# On the logs the lane terms at partial confidence in rain WERE worse (model vs factory-camera lane centre p90 17 vs 8 cm
+# at lane_min 0.6-0.85 vs >= 0.9), so the item stays in the code, tested, for a later retune. On: True.
+LANE_CENTER_RAIN_FADE = False
+LANE_CENTER_PROB_RAIN = [0.6, 0.9]
+LANE_CENTER_RAIN_FALL_TAU_S = 0.5
+LANE_CENTER_RAIN_RISE_PER_S = 0.5
+# Phase 151: slip / understeer guard (selfdrive/controls/lib/rain_guard.py; yaw = liveLocationKalman
+# angularVelocityCalibrated z, the calibration's source; fresh within RAIN_SLIP_YAW_MAX_AGE_S) -> CarControlSP.slipHoldSide.
+# The car controller holds the wire's outward motion on that side only in rain mode. Kill: RAIN_SLIP_GUARD = False (or
+# rain_guard.RAIN_SLIP_RATIO = 0.0).
+RAIN_SLIP_GUARD = True
+# Phase 155 (report §191, t216; owner 12-17): the lane-centre integral and the MDPS zero offset b. On route e5 (b +0.99
+# deg) the wheels sat ~1 deg right of op's request (the MDPS closes on its own angle STEERING_ANGLE_2 = SAS + b); the
+# integral needed 0.34-0.39e-3 against its 0.30e-3 cap, charged over tens of seconds at KI 0.06e-3 from 30-45 km/h and
+# reset at every lateral-off (all of them stops), so 20-60 s after each engagement the car sat ~+17 cm right. The
+# carcontroller now shifts the wire by the learned offset (opendbc values.py MDPS_ZERO_COMP); here:
+#   - caps: the learned integral I_free keeps HEAD's LANE_CENTER_I_CAP_FREE; the output I_free + I_b is capped at
+#     LANE_CENTER_I_CAP (0.45e-3 = 0.99 deg x Kd(30-80 km/h) 0.34-0.37e-3 + 0.1e-3 of road). KI unchanged (roadsim
+#     margins identical). LANE_CENTER_I_CAP_WIDEN: the free range widens by Kd x |b corrected by the wire / feed-forward|
+#     on the side OPPOSITE to that correction (<= LANE_CENTER_I_CAP), so there the total (integral + b correction) is
+#     never above HEAD's 0.30e-3: on de (b -0.50) HEAD's integral held +0.11e-3 on average = a +0.27e-3 road / model
+#     residual minus the b part; with the b part removed the residual needs more than 0.30e-3 (counterfactual de
+#     +0.7 -> +3.8 cm with the fixed 0.30e-3, +1.7 cm widened; |b| >= 0.4 routes -1.9 -> -0.75 cm b-signed).
+#   - b feed-forward (LANE_CENTER_I_FF_B): I_b = Kd(v) x (b_conf - c_applied), Kd = |VM curvature per deg of wheel|,
+#     + = left (b > 0: the wheels sit right -> more left). b_conf = carStateSP.mdpsZeroFastDeg (the learner's confident
+#     target), c_applied = carStateSP.mdpsZeroCompDeg (what the wire applies; = b_conf with the wire compensation on, so
+#     I_b = 0 then and the two never correct twice). With the wire compensation killed I_b carries all of b_conf from the
+#     first frame of every engagement (no charging). Lateral active only, every speed, not rain-weighted; part of the
+#     lane add, so the Phase 106 press fade takes it out under a press.
+#   - transfer (LANE_CENTER_I_TRANSFER): when the b-part corrected elsewhere (b_conf with I_FF_B, else c_applied) moves
+#     by dB, I_free -= Kd x dB, never past 0 (the integral gives up the b it had absorbed; a fresh integral has none)
+#     and within LANE_CENTER_I_CAP_FREE. Without it the integral and the new correction add up (e5 counterfactual -2.6 cm).
+#   - hold (LANE_CENTER_I_HOLD, as briefed; review r2: shipped OFF, see below): I_free survives a lateral-off gap < LANE_CENTER_I_HOLD_GAP_S whose speed
+#     never fell below LANE_CENTER_I_HOLD_MIN_KPH, with no blinker / lane change in it (else 0 as HEAD). Logged routes:
+#     every lateral-off is a stop of 3-140 s, so this never acts there; LANE_CENTER_I_HOLD_STOP (owner option, off): also
+#     across a stop up to LANE_CENTER_I_HOLD_STOP_S with a heading change <= LANE_CENTER_I_HOLD_STOP_DEG and no lane
+#     change, and no bleed below LANE_CENTER_SPEED_MS while both lines are usable.
+# Kill (= HEAD exactly): LANE_CENTER_I_CAP = LANE_CENTER_I_CAP_FREE = 0.30e-3, LANE_CENTER_I_CAP_WIDEN = False, LANE_CENTER_I_FF_B = False,
+# LANE_CENTER_I_TRANSFER = False, LANE_CENTER_I_HOLD = False (LANE_CENTER_I_HOLD_STOP off); LANE_CENTER_I_HAND_HEAD
+# (below) is then exactly inert (the shadow equals the integral).
+LANE_CENTER_I_CAP_FREE = 0.30e-3
+LANE_CENTER_I_CAP_WIDEN = True
+# Review r1: LANE_CENTER_I_FF_B DEFAULT OFF. Under a hand the integral's output is HEAD's (LANE_CENTER_I_HAND_HEAD below),
+# but the request it adds hands off (~1 deg of wheel on e5) is still on the wire when a hand arrives - the car controller
+# chases HEAD's request at the governor rate, and nothing there knows the feed-forward part to take it off at once. The
+# chained controlsd -> CarController check (t216 vf2/chain.py, 10 hand windows each) put 4.2 % of e5's strict frames and
+# 8-12 % of e5 / de's 60-120 Nm frames above HEAD's force. The wire compensation (values.py MDPS_ZERO_COMP) is the form
+# of this correction that the car controller can take off under a hand. With both off, WIDEN / TRANSFER below are inert.
+LANE_CENTER_I_FF_B = False
+LANE_CENTER_I_TRANSFER = True
+# Review r2: LANE_CENTER_I_HOLD DEFAULT OFF (= HEAD: the integral resets at every lateral-off). The hold restores _lc_i
+# but not the hand shadow _lcb_ih (HEAD's integral, reset to 0 at the same lateral-off), so after a held gap the
+# hands-off output differs from HEAD's for the rest of the engagement and steps to the shadow at the next hand onset
+# (unit check: 0.30e-3 -> 0, ~0.7 deg of wheel request at the grab) - the same mechanism that kept LANE_CENTER_I_FF_B off.
+# Restoring the shadow too would put a non-HEAD request under the hand instead. It never acts on the logged routes
+# (every lateral-off there is a stop of 3-140 s), so nothing measured is lost. Before enabling: blend the hand
+# hand-over instead of stepping, prove hand / strict force <= HEAD with vf2/chain.py on an injected held gap, and log
+# each restore so the first on-road occurrences can be reviewed. The functions stay (inert) for that work.
+LANE_CENTER_I_HOLD = False
+LANE_CENTER_I_HOLD_GAP_S = 10.0
+LANE_CENTER_I_HOLD_MIN_KPH = 30.0
+LANE_CENTER_I_HOLD_STOP = False   # acts only with LANE_CENTER_I_HOLD (same precondition before enabling)
+LANE_CENTER_I_HOLD_STOP_S = 180.0
+LANE_CENTER_I_HOLD_STOP_DEG = 30.0
+# Phase 155 review r1 (LANE_CENTER_I_HAND_HEAD): under a hand the integral's OUTPUT is HEAD's. A shadow integral
+# (_lcb_ih) runs HEAD's rule on the same inputs (+-LANE_CENTER_I_CAP_FREE, no transfer / widening / hold / feed-forward,
+# reset at every lateral-off); while a hand is on (EPS flag or driver_pressed, carStateSP.handFlags HAND_ON, or raw
+# |steeringTorque| >= LANE_CENTER_I_HAND_NM; HOD is not used) the term outputs the shadow exactly, and it blends back to
+# the Phase 155 output over LANE_CENTER_I_HAND_BLEND_S after the hand (as the carcontroller's wire shift returns:
+# MDPS_ZERO_COMP_QUIET_FRAMES + 1 deg/s). So in hand frames the lane integral never commands more than HEAD would on the
+# same drive (the widened range / I_b exist only hands-off), and the wire shift and the integral leave together: the
+# carcontroller drops the shift a hand does not allow at 60 Nm while the output goes back to HEAD's integral, which
+# still holds b. The widening (_lcb_free_bounds) follows the shift actually on the bus (carStateSP.mdpsZeroBusDeg), not
+# the learner target, so it is never wider than what the wire applies. Kill: LANE_CENTER_I_HAND_HEAD = False.
+LANE_CENTER_I_HAND_HEAD = True
+LANE_CENTER_I_HAND_NM = 60.0
+LANE_CENTER_I_HAND_BLEND_S = 1.5
 # Phase 77 (route a7, report 107): the first drive with the term sat +5 cm right of the target on straights and still
 # cut curves 15 cm inside. On straights the term was pushing -0.12e-3 on average (road crown + the model's own
 # preference) with its integral at the 0.15e-3 cap and 25 s slow -> KI and the cap doubled. In curves the integral
@@ -666,6 +754,136 @@ MODEL_NONFINITE_RAMP_END_S = 2.20  # ramp factor reaches 0 here; it multiplies t
                                    # command is at 0.76 / 0.09 / 0.00 of the held value 0.3 / 0.5 / 0.7 s into the gap
 
 
+# ---- Phase 155 (LANE_CENTER_I_*): module functions (the tests drive _lane_center with a bare namespace as self)
+def _lcb_kd(self, v: float) -> float:
+  """Phase 155: curvature per degree of steering-wheel angle at v (the VehicleModel; 0 without one)."""
+  vm = getattr(self, "VM", None)
+  if vm is None or not math.isfinite(v):
+    return 0.0
+  kd = abs(float(vm.calc_curvature(math.radians(1.0), max(v, 1.0), 0.0)))
+  return kd if math.isfinite(kd) else 0.0
+
+
+def _lcb_inputs(self) -> tuple[float, float, float]:
+  """Phase 155: (b_conf, c_target, c_bus) of this frame from carStateSP (zeros when missing / stale): the learner's
+  confident offset, the wire compensation's target and the shift actually on the bus (deg, + = left)."""
+  sm = getattr(self, "sm", None)
+  if sm is None:
+    return 0.0, 0.0, 0.0
+  try:
+    return ControlsExt.get_mdps_zero_fast(sm)
+  except (AttributeError, KeyError, TypeError):
+    return 0.0, 0.0, 0.0
+
+
+def _lcb_corrected(self, applied: bool = False) -> float:
+  """Phase 155: the part of b corrected outside the integral (wire + feed-forward), deg. applied=False: the target
+  (what the transfer follows: the integral gives up b as it becomes known - it is held under a hand, so the shift's
+  short hand fades must not pump it); applied=True: what is on the bus this frame plus the feed-forward (the widening)."""
+  b, c, k = _lcb_inputs(self)
+  if applied:
+    return k + ((b - c) if LANE_CENTER_I_FF_B else 0.0)
+  return b if LANE_CENTER_I_FF_B else c
+
+
+def _lcb_free_bounds(self, v: float) -> tuple[float, float]:
+  """Phase 155: the learned integral's range. +-LANE_CENTER_I_CAP_FREE (HEAD's 0.30e-3); with LANE_CENTER_I_CAP_WIDEN
+  it widens by Kd x |b corrected outside it| on the side OPPOSITE to that correction (never beyond LANE_CENTER_I_CAP),
+  so on that side the total (integral + wire / feed-forward) is never above HEAD's cap - the integral may keep holding
+  a road / model residual that HEAD's integral held together with b (de: b -0.50, residual +0.27e-3)."""
+  if not LANE_CENTER_I_CAP_WIDEN:
+    return -LANE_CENTER_I_CAP_FREE, LANE_CENTER_I_CAP_FREE
+  kb = _lcb_kd(self, v) * _lcb_corrected(self, applied=True)
+  return (max(-LANE_CENTER_I_CAP, -LANE_CENTER_I_CAP_FREE - max(kb, 0.0)),
+          min(LANE_CENTER_I_CAP, LANE_CENTER_I_CAP_FREE + max(-kb, 0.0)))
+
+
+def _lcb_transfer(self, CS, integ: float, v: float) -> float:
+  """Phase 155 (LANE_CENTER_I_TRANSFER): when the b-part corrected outside the integral moves by dB, the integral
+  gives up Kd x dB of what it had absorbed - never past 0, within LANE_CENTER_I_CAP_FREE."""
+  bc = _lcb_corrected(self)
+  prev = getattr(self, "_lcb_prev", None)
+  self._lcb_prev = bc
+  if prev is None or bc == prev or not math.isfinite(integ):
+    return integ
+  d = _lcb_kd(self, v) * (bc - prev)
+  new = integ - d
+  if new * integ < 0.0 or integ == 0.0:
+    new = 0.0
+  lo, hi = _lcb_free_bounds(self, v)
+  return float(_clip(new, lo, hi))
+
+
+def _lcb_bias(self, integ: float, v: float) -> float:
+  """Phase 155: the integral's output = clip(I_free + I_b, LANE_CENTER_I_CAP), I_b = Kd(v) (b_conf - c_applied)
+  (LANE_CENTER_I_FF_B; + = left). Returns integ itself when I_b = 0 and the caps leave it alone (bit-identical)."""
+  i_b = 0.0
+  if LANE_CENTER_I_FF_B:
+    b, c, _ = _lcb_inputs(self)
+    i_b = _lcb_kd(self, v) * (b - c)
+    if not math.isfinite(i_b):
+      i_b = 0.0
+  self._lcb_ib = i_b
+  out = integ if (i_b == 0.0 and abs(integ) <= LANE_CENTER_I_CAP) else float(_clip(integ + i_b, -LANE_CENTER_I_CAP,
+                                                                                  LANE_CENTER_I_CAP))
+  if LANE_CENTER_I_HAND_HEAD:
+    # review r1: under a hand HEAD's integral exactly, blended back over LANE_CENTER_I_HAND_BLEND_S after it
+    ih = float(getattr(self, "_lcb_ih", 0.0))
+    wq = min(getattr(self, "_lcb_hq", 10 ** 6) * DT_CTRL / LANE_CENTER_I_HAND_BLEND_S, 1.0)
+    if wq < 1.0 and math.isfinite(ih):
+      out = ih + wq * (out - ih) if wq > 0.0 else ih
+  return out
+
+
+def _lcb_head_integ(ih: float, frozen: bool, w_i: float, k_action: float, e0: float, seen: bool, wa: float) -> float:
+  """Phase 155 review r1: one step of HEAD's lane-centre integral rule (the shadow under a hand): +-CAP_FREE."""
+  if frozen:
+    return ih
+  if w_i > 0.0:
+    if abs(k_action) < LANE_CENTER_I_MAX_K and LANE_CENTER_KI > 0.0:
+      ih = float(_clip(ih + LANE_CENTER_KI * w_i * e0 * DT_CTRL, -LANE_CENTER_I_CAP_FREE, LANE_CENTER_I_CAP_FREE))
+  elif not seen or wa >= 0.5:
+    ih *= max(1.0 - DT_CTRL / LANE_CENTER_I_BLEED_S, 0.0)
+  return ih if math.isfinite(ih) else 0.0
+
+
+def _lcb_hand_update(self, hand: bool) -> None:
+  """Phase 155 review r1: frames since a hand (LANE_CENTER_I_HAND_HEAD; no HOD)."""
+  self._lcb_hq = 0 if hand else min(getattr(self, "_lcb_hq", 10 ** 6) + 1, 10 ** 6)
+
+
+def _lcb_hold_off(self, CS, mf) -> None:
+  """Phase 155 (LANE_CENTER_I_HOLD / _STOP): one lateral-off frame - remember the integral at the first one and
+  whether the gap still qualifies (speed, blinker / lane change, heading)."""
+  if getattr(self, "_lcb_gap", None) is None:
+    self._lcb_saved = float(getattr(self, "_lc_i", 0.0))
+    self._lcb_gap, self._lcb_vmin, self._lcb_head, self._lcb_lc = 0, float(CS.vEgo), 0.0, False
+  self._lcb_gap += 1
+  v = float(CS.vEgo)
+  self._lcb_vmin = min(self._lcb_vmin, v) if math.isfinite(v) else -1.0
+  yr = float(getattr(CS, "yawRate", 0.0))
+  self._lcb_head += math.degrees(yr) * DT_CTRL if math.isfinite(yr) else 1e3
+  if CS.leftBlinker or CS.rightBlinker or mf.lane_change_state != LaneChangeState.off:
+    self._lcb_lc = True
+
+
+def _lcb_hold_on(self) -> None:
+  """Phase 155: the first lateral-active frame after a gap - restore the integral when the gap qualifies."""
+  gap = getattr(self, "_lcb_gap", None)
+  self._lcb_gap = None
+  if gap is None:
+    return
+  saved = getattr(self, "_lcb_saved", 0.0)
+  t = gap * DT_CTRL
+  ok = not self._lcb_lc and math.isfinite(saved)
+  short = LANE_CENTER_I_HOLD and t < LANE_CENTER_I_HOLD_GAP_S and self._lcb_vmin * 3.6 >= LANE_CENTER_I_HOLD_MIN_KPH
+  # review r3: the stop option shares the hold's hand-shadow defect, so it acts only together with LANE_CENTER_I_HOLD
+  stop = (LANE_CENTER_I_HOLD and LANE_CENTER_I_HOLD_STOP and t <= LANE_CENTER_I_HOLD_STOP_S
+          and abs(self._lcb_head) <= LANE_CENTER_I_HOLD_STOP_DEG)
+  if ok and (short or stop):
+    self._lc_i = float(_clip(saved, -LANE_CENTER_I_CAP, LANE_CENTER_I_CAP))
+
+
 class Controls(ControlsExt):
   def __init__(self) -> None:
     self.params = Params()
@@ -723,6 +941,11 @@ class Controls(ControlsExt):
     self._hlg_quiet = 0         # Phase 115: frames with the hand under HAND_LANE_GAP_OFF_TQ
     self.steer_flags = 0                         # Phase 46: STEER_FLAG_* of the last frame
     self.lane_oneside = LaneOneSideGate(DT_CTRL)  # Phase 130: factory-camera one-sided mismatch flag (log only as shipped)
+
+    self.rain_slip = RainSlipGuard(DT_CTRL)   # Phase 151: slip / understeer guard -> CarControlSP.slipHoldSide
+    self.slip_hold_side = 0
+    self._rain_w_lane = 0.0                   # Phase 151: carStateSP.rainWeight for the lane fade (ramped out when stale)
+    self._lc_rs = 1.0                         # Phase 151: smoothed rain lane confidence
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -798,7 +1021,17 @@ class Controls(ControlsExt):
     pe = getattr(self, "_lc_e", 0.0)
     pf = getattr(self, "_lc_f", 0.0); raw_f = 0.0
     usual = getattr(self, "_lc_usual", None); wa = getattr(self, "_lc_wa", 1.0); seen = False; w_i = 0.0
+    lines_ok = False   # Phase 155 (LANE_CENTER_I_HOLD_STOP only): both lines usable at the car and at L
+    integ = _lcb_transfer(self, CS, integ, v) if LANE_CENTER_I_TRANSFER else integ   # Phase 155
     n_us = getattr(self, "_lc_usual_n", 0)
+    # Phase 151: the rain confidence smoother (every call, dry too; read only in rain)
+    rs = getattr(self, "_lc_rs", 1.0)
+    _lm = mf.lane_min_p
+    _q = float(_interp(_lm, LANE_CENTER_PROB_RAIN, [0.0, 1.0])) if math.isfinite(_lm) else 0.0
+    rs = rs + DT_CTRL / (LANE_CENTER_RAIN_FALL_TAU_S + DT_CTRL) * (_q - rs) if _q < rs else min(_q, rs + LANE_CENTER_RAIN_RISE_PER_S * DT_CTRL)
+    self._lc_rs = rs
+    rw = min(float(getattr(self, "_rain_w_lane", 0.0)), 1.0)
+    rain_fade = LANE_CENTER_RAIN_FADE and rw >= 1e-3
     frozen = LEARN_FREEZE_HANDS and getattr(self, "_learn_frozen", False)   # Phase 105
     os_gate = getattr(self, "lane_oneside", None) if (LANE_ONESIDE_GATE and LANE_ONESIDE_LOG) else None   # Phase 130
     os_g = os_gate.weight if os_gate is not None else 1.0                    # (1.0 as shipped: the gate is off)
@@ -810,8 +1043,11 @@ class Controls(ControlsExt):
         c0, cd_, pd, w0, wd = pv
         if (LANE_CENTER_WIDTH_M[0] <= w0 <= LANE_CENTER_WIDTH_M[1] and LANE_CENTER_WIDTH_M[0] <= wd <= LANE_CENTER_WIDTH_M[1]
             and abs(wd / w0 - 1.0) <= LANE_CENTER_WIDTH_RATIO):
+          lines_ok = mf.lane_min_p >= LANE_CENTER_PROB[1]
           w = (float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0]))
                * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0])))
+          if rain_fade:                                   # Phase 151: never above the smoothed rain confidence
+            w = w + rw * (min(w, rs * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0]))) - w)
           if LANE_STATE_RESET and not math.isfinite(w):
             w = 0.0
           if LANE_AVOID_RELEASE and w > 0.0 and math.isfinite(k_action):          # Phase 83
@@ -852,7 +1088,10 @@ class Controls(ControlsExt):
       pass                                                # Phase 105: held exactly while a hand is on (no update, no bleed)
     elif w_i > 0.0:
       if abs(k_action) < LANE_CENTER_I_MAX_K and LANE_CENTER_KI > 0.0:
-        integ = float(_clip(integ + LANE_CENTER_KI * w_i * e0 * DT_CTRL, -LANE_CENTER_I_CAP, LANE_CENTER_I_CAP))
+        lo_i, hi_i = _lcb_free_bounds(self, v)   # Phase 155 (HEAD: +-LANE_CENTER_I_CAP)
+        integ = float(_clip(integ + LANE_CENTER_KI * w_i * e0 * DT_CTRL, lo_i, hi_i))
+    elif LANE_CENTER_I_HOLD_STOP and lines_ok and v < LANE_CENTER_SPEED_MS[0]:
+      pass                                                # Phase 155 option: kept through a stop while the lines are usable
     elif not seen or wa >= 0.5:                           # released for an avoidance: held, not bled
       integ *= max(1.0 - DT_CTRL / LANE_CENTER_I_BLEED_S, 0.0)
     # Phase 83 bookkeeping: no usable lane for LANE_AVOID_RESET_S forgets the usual spot (another road)
@@ -864,9 +1103,16 @@ class Controls(ControlsExt):
     if usual is not None and not math.isfinite(usual) or not math.isfinite(wa):
       usual = None; wa = 1.0
     self._lc_usual, self._lc_wa, self._lc_avoid_gap, self._lc_usual_n = usual, wa, gap, n_us
+    _nf = not (math.isfinite(p) and math.isfinite(pe) and math.isfinite(pf))   # (Phase 155: HEAD's reset, for the shadow)
     if not (math.isfinite(p) and math.isfinite(integ) and math.isfinite(pe) and math.isfinite(pf)):
       p = integ = pe = pf = 0.0
     self._lc_p, self._lc_i, self._lc_e, self._lc_f = p, integ, pe, pf
+    if LANE_CENTER_I_HAND_HEAD:   # Phase 155 review r1: HEAD's integral on the same inputs (the output under a hand)
+      self._lcb_ih = 0.0 if _nf else _lcb_head_integ(float(getattr(self, "_lcb_ih", 0.0)), frozen, w_i, k_action, e0,
+                                                     seen, wa)
+    integ = _lcb_bias(self, integ, v)   # Phase 155: + I_b, output cap (= integ exactly when I_b = 0)
+    if rain_fade:
+      integ = integ * (1.0 + rw * (min(1.0, rs) - 1.0))   # Phase 151 (R11a): the integral's output fades too (state kept)
     if os_g < 1.0:
       return os_g * (p + integ + pe + pf)   # Phase 130 gate (shipped off)
     return p + integ + pe + pf
@@ -1068,6 +1314,51 @@ class Controls(ControlsExt):
       return 0.0
     return d - math.copysign(self._hlg_cap, d)
 
+  def _rain_weight_update(self):
+    """Phase 151: the car controller's rain weight (carStateSP.rainWeight) for the lane fade; a stale / missing / bad
+    message ramps it out at LANE_CENTER_RAIN_RISE_PER_S instead of dropping it to 0 at once (R11c)."""
+    rw = None
+    sm = getattr(self, 'sm', None)
+    try:
+      if sm.alive.get('carStateSP', False) and sm.seen.get('carStateSP', False):
+        rw = float(sm['carStateSP'].rainWeight)
+    except Exception:  # noqa: BLE001 - a missing field / stand-in reads as stale
+      rw = None
+    if rw is not None and math.isfinite(rw):
+      self._rain_w_lane = min(max(rw, 0.0), 1.0)
+    else:
+      self._rain_w_lane = max(float(getattr(self, '_rain_w_lane', 0.0)) - LANE_CENTER_RAIN_RISE_PER_S * DT_CTRL, 0.0)
+
+  def _slip_yaw(self):
+    """Phase 151: (yaw rate rad/s, ok) from liveLocationKalman angularVelocityCalibrated z - valid, alive and at most
+    RAIN_SLIP_YAW_MAX_AGE_S old (R10)."""
+    sm = getattr(self, 'sm', None)
+    try:
+      if not (sm.alive.get('liveLocationKalman', False) and sm.seen.get('liveLocationKalman', False)):
+        return math.nan, False
+      if (sm.frame - sm.recv_frame['liveLocationKalman']) * DT_CTRL > RAIN_SLIP_YAW_MAX_AGE_S + 1e-9:
+        return math.nan, False
+      av = sm['liveLocationKalman'].angularVelocityCalibrated
+      vals = list(av.value)
+      if len(vals) < 3 or not av.valid:
+        return math.nan, False
+      return float(vals[2]), math.isfinite(vals[2])
+    except Exception:  # noqa: BLE001 - no yaw: the guard stays off
+      return math.nan, False
+
+  def _slip_guard_step(self, CS, CC, mf, pressed_now):
+    """Phase 151: one step of the slip guard (computed always; published as CarControlSP.slipHoldSide)."""
+    if not RAIN_SLIP_GUARD:
+      self.slip_hold_side = 0
+      return
+    guard = getattr(self, 'rain_slip', None)
+    if guard is None:
+      guard = self.rain_slip = RainSlipGuard(DT_CTRL)
+    yaw, ok = self._slip_yaw()
+    self.slip_hold_side = int(guard.update(float(CS.vEgo), float(self.curvature), yaw, ok, float(self.desired_curvature),
+                                                    bool(pressed_now), mf.lane_change_state != LaneChangeState.off,
+                                                    bool(CC.latActive)))
+
   def state_control(self):
     CS = self.sm['carState']
 
@@ -1085,6 +1376,7 @@ class Controls(ControlsExt):
     # Ioniq 6 N never took that branch). Assign it once here and reuse downstream.
     self.lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
     self._update_model_lat_delay()   # Phase 64b
+    self._rain_weight_update()       # Phase 151
 
     # Update Torque Params
     if self.CP.lateralTuning.which() == 'torque':
@@ -1175,8 +1467,14 @@ class Controls(ControlsExt):
     hand_now = pressed_now or bool(hand & HAND_ON) or (LEARN_FREEZE_HOD and bool(hand & HAND_HOD))
     self._hand_quiet = 0 if hand_now else min(getattr(self, "_hand_quiet", 10 ** 6) + 1, 10 ** 6)
     self._learn_frozen = LEARN_FREEZE_HANDS and self._hand_quiet < int(round(LEARN_FREEZE_QUIET_S / DT_CTRL))
+    if LANE_CENTER_I_HAND_HEAD:   # Phase 155 review r1 (no HOD)
+      _tq_cs = float(getattr(CS, "steeringTorque", 0.0))
+      _lcb_hand_update(self, pressed_now or bool(hand & HAND_ON)
+                       or (math.isfinite(_tq_cs) and abs(_tq_cs) >= LANE_CENTER_I_HAND_NM))
 
     # Phase 73c: lane-centre term
+    if CC.latActive and (LANE_CENTER_I_HOLD or LANE_CENTER_I_HOLD_STOP):
+      _lcb_hold_on(self)   # Phase 155
     if CC.latActive:
       # Phase 90 (not on the held command: it would compound)
       if MODEL_K_TRIM > 0.0 and self._model_nonfinite_frames == 0 and math.isfinite(new_desired_curvature):
@@ -1222,7 +1520,12 @@ class Controls(ControlsExt):
       self._press_g = 1.0
       self._press_x = 0.0
       self._lc_p = 0.0
+      if LANE_CENTER_I_HOLD or LANE_CENTER_I_HOLD_STOP:
+        _lcb_hold_off(self, CS, mf)   # Phase 155 (remembers _lc_i before it is cleared)
+      if LANE_CENTER_I_TRANSFER:
+        self._lcb_prev = _lcb_corrected(self)   # Phase 155: no transfer for what moved while lateral was off
       self._lc_i = 0.0
+      self._lcb_ih = 0.0   # Phase 155 review r1: HEAD's integral resets here
       self._lc_e = 0.0
       if LANE_STATE_RESET:   # Phase 84
         self._lc_f = 0.0
@@ -1411,6 +1714,7 @@ class Controls(ControlsExt):
         x = float(_clip(x115, min(0.0, d_w), max(0.0, d_w)))
       fade = math.degrees(self.VM.get_steer_from_curvature(-x, CS.vEgo, 0.0))   # base - faded angle (angle = -curvature)
       self.press_fade_deg = fade if math.isfinite(fade) else 0.0
+    self._slip_guard_step(CS, CC, mf, pressed_now)   # Phase 151 (on the request, before the actuator conversion)
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)

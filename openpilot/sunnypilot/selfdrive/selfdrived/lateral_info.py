@@ -225,3 +225,51 @@ class LateralInfo:
         events.append(EventNameSP.lfaHoldOffPaused)
     self.gave_up_prev = gave_up
     return events
+
+
+# Phase 151 (report §185, t209): heavy-rain notice. With the wiper lever on LOW or HIGH (carStateSP.wiperMode 2 / 3; AUTO
+# never raises it) for HEAVY_RAIN_NOTICE_ON_S while MADS is active and op is really steering (latActive, the request not
+# passive, no other status line this frame - design check B1: it must never hide 'Steering Paused' / 'Factory LFA
+# Active'), a silent one-line status 'Heavy Rain: Steering Assist Limited' (rain mode slows op's steering at the output).
+# Held HEAVY_RAIN_NOTICE_HOLD_S after the lever leaves LOW / HIGH; cleared at once when MADS is no longer active, lateral
+# is not active / paused, another status line is up, or carStateSP is not fresh. Informational only: not a hands-off
+# warning, no sound, nothing feeds steering, the driver monitor or the hands-on detection. Kill: HEAVY_RAIN_NOTICE = False.
+HEAVY_RAIN_NOTICE = True
+HEAVY_RAIN_NOTICE_ON_S = 2.0
+HEAVY_RAIN_NOTICE_HOLD_S = 10.0
+HEAVY_RAIN_NOTICE_STEER_S = 1.0   # op steering this long (no pause / other status line) before the line is (re)drawn
+_LATERAL_STATUS_EVENTS = (EventNameSP.lateralPaused, EventNameSP.lateralPausedStatus, EventNameSP.factoryLfaActive,
+                          EventNameSP.lfaHoldOffPaused)
+
+
+class HeavyRainNotice:
+  def __init__(self, dt: float = DT_CTRL):
+    self.dt = dt
+    self.on_t = 0.0        # s the lever has been on LOW / HIGH (with MADS active)
+    self.off_t = 1e6       # s since the lever left LOW / HIGH
+    self.shown = False
+    self.steer_t = 0.0     # s op has been steering with no other status line
+
+  def update(self, cs_sp, mads_active: bool, lat_active: bool, other_events=()) -> list[int]:
+    """cs_sp: carStateSP, or None when it is not fresh. other_events: this frame's lateral status events."""
+    dt = self.dt
+    heavy = cs_sp is not None and int(getattr(cs_sp, 'wiperMode', -1)) in (2, 3)
+    if heavy and mads_active:
+      self.on_t = min(self.on_t + dt, 1e6)
+      self.off_t = 0.0
+    else:
+      self.on_t = 0.0
+      self.off_t = min(self.off_t + dt, 1e6)
+    steering = (cs_sp is not None and bool(lat_active) and not bool(getattr(cs_sp, 'lateralControlPaused', False))
+                and int(getattr(cs_sp, 'lateralPausedReason', 0)) == 0)
+    if not HEAVY_RAIN_NOTICE or cs_sp is None or not mads_active:
+      self.shown = False
+    elif self.on_t >= HEAVY_RAIN_NOTICE_ON_S - 1e-6:
+      self.shown = True
+    elif self.off_t >= HEAVY_RAIN_NOTICE_HOLD_S - 1e-6:
+      self.shown = False
+    clear = steering and not any(e in _LATERAL_STATUS_EVENTS for e in other_events)
+    self.steer_t = min(self.steer_t + dt, 1e6) if clear else 0.0
+    if self.shown and clear and self.steer_t >= HEAVY_RAIN_NOTICE_STEER_S - 1e-6:
+      return [EventNameSP.heavyRainNotice]
+    return []

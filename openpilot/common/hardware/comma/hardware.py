@@ -57,6 +57,49 @@ def get_default_route_iface():
     routes = [(int(route[6]), route[0]) for line in f.readlines()[1:] if (route := line.split())[1] == "00000000" and int(route[3], 16) & 0x1]
   return min(routes)[1] if routes else None
 
+# i6n Phase 151 (report §185; t205 M1): deviceState.gpuUsagePercent was 0 on every comma 4 route. kgsl's gpubusy is the
+# (busy, total) of the driver's last closed sampling window and reads "0 0" when no window has closed (the GPU clock is
+# forced on, so the devfreq governor that closes windows does not poll): busy / total then raised ZeroDivisionError,
+# which the bare except turned into 0 - an idle GPU and a broken metric looked the same. kgsl's gpu_busy_percentage is
+# computed from the same busy / total pair and prints "0 %" in exactly that case, so it cannot tell the two apart
+# either. Now: gpubusy first, a value only when its total is > 0 (total == 0 = not known); gpu_busy_percentage only when
+# gpubusy cannot be read at all; else the last good value for a few reads; else -1 = not known (never a silent 0).
+# Telemetry only (not checked on the device yet). Kill: GPU_USAGE_FIX = False (= the old read).
+GPU_USAGE_FIX = True
+GPU_BUSY_PCT_PATH = '/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage'
+GPU_BUSY_PATH = '/sys/class/kgsl/kgsl-3d0/gpubusy'
+GPU_USAGE_HOLD_READS = 5
+_gpu_last = [None, 0]   # (last good value, reads since)
+
+
+def read_gpu_usage_percent(pct_path: str = GPU_BUSY_PCT_PATH, busy_path: str = GPU_BUSY_PATH) -> float:
+  val, busy_read = None, False
+  try:
+    with open(busy_path) as f:
+      used, total = (int(v) for v in f.read().split()[:2])
+    busy_read = True
+    if total > 0 and 0 <= used <= total:
+      val = 100.0 * used / total
+  except Exception:
+    val = None
+  if val is None and not busy_read:
+    try:   # gpubusy missing / unreadable only: the driver's own percentage (same counters)
+      with open(pct_path) as f:
+        txt = f.read().strip().rstrip('%').strip()
+      x = float(txt.split()[0])
+      if 0.0 <= x <= 100.0:
+        val = x
+    except Exception:
+      val = None
+  if val is not None:
+    _gpu_last[0], _gpu_last[1] = val, 0
+    return val
+  _gpu_last[1] += 1
+  if _gpu_last[0] is not None and _gpu_last[1] <= GPU_USAGE_HOLD_READS:
+    return _gpu_last[0]
+  return -1.0
+
+
 class HardwareComma(HardwareBase):
   """
     This platform covers the Snapdragon 845-based comma devices:
@@ -333,12 +376,14 @@ class HardwareComma(HardwareBase):
       affine_irq(6, n)
 
   def get_gpu_usage_percent(self):
-    try:
-      with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
-        used, total = f.read().strip().split()
-      return 100.0 * int(used) / int(total)
-    except Exception:
-      return 0
+    if not GPU_USAGE_FIX:
+      try:
+        with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
+          used, total = f.read().strip().split()
+        return 100.0 * int(used) / int(total)
+      except Exception:
+        return 0
+    return read_gpu_usage_percent()
 
   def initialize_hardware(self):
     if self.amplifier is not None:

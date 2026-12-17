@@ -131,7 +131,7 @@ def nan_run(n_nan):
 
 def test_nan_action_leaves_the_command_within_the_pre_nan_value():
   k0, during, after, st0, st1 = nan_run(20)                           # 0.2 s = the pure hold
-  assert k0 > 2.0e-4 and st0[1] == pytest.approx(cd.LANE_CENTER_I_CAP)   # saturated term (integral at its cap)
+  assert k0 > 2.0e-4 and st0[1] == pytest.approx(cd.LANE_CENTER_I_CAP_FREE)   # saturated term (integral at its cap; Phase 155: the learned part keeps 0.30e-3)
   assert np.all(np.abs(during) <= abs(k0) * (1.0 + 1e-9))
   assert during[-1] == pytest.approx(k0, rel=1e-6)                    # held, not grown
   assert st1 == st0                                                   # the two states are kept, not zeroed

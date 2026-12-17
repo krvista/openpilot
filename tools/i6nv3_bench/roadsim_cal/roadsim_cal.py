@@ -102,6 +102,11 @@ def read_controlsd(path=CONTROLSD, names=HEAD_NAMES):
 _SRC = read_controlsd()
 HEAD_FROM_SOURCE = tuple(k for k in HEAD_NAMES if k in _SRC)      # all of HEAD_NAMES inside the repository
 HEAD = {k: _SRC.get(k, FALLBACK[k]) for k in HEAD_NAMES}
+# Phase 155: controlsd clamps the integral itself at LANE_CENTER_I_CAP_FREE; LANE_CENTER_I_CAP caps the output I_free + I_b
+# (= the integral while LANE_CENTER_I_FF_B is off). This model has no I_b, so its integral clamp is the free cap.
+_CAP_FREE = read_controlsd(names=("LANE_CENTER_I_CAP_FREE",)).get("LANE_CENTER_I_CAP_FREE")
+if _CAP_FREE is not None:
+  HEAD["LANE_CENTER_I_CAP"] = _CAP_FREE
 
 # chain after controlsd + simulator-only knobs. Every constant can be overridden: params(NAME=..)
 CHAIN = dict(

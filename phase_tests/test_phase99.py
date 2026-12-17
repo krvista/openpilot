@@ -84,4 +84,6 @@ def test_input_only():
     # lowers the gain; HOD never starts or ends it)
     assert src.count("hod_state") == (1 if f == "carcontroller.py" else 0)
     if f == "carcontroller.py":
-      assert "int(getattr(CS, 'hod_state', -1)))" in src.split("gain_tx = self._hold_climb_freeze(")[1].split("\n\n")[0]
+      # Phase 151 (later): read once (_hod_in) for the freeze onset and, in rain, the slew's hand test (slower only)
+      assert "_hod_in = int(getattr(CS, 'hod_state', -1))" in src
+      assert "_hod_in)" in src.split("gain_tx = self._hold_climb_freeze(")[1].split("\n\n")[0]

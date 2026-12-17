@@ -193,8 +193,19 @@ _P145_OWN = frozenset(('p145_kind', 'p138_shadow', 'p138_v', 'p138_diff', 'p138_
 # aci_gain_wire: hcf_pre, the gain before the freeze, is compared in its place below; rain_lim_rate is set afresh every
 # frame).
 _P148_HCF = frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound', 'aci_gain_wire', 'rain_lim_rate',
-                       'hcf_ret', 'hcf_flat'))   # (Phase 150: hcf_ret; Phase 152: hcf_flat)
+                       'hcf_ret', 'hcf_flat',    # (Phase 150: hcf_ret; Phase 152: hcf_flat)
+                       'hcf_low', 'hcf_floor', 'hcf_since', 'hcf_rg', 'hcf_sgn', 'hcf_regrab'))   # (Phase 154)
+# Phase 155: the MDPS zero-offset wire shift's own state (a post-step on the message only; review r1: nothing upstream
+# reads it, so a clone - which never runs the shift - needs none of it).
+_P155_MZC = frozenset(('mzc_bus_c', 'mzc_bus_last_c', 'mzc_quiet', 'mzc_step_age', 'mzc_gain_cap', 'mzc_target',
+                       'mzc_active', 'mzc_hand', 'mzc_lag', 'mzc_resync', 'mzc_gain_sent'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
+# Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
+# them - the normal path): the rain wire filter's chain of the angle really sent and the Phase 133 limit's own state. No
+# phase machine reads them; the convergence check skips them while RAIN_POSTFILTER (with the kill nothing changes).
+_P151_POST = frozenset(('rpf_f', 'rpf_on', 'rpf_sent', 'rpf_diff', 'rpf_fb', 'rpf_hold_bound', 'rpf_tx_hist', 'slip_hold',
+                        'rain_lim_last', 'rain_lim_on', 'hcf_norm_last', 'rpf_gcap', 'rpf_hcf_r',
+                        'rpf_hcf_flat', 'rpf_hcf_ret', 'rpf_hcf_floor', 'rpf_hcf_rg'))
 _P138_DORMANT = frozenset(('fr_angle', 'fr_rate', 'fr_gain', 'fr_frames', 'fr_after_gain', 'fr_after_wire', 'fr_restarts', 'mh_gain'))
 # objects (not plain values or containers) a Phase 145 clone shares with the controller: constants and inputs, only read
 # inside create_canfd_msgs (the packer is not shared: _p145_own_packer). test_phase145 fails on any other shared object.
@@ -207,6 +218,13 @@ GF_P138       = 1 << 1   # the pre-138 clone is running (values.py P138_SHADOW)
 GF_DRY        = 1 << 2   # the dry clone is running (values.py RAIN_DRY_SHADOW)
 GF_FAILED     = 1 << 3   # a clone's run failed this frame and it was dropped (no cap from it; p145_failures counts them)
 GF_HOLD_FREEZE = 1 << 4  # Phase 148: the hold-climb freeze lowered the message gain this frame (values.py HOLD_CLIMB_FREEZE)
+GF_RAIN_SLEW  = 1 << 5   # Phase 151: the rain output stage sent a wire other than the normal one (slew / panda window)
+GF_SLIP_HOLD  = 1 << 6   # Phase 151: the slip hold stopped outward wire motion this frame (CarControlSP.slipHoldSide)
+GF_RAIN_GAIN  = 1 << 7   # Phase 151: the Phase 133 rain gain limit bound this frame (reported only with RAIN_POSTFILTER)
+# Phase 155 review r2: the wire shift's own telemetry (card.py -> carStateSP.mdpsZeroFlags, CarController.mdps_zero_flags),
+# kept out of steerGuardFlags (Phase 151 uses its bits 5-7).
+MZF_ACTIVE    = 1 << 0   # Phase 155: the bus angle carries an MDPS zero-offset shift this frame (values.py MDPS_ZERO_COMP)
+MZF_HAND      = 1 << 1   # Phase 155: a hand cut the shift back toward the wheel, or lowered the message gain, this frame
 
 
 # Phase 72 telemetry (card.py -> carStateSP.gatewayFlags): what the vehicle's ADAS controller is doing with our request
@@ -788,9 +806,44 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.hcf_ret = 0              # Phase 150 (HOLD_CLIMB_SOFT): frames since the release (the cap's 0.2 s climb-back)
     self.hcf_flat = None          # Phase 152 (HOLD_CLIMB_SOFT_FLAT): the fixed level set at the onset (0.8 x the gain sent
                                   # the frame before it); None: not on / not flat
+    self.hcf_low = 0              # Phase 154 (HOLD_CLIMB_RELEASE_FRAMES): frames in a row below HOLD_CLIMB_RELEASE_NM while on
+    self.hcf_floor = None         # Phase 154 (HOLD_CLIMB_RATCHET_FLOOR): the ratchet's floor (0.5 x the gain sent before the
+                                  # onset); None: not on
+    self.hcf_since = 0            # Phase 154 (HOLD_CLIMB_REGRAB_FRAMES): frames since the release
+    self.hcf_rg = None            # Phase 154: (level, floor, side) kept after a release for a re-grab; None: no window
+    self.hcf_sgn = 0.0            # Phase 154: the side the hand pushes (sign of the torque at the onset)
+    self.hcf_regrab = False       # Phase 154: this freeze started as a re-grab (read by the rain ratchet, Phase 151)
     self.hcf_pre = 0.0            # the message gain before the freeze (= aci_gain_wire without it; Phase 145 compares this)
+    # Phase 155 (values.py MDPS_ZERO_COMP): the MDPS zero-offset shift of the bus angle (CAN units, 0.1 deg)
+    self.mzc_bus_c = 0            # the shift applied last frame: bus = wire + it
+    self.mzc_bus_last_c = None    # the bus angle sent last frame (CAN units; the panda's reference)
+    self.mzc_quiet = 10 ** 6      # frames without a hand (the shift returns after MDPS_ZERO_COMP_QUIET_FRAMES)
+    self.mzc_step_age = 0         # frames since the last hands-off 0.1-deg step
+    self.mzc_gain_cap = None      # after a strict frame the window could not clear: the message gain's climb-back cap
+    self.mzc_target = 0.0         # this frame's learned target (deg, CarState.mdps_zero_fast[0])
+    self.mzc_active = False       # telemetry: bus != internal wire this frame
+    self.mzc_hand = False         # telemetry: a hand cut the shift this frame
+    self.mzc_lag = False          # telemetry: hand frame, window short of the allowed shift -> message gain lowered
+    self.mzc_resync = False       # the governor resynced to STEERING_ANGLE_2 this frame (the shift's window reference)
+    self.mzc_gain_sent = 0.0      # telemetry: the gain on the message (aci_gain_wire stays HEAD's)
     self.rain_lim_on = False      # the limit bound this frame
     self.rain_lim_rate = None     # Phase 148: this frame's rain climb rate (None: the limit cannot act); the freeze's ramp
+    # Phase 151 (values.py RAIN_POSTFILTER): the rain output stage (_rain_wire_filter); the normal chain is untouched
+    self.rpf_f = None             # the filter's float position (sub-CAN-unit slew), None = restart from the angle sent
+    self.rpf_on = False           # telemetry: the sent wire is not the normal wire this frame
+    self.rpf_sent = 0.0           # the angle really sent last frame (= wire_sent_last unless rpf_diff)
+    self.rpf_diff = False         # ... and it differed from the normal chain's (the panda's reference is rpf_sent)
+    self.rpf_fb = False           # telemetry: the panda window could not reach [wheel, normal wire] (gain force rule)
+    self.rpf_hold_bound = False   # telemetry: the slip hold stopped outward motion this frame
+    self.rpf_tx_hist = deque(maxlen=CarControllerParams.GW_RELAY_HIST)   # the angles really sent (the relay check)
+    self.hcf_norm_last = 0.0      # the normal path's final message gain last frame (the freeze's own reference)
+    self.rpf_gcap = None          # the filter's gain limit last frame while it was below the gain (RAIN_FB_CLIMB climb-back)
+    self.rpf_hcf_r = None         # RAIN_HOLD_RATCHET: the cap on the final message gain (a rain hold and its let-go), None = off
+    self.rpf_hcf_flat = None      # ... its fixed level (0.8 x the final gain sent before the onset, as Phase 152)
+    self.rpf_hcf_ret = 0          # ... frames of its climb-back since the let-go
+    self.rpf_hcf_floor = 0.0      # ... Phase 154 floor (HOLD_CLIMB_RATCHET_FLOOR x the final gain sent before the onset)
+    self.rpf_hcf_rg = None        # ... Phase 154 (level, floor) of the rain hold before, for a re-grab of the normal freeze
+    self.slip_hold = 0            # CarControlSP.slipHoldSide in use this frame (0 none, +-1 the held side)
     # Phase 28 (0x41 yank fix): override-episode memory + anchor-recency +
     # re-arm edge for the release re-anchor / boost hold-off.
     self.reanchor_arm = 0
@@ -1032,6 +1085,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if getattr(self, 'p145_kind', None) == 'dry':
       self.rain_active, self.rain_w = False, 0.0   # (the debounce counters run as in the controller)
 
+  def _rain_w_int(self) -> float:
+    """Phase 151: the rain weight the INTERNAL paths read (37a rise-cap / recovery jerk tables, 37c yield start, Phase 104
+    post-release jerk table): 0 with RAIN_POSTFILTER (rain acts only at the output stage), else rain_w (Phase 150)."""
+    return 0.0 if CarControllerParams.RAIN_POSTFILTER else self.rain_w
+
   def _rain_climb_rates(self, v_kph: float) -> None:
     """Phase 133 (values.py RAIN_CLIMB_SCALE): this frame's climb rates of the message gain in rain. climb_cap = 0.04 +
     rain_w x (the rain table at v - 0.04) for the overlay climb-backs, the Phase 104 lead rate toward min(itself, the rain
@@ -1063,6 +1121,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     out = gain_tx
     self.rain_lim_on = False
     self.rain_lim_rate = None
+    if CarControllerParams.RAIN_POSTFILTER and self.p145_kind is not None:
+      return gain_tx                  # Phase 151: a clone is the normal path (no output stage; rain_lim_last not used)
     if (gain_tx is not None and wire_active and CarControllerParams.RAIN_CLIMB_SCALE
         and self.rain_w >= CarControllerParams.RAIN_CLIMB_MIN_W):
       r = self.mh_rate if self.mh_on else (self.fr_gain_rate if self.fr_on else self.climb_cap)
@@ -1073,6 +1133,131 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         out, self.rain_lim_on = max(lim, 0.0), True
     self.rain_lim_last = out if (out is not None and wire_active) else 0.0
     return out
+
+  def _rain_wire_filter(self, wire_n: float, gain_tx, wheel: float, gov_can, l_norm: int, tx_rejected: bool, active: bool,
+                        v_ego: float, hold_side: int, hand: bool):
+    """Phase 151 (values.py RAIN_POSTFILTER / RAIN_SLEW_JERK / RAIN_SLIP_HOLD): the rain output stage on the wire. wire_n =
+    the normal path's final wire (after Phase 106 / 115 / 120 / 145, CAN-exact); l_norm = the normal chain's panda
+    reference this frame (CAN units: the governor's reference, or the normal wire sent last frame while it was shifted).
+    Returns (wire to send, the gain-force limit or None). Never writes the normal chain: its own chain is the angle
+    really sent (rpf_sent / rpf_diff), which is the panda's reference while it differs from the normal one.
+      - away from the wheel (|wire - wheel| growing on the normal wire's side): at most the jerk-equivalent cap from the
+        last position; 0 outward on the slip-hold side; a no-hand step that keeps the side and reduces |wire| is free
+      - toward the wheel: never slowed; a crossing of the wheel restarts from the wheel (B3)
+      - the result is projected onto [wheel, wire_n] (the wheel rounded toward wire_n: never across it, R13) and into the
+        panda window from the angle really sent; if that window cannot reach the segment, the nearest allowed angle is
+        sent and the gain limit makes gain x |wire - wheel| <= the normal one (0 across the wheel) - the caller applies
+        it as the final min (B2).
+      - slip hold, no hand, the step outward on the held side: the wheel bound is rounded toward the inside (not toward
+        wire_n) and the angle never goes further out than the angle really sent last frame, so a wheel creeping outward
+        is not followed (up to 0.1 deg across the wheel to the inside, the gain then scaled so gain x |wire - wheel| is
+        not above the normal one)
+      - after a gain limit (fallback / hold rounding) the limit climbs back at ACIGAIN_RATE_UP_CAP_V[0] / frame from the
+        limited gain (RAIN_FB_CLIMB; filter state only, the normal chain is untouched)
+    A clone, the kill switch, an inactive wire, or no governor: the normal wire (and the chain is reset)."""
+    P = CarControllerParams
+    self.rpf_on = self.rpf_fb = self.rpf_hold_bound = False
+    if not P.RAIN_POSTFILTER or self.p145_kind is not None:
+      return wire_n, None
+    if (not active or gov_can is None or not P.TX_GOVERNOR
+        or not (math.isfinite(wheel) and math.isfinite(wire_n) and math.isfinite(v_ego))):
+      self.rpf_f, self.rpf_diff, self.rpf_sent, self.slip_hold, self.rpf_gcap = None, False, wire_n, 0, None
+      return wire_n, None
+    w = min(self.rain_w, 1.0)
+    rain = w >= P.RAIN_CLIMB_MIN_W
+    jmax = self.params.ANGLE_LIMITS.MAX_LATERAL_JERK
+    J = jmax + w * (P.RAIN_SLEW_JERK - jmax) if (rain and P.RAIN_SLEW_JERK > 0.0) else math.inf
+    if J >= P.RAIN_SLEW_OFF_JERK:
+      J = math.inf                    # the rain_w decay tail: no slew (the VM conversion is stricter than the panda's)
+    hold = int(hold_side) if (rain and P.RAIN_SLIP_HOLD and hold_side in (-1, 1)) else 0
+    self.slip_hold = hold
+    d_c, a_c, ref_c = gov_can
+    # the panda's reference: the angle really sent last frame (a rejected echo: the measured angle, as the normal chain)
+    l_c = int(round(self.rpf_sent * 10.0)) if (self.rpf_diff and not tx_rejected) else int(l_norm)
+    if J == math.inf and hold == 0 and l_c == int(l_norm):
+      self.rpf_f, self.rpf_diff, self.rpf_sent = None, False, wire_n
+      return wire_n, self._rpf_climb(None, gain_tx)   # idle on the normal chain: the normal wire as is (dry: bit-identical)
+    prev = self.rpf_f if (self.rpf_f is not None and abs(self.rpf_f * 10.0 - l_c) < 1.0) else l_c / 10.0
+    if (prev - wheel) * (wire_n - wheel) < 0.0:
+      prev = wheel                    # B3: the wheel crossed between them - restart from the wheel on the wire's side
+    step = wire_n - prev
+    away = step * (wire_n - wheel) > 0.0 and abs(wire_n - wheel) > abs(prev - wheel)
+    tgt = wire_n
+    hold_in = False                   # slip hold, no hand, outward on the held side: the wheel bound rounded to the inside
+    if away:
+      if hold != 0 and step * hold > 0.0:
+        lim = 0.0                     # slip hold: no further out on the held side
+        self.rpf_hold_bound = True
+        hold_in = bool(P.RAIN_SLIP_HOLD_ROUND_IN and not hand)
+      elif not hand and prev * wire_n > 0.0 and abs(wire_n) < abs(prev):
+        lim = math.inf                # R5: unwinding toward straight with no hand on is never slowed
+      elif J < math.inf:
+        vs = max(v_ego, 1.0)
+        lim = min(math.degrees(self.VM.get_steer_from_curvature(J / vs ** 2, vs, 0)),
+                  math.degrees(self.BASELINE_VM.get_steer_from_curvature(J / vs ** 2, vs, 0))) * DT_CTRL
+      else:
+        lim = math.inf
+      if lim < abs(step):
+        tgt = prev + math.copysign(lim, step)
+    lo, hi = min(wheel, wire_n), max(wheel, wire_n)
+    tgt = min(max(tgt, lo), hi)       # on the segment [wheel, wire_n]
+    wn_c = int(round(wire_n * 10.0))
+    if wire_n > wheel:
+      wh_c, c = math.ceil(wheel * 10.0 - 1e-9), math.floor(tgt * 10.0 + 1e-9)   # rounded toward the wheel / the wire
+      if hold_in:
+        wh_c = math.floor(wheel * 10.0 + 1e-9)   # (held side +: the wheel bound rounded to the inside, never outward)
+    elif wire_n < wheel:
+      wh_c, c = math.floor(wheel * 10.0 + 1e-9), math.ceil(tgt * 10.0 - 1e-9)
+      if hold_in:
+        wh_c = math.ceil(wheel * 10.0 - 1e-9)
+    else:
+      wh_c = c = wn_c
+    s_lo, s_hi = min(wh_c, wn_c), max(wh_c, wn_c)
+    ilo, ihi = max(l_c - d_c, -a_c), min(l_c + d_c, a_c)
+    g_lim = None
+    if max(ilo, s_lo) <= min(ihi, s_hi):
+      c = int(min(max(c, max(ilo, s_lo)), min(ihi, s_hi)))
+      if hold_in:                     # never further out than the angle really sent last frame (the window holds l_c)
+        c = int(max(min(c, max(l_c, s_lo)), s_lo)) if hold > 0 else int(min(max(c, min(l_c, s_hi)), s_hi))
+        if gain_tx is not None:
+          e_s, e_n = abs(c / 10.0 - wheel), abs(wire_n - wheel)
+          if e_s > e_n + 1e-9:        # (across the wheel to the inside by < 0.1 deg: force not above the normal one)
+            g_lim = math.floor(max(float(gain_tx) * e_n / e_s, 0.0) / 0.004 + 1e-6) * 0.004
+      self.rpf_f = tgt
+    else:
+      c = ihi if ihi < s_lo else ilo  # out of reach: the nearest angle the panda allows
+      self.rpf_f, self.rpf_fb = None, True
+      out = c / 10.0
+      if gain_tx is not None:
+        e_s, e_n = abs(out - wheel), abs(wire_n - wheel)
+        if (out - wheel) * (wire_n - wheel) < 0.0 or (e_n <= 1e-9 and e_s > 1e-9):
+          g_lim = 0.0                 # across the wheel: no force the other way
+        elif e_s > e_n + 1e-9:
+          g_lim = math.floor(max(float(gain_tx) * e_n / e_s, 0.0) / 0.004 + 1e-6) * 0.004
+    out = c / 10.0
+    self.rpf_diff = c != wn_c
+    self.rpf_on = self.rpf_diff
+    self.rpf_sent = out
+    if not self.rpf_diff and J == math.inf and hold == 0:
+      self.rpf_f = None               # back on the normal wire with nothing to do: idle again next frame
+    return out, self._rpf_climb(g_lim, gain_tx)
+
+  def _rpf_climb(self, g_lim, gain_tx):
+    """Phase 151 (RAIN_FB_CLIMB): after a frame whose gain the rain wire filter limited, the limit climbs back at
+    ACIGAIN_RATE_UP_CAP_V[0] / frame from the limited gain (one more min; no step from 0 to the normal gain). Filter
+    state only (rpf_gcap); None when nothing limits."""
+    P = CarControllerParams
+    if not P.RAIN_FB_CLIMB:
+      self.rpf_gcap = None
+      return g_lim
+    if self.rpf_gcap is not None:
+      cap = math.floor((self.rpf_gcap + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004
+      g_lim = cap if g_lim is None else min(g_lim, cap)
+    if g_lim is not None and gain_tx is not None and float(gain_tx) > g_lim + 1e-9:
+      self.rpf_gcap = g_lim
+    else:
+      self.rpf_gcap = None
+    return g_lim
 
   @staticmethod
   def _lc_hold_step(st, press: bool, letgo: bool, blinker_on: bool, v_kph: float, gain, active: bool, ok: bool, xt=None,
@@ -1139,6 +1324,78 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       cap = min(1.0, cap + up)
     return (cap, on, fast, pend, age, fr), ((floor, rate, gap, hside) if xt is not None else None)
 
+  def _rain_hold_ratchet(self, gain_tx, active: bool):
+    """Phase 151 (review round 2, values.py RAIN_HOLD_RATCHET): the Phase 148 / 152 freeze on the real output in rain.
+    With RAIN_POSTFILTER the freeze runs on the normal path (flat at 0.8 x the normal gain), and the message gain is
+    min(that, the Phase 133 rain limit, the filter's limit); the rain limit can still be climbing below the flat level at
+    the hold onset (a hold 0.4-0.8 s after a press release), so without this the message gain could rise during a hold.
+    Armed on a hold frame (hcf_on, the normal freeze's own detection) with rain_w >= RAIN_CLIMB_MIN_W: the cap starts at the
+    final message gain sent the frame before, drops at HOLD_CLIMB_DROP_RATE to 0.8 x that gain (HOLD_CLIMB_SOFT_FLAT;
+    without it: stays) and follows the message gain down, so the message gain never rises during the hold. Kept to the
+    let-go even if rain_w falls; after it the cap climbs back as the Phase 150 release (at least ACIGAIN_RATE_UP_CAP_V[0]
+    / frame, back to the gain within HOLD_CLIMB_RETURN_FRAMES). Only min(gain, cap); no other stage reads it back. Dry
+    (rain_w below RAIN_CLIMB_MIN_W at every hold frame) never arms it: bit-identical; a hold armed in rain keeps it to
+    its let-go also once rain_w falls below (only lower, never above the path without it). Phase 154 (with the flat level and
+    the ratchet): the release follows the normal freeze's debounced hcf_on; the cap never goes below
+    HOLD_CLIMB_RATCHET_FLOOR x the final gain sent before the onset (rpf_hcf_floor); a re-grab of the normal freeze
+    (hcf_regrab) brings the rain hold back on that frame with the level and floor of the hold before. Kill:
+    RAIN_HOLD_RATCHET = False."""
+    P = CarControllerParams
+    if not (P.RAIN_HOLD_RATCHET and P.HOLD_CLIMB_FREEZE) or self.p145_kind is not None or gain_tx is None or not active:
+      self.rpf_hcf_r, self.rpf_hcf_flat, self.rpf_hcf_ret = None, None, 0
+      self.rpf_hcf_floor, self.rpf_hcf_rg = 0.0, None
+      return gain_tx
+    g = float(gain_tx)
+    p154 = P.HOLD_CLIMB_SOFT and P.HOLD_CLIMB_SOFT_FLAT and P.HOLD_CLIMB_RATCHET
+    if self.hcf_on:
+      # Phase 154 (in rain): the normal freeze re-grabbed (same side, during the climb-back / within
+      # HOLD_CLIMB_REGRAB_FRAMES) - the rain hold comes back on this frame with the level and floor of the hold before,
+      # from the current cap (the final gain sent the frame before, not above the climb-back cap, not below the floor)
+      if (p154 and self.hcf_frames == 1 and bool(getattr(self, 'hcf_regrab', False))
+          and self.rpf_hcf_rg is not None):
+        self.rpf_hcf_flat, self.rpf_hcf_floor = self.rpf_hcf_rg
+        _last = max(self.rpf_hcf_floor, math.floor(float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004)
+        self.rpf_hcf_r = _last if self.rpf_hcf_r is None else min(self.rpf_hcf_r, _last)
+        self.rpf_hcf_ret = 0
+      if self.hcf_frames == 1:
+        self.rpf_hcf_rg = None
+      if self.rpf_hcf_r is None and self.rain_w >= P.RAIN_CLIMB_MIN_W:   # the output stage's own rain threshold
+        _last = float(self.aci_gain_wire)      # the final message gain sent the frame before the onset
+        self.rpf_hcf_r = math.floor(_last / 0.004 + 1e-6) * 0.004
+        self.rpf_hcf_flat = (math.floor(P.HOLD_CLIMB_SCALE * _last / 0.004 + 1e-6) * 0.004
+                             if (P.HOLD_CLIMB_SOFT and P.HOLD_CLIMB_SOFT_FLAT) else None)
+        # Phase 154: the floor, from the same gain (0 without Phase 154: follows the gain all the way down)
+        self.rpf_hcf_floor = (math.floor(P.HOLD_CLIMB_RATCHET_FLOOR * _last / 0.004 + 1e-6) * 0.004 if p154 else 0.0)
+        self.rpf_hcf_ret = 0
+      if self.rpf_hcf_r is None:
+        return gain_tx
+      if self.rpf_hcf_flat is not None:
+        _down = math.floor((self.rpf_hcf_r - P.HOLD_CLIMB_DROP_RATE) / 0.004 + 1e-6) * 0.004
+        self.rpf_hcf_r = min(self.rpf_hcf_r, max(self.rpf_hcf_flat, _down))
+      # follows the gain down: no rise back while held (Phase 154: not below the floor; the message gain still follows
+      # a lower gain_tx: min(gain_tx, cap))
+      self.rpf_hcf_r = min(self.rpf_hcf_r, max(self.rpf_hcf_floor, g) if self.rpf_hcf_floor > 0.0 else g)
+    elif self.rpf_hcf_r is not None:
+      if self.rpf_hcf_flat is not None and p154 and P.HOLD_CLIMB_REGRAB_FRAMES > 0:
+        self.rpf_hcf_rg = (self.rpf_hcf_flat, self.rpf_hcf_floor)   # Phase 154: kept for a re-grab
+      self.rpf_hcf_flat = None
+      if not P.HOLD_CLIMB_RELEASE_RAMP or self.rpf_hcf_ret >= P.HOLD_CLIMB_RETURN_FRAMES or g <= self.rpf_hcf_r + 1e-9:
+        self.rpf_hcf_r, self.rpf_hcf_ret = None, 0
+        return gain_tx
+      left = max(1, P.HOLD_CLIMB_RETURN_FRAMES - 2 - self.rpf_hcf_ret)
+      step = max(P.ACIGAIN_RATE_UP_CAP_V[0], (g - self.rpf_hcf_r) / left)
+      self.rpf_hcf_r = min(1.0, math.ceil((self.rpf_hcf_r + step) / 0.004 - 1e-6) * 0.004)
+      self.rpf_hcf_ret += 1
+      if g <= self.rpf_hcf_r + 1e-9:
+        self.rpf_hcf_r, self.rpf_hcf_ret = None, 0
+        return gain_tx
+    else:
+      return gain_tx
+    if g > self.rpf_hcf_r + 1e-9:
+      self.hcf_bound = True
+      return self.rpf_hcf_r
+    return gain_tx
+
   def _hold_climb_freeze(self, gain_tx, active: bool, tq_raw: float, err: float, eps_press: bool, hod: int):
     """Phase 148 (values.py HOLD_CLIMB_*): a cap on the message gain while a hand holds against op below the press
     threshold. tq_raw = raw column torque; err = op's normal wire (tx_angle, before the Phase 106 fade) - wheel, the side
@@ -1156,6 +1413,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       return gain_tx                  # (a Phase 145 clone is the path without the freeze)
     if gain_tx is None or not active:
       self.hcf_run, self.hcf_on, self.hcf_frames, self.hcf_cap, self.hcf_ret, self.hcf_flat = 0, False, 0, None, 0, None
+      self.hcf_low, self.hcf_floor, self.hcf_since, self.hcf_rg, self.hcf_sgn = 0, None, 0, None, 0.0   # (Phase 154)
+      self.hcf_regrab = False
       return gain_tx
     if P.HOLD_CLIMB_SOFT:
       return self._hold_climb_soft(gain_tx, tq_raw, err, eps_press, hod)
@@ -1201,7 +1460,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     follows a lower gain_tx: min(gain_tx, cap)); the release climb-back is the same, without the HOLD_CLIMB_SCALE x gain_tx
     floor (with a fixed level that floor would step up on the let-go frame). Phase 153 (HOLD_CLIMB_RATCHET, with the flat
     level): while on, the cap also follows gain_tx down every frame (min(cap, floor(gain_tx))), so the message gain never
-    rises while the freeze is on; the release is unchanged."""
+    rises while the freeze is on; the release is unchanged. Phase 154 (with the flat level and the ratchet): the release
+    needs raw |torque| < HOLD_CLIMB_RELEASE_NM for HOLD_CLIMB_RELEASE_FRAMES frames in a row or < HOLD_CLIMB_RELEASE_HARD_NM
+    once (else the freeze stays on); the ratchet never goes below HOLD_CLIMB_RATCHET_FLOOR x the gain sent the frame before
+    the onset (hcf_floor; the message gain still follows a lower gain_tx); an opposing hold on the same side during the
+    climb-back or within HOLD_CLIMB_REGRAB_FRAMES after the release re-enters the freeze on that frame from the current cap
+    (the gain sent the frame before, not above the climb-back cap, not below the floor) with the same level and floor."""
     P = CarControllerParams
     t = tq_raw if math.isfinite(tq_raw) else 0.0
     e = err if math.isfinite(err) else 0.0
@@ -1210,23 +1474,48 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.hcf_run = min(self.hcf_run + 1, 10**6) if opp else 0
     g = float(gain_tx)
     tgt = math.floor(P.HOLD_CLIMB_SCALE * g / 0.004 + 1e-6) * 0.004    # the lowest the cap goes this frame
-    if self.hcf_on and a < P.HOLD_CLIMB_RELEASE_NM:
+    p154 = P.HOLD_CLIMB_SOFT_FLAT and P.HOLD_CLIMB_RATCHET   # Phase 154 acts on the Phase 153 freeze only
+    if self.hcf_on:                   # Phase 154: the release debounce (frames in a row below the release level)
+      self.hcf_low = min(self.hcf_low + 1, 10**6) if a < P.HOLD_CLIMB_RELEASE_NM else 0
+    elif self.hcf_rg is not None:     # Phase 154: the re-grab window after a release
+      self.hcf_since = min(self.hcf_since + 1, 10**6)
+      if self.hcf_cap is None and self.hcf_since > P.HOLD_CLIMB_REGRAB_FRAMES:
+        self.hcf_rg = None
+    if self.hcf_on and a < P.HOLD_CLIMB_RELEASE_NM and (not p154 or self.hcf_low >= P.HOLD_CLIMB_RELEASE_FRAMES
+                                                        or a < P.HOLD_CLIMB_RELEASE_HARD_NM):
+      if p154 and P.HOLD_CLIMB_REGRAB_FRAMES > 0:
+        self.hcf_rg, self.hcf_since = (self.hcf_flat, self.hcf_floor, self.hcf_sgn), 0
       self.hcf_on, self.hcf_frames, self.hcf_ret, self.hcf_flat = False, 0, 0, None
+      self.hcf_low, self.hcf_floor = 0, None
       if not P.HOLD_CLIMB_RELEASE_RAMP:
         self.hcf_cap = None           # instant release (a step of at most ~20 %; with the flat level more)
+    elif not self.hcf_on and opp and p154 and self.hcf_rg is not None and t * self.hcf_rg[2] > 0.0:
+      # Phase 154: the hand is back (the same side) during the climb-back / within HOLD_CLIMB_REGRAB_FRAMES: frozen again
+      # on this frame, from the current cap, with the level and floor of the hold before (not reset)
+      self.hcf_on, self.hcf_frames, self.hcf_ret, self.hcf_low, self.hcf_regrab = True, 0, 0, 0, True
+      self.hcf_flat, self.hcf_floor, self.hcf_sgn = self.hcf_rg
+      # the cap: the gain sent last frame (and not above the climb-back cap) but, like the ratchet, not below the floor
+      _last = max(self.hcf_floor or 0.0, math.floor(float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004)
+      self.hcf_cap = _last if self.hcf_cap is None else min(self.hcf_cap, _last)
+      self.hcf_rg = None
     elif not self.hcf_on and self.hcf_run >= (P.HOLD_CLIMB_FRAMES_HOD0 if hod == 0 else P.HOLD_CLIMB_FRAMES):
-      self.hcf_on, self.hcf_frames, self.hcf_ret = True, 0, 0
+      self.hcf_on, self.hcf_frames, self.hcf_ret, self.hcf_low, self.hcf_rg = True, 0, 0, 0, None
+      self.hcf_regrab = False
+      self.hcf_sgn = 1.0 if t > 0.0 else -1.0
       _last = math.floor(float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004
       self.hcf_cap = _last if self.hcf_cap is None else min(self.hcf_cap, _last)
       if P.HOLD_CLIMB_SOFT_FLAT:      # Phase 152: the level is set once, from the gain sent the frame before the onset
         self.hcf_flat = math.floor(P.HOLD_CLIMB_SCALE * float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004
+      # Phase 154: the ratchet's floor, from the same gain (0: the Phase 153 ratchet)
+      self.hcf_floor = math.floor(P.HOLD_CLIMB_RATCHET_FLOOR * float(self.aci_gain_wire) / 0.004 + 1e-6) * 0.004
     if self.hcf_on:
       self.hcf_frames = min(self.hcf_frames + 1, 10**6)
       _down = math.floor((self.hcf_cap - P.HOLD_CLIMB_DROP_RATE) / 0.004 + 1e-6) * 0.004
       if self.hcf_flat is not None:   # Phase 152: down to the fixed level, never up
         self.hcf_cap = min(self.hcf_cap, max(self.hcf_flat, _down))
         if P.HOLD_CLIMB_RATCHET:      # Phase 153: a lower gain becomes the new cap (the gain sent this frame)
-          self.hcf_cap = min(self.hcf_cap, math.floor(g / 0.004 + 1e-6) * 0.004)
+          # Phase 154: never below the floor (the message gain still follows a lower gain_tx: min(gain_tx, cap))
+          self.hcf_cap = min(self.hcf_cap, max(self.hcf_floor or 0.0, math.floor(g / 0.004 + 1e-6) * 0.004))
       else:
         self.hcf_cap = max(tgt, _down)
     elif self.hcf_cap is not None:
@@ -1431,13 +1720,147 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     cap = math.floor(min(self.ey_cap, eym, cy, self.lc_cap, self.lc_tg_cap, self.lc_sa[0]) / q + 1e-6) * q   # the caps run unquantised (a 0.0025 rise must not freeze)
     return min(gain, cap) if cap < gain else gain
 
+  def mdps_zero_comp_on(self) -> bool:
+    """Phase 155: True when the wire carries the learned MDPS zero offset (values.py MDPS_ZERO_COMP, CCNC angle
+    platform). card.py then publishes carStateSP.mdpsZeroCompDeg = the learner's target, so controlsd's b feed-forward
+    (LANE_CENTER_I_FF_B) is exactly 0 - the two never correct the same offset twice."""
+    return bool(CarControllerParams.MDPS_ZERO_COMP and is_ccnc_angle_platform(self.CP.flags))
+
+  def mdps_zero_bus_deg(self) -> float:
+    """Phase 155 review r1: the shift on the bus at the last step (deg; card.py -> carStateSP.mdpsZeroBusDeg)."""
+    return self.mzc_bus_c / 10.0 if self.mdps_zero_comp_on() else 0.0
+
+  def _mdps_zero_comp(self, CS, gain_tx, wire_tx: float, wheel: float, s2, gov_can, grip: bool, tqa: float,
+                      active: bool):
+    """Phase 155 (values.py MDPS_ZERO_COMP): bus angle = wire + shift, the shift k (0.1-deg grid) following the learned
+    MDPS zero offset c (CarState.mdps_zero_fast[0]; sign: + = left, bus = wire + c ~ wire + b). The controller itself
+    runs exactly as without the phase (review r1: no internal frame - the measured angle, the governor and every gain
+    path are HEAD's; aci_gain_wire stays HEAD's message gain): this is a post-step on the bus angle and the message gain
+    only. Hands off (no hand for MDPS_ZERO_COMP_QUIET_FRAMES): one 0.1 step per MDPS_ZERO_COMP_STEP_FRAMES toward c when
+    |c - k| >= MDPS_ZERO_COMP_HYST_DEG. A hand (EPS flag, driver_pressed, raw |torque| >= MDPS_ZERO_COMP_HAND_NM): k goes
+    at once (within the panda window) into the range [lo, hi] that only moves the bus toward the wheel in BOTH frames
+    (steeringAngleDeg and STEERING_ANGLE_2), never past either, so |bus - wheel| <= |wire - wheel| in both; a hand frame
+    the window cannot clear lowers the message gain by the force ratio (gain x |bus - wheel| <= gain x |wire - wheel| in
+    both frames), and the gain climbs back at the 37a rise cap, never above this frame's HEAD gain. Between
+    MDPS_ZERO_COMP_PREFADE_NM and HAND_NM the part outside [lo, hi] comes off at MDPS_ZERO_COMP_DOWN_DEG / frame. While
+    the factory-LFA follow band binds (Phase 72c/75g) k goes to 0. The bus always stays within the panda window from the
+    bus angle sent last (from STEERING_ANGLE_2 after a rejected echo or a governor resync), so after an engagement or a
+    resync k restarts from what the window allows. Passive frames send STEERING_ANGLE_2 (= HEAD). Returns (gain, bus
+    angle). The Phase 145 clones do not run it."""
+    P = CarControllerParams
+    resync, self.mzc_resync = self.mzc_resync, False
+    if not P.MDPS_ZERO_COMP or self.p145_kind is not None:
+      return gain_tx, wire_tx
+    self.mzc_active = self.mzc_hand = self.mzc_lag = False
+    k0 = int(self.mzc_bus_c)
+    fz = getattr(CS, 'mdps_zero_fast', None)
+    try:
+      tgt = float(fz[0]) if fz is not None else 0.0
+    except (TypeError, ValueError, IndexError):
+      tgt = 0.0
+    s2_ok = s2 is not None and math.isfinite(s2) and math.isfinite(wheel)
+    if not (math.isfinite(tgt) and s2_ok):
+      tgt = 0.0
+    tgt = float(_clip(tgt, -P.MDPS_ZERO_COMP_MAX_DEG, P.MDPS_ZERO_COMP_MAX_DEG))
+    self.mzc_target = tgt
+    strict = bool(grip) or (tqa >= P.FAST_RETURN_NM and not self.fr_falling)
+    strict = strict or not s2_ok
+    hand = strict or tqa >= P.MDPS_ZERO_COMP_HAND_NM
+    pre = (not hand) and tqa >= P.MDPS_ZERO_COMP_PREFADE_NM
+    band = bool(self.gw_band_prev)
+    self.mzc_quiet = 0 if (hand or pre) else min(self.mzc_quiet + 1, 10 ** 6)
+    w_c = int(round(wire_tx * 10.0))
+    if not active:
+      # passive: the message carries STEERING_ANGLE_2 (as HEAD), the panda's reference for the next active frame
+      self.mzc_bus_last_c = int(round(s2 * 10.0)) if s2_ok else w_c
+      # review r2: no shift on a passive frame (telemetry and controlsd's widening read 0; the next engagement ramps the
+      # shift in from 0 within the window)
+      self.mzc_bus_c = 0
+      self.mzc_gain_cap = None
+      self.mzc_step_age = P.MDPS_ZERO_COMP_STEP_FRAMES
+      return gain_tx, wire_tx
+    if not s2_ok:
+      # no STEERING_ANGLE_2 this frame (it is never missing on a CCNC car): treated as a strict hand (nothing allowed)
+      da = ds = 0.0
+    else:
+      da, ds = wheel * 10.0 - w_c, s2 * 10.0 - w_c
+    # the shift a hand allows: toward the wheel in both frames, never past either (CAN units)
+    if da > 0.0 and ds > 0.0:
+      lo, hi = 0, int(math.floor(min(da, ds) + 1e-9))
+    elif da < 0.0 and ds < 0.0:
+      lo, hi = -int(math.floor(min(-da, -ds) + 1e-9)), 0
+    else:
+      lo = hi = 0
+    lim_c = int(round(P.MDPS_ZERO_COMP_MAX_DEG * 10.0))
+    if hand:
+      k1 = int(_clip(k0, lo, hi))     # at once (the window below); every hand frame, strict or not
+      self.mzc_step_age = P.MDPS_ZERO_COMP_STEP_FRAMES
+    elif pre or band:
+      want = 0 if band else int(_clip(k0, lo, hi))
+      st = max(int(round(P.MDPS_ZERO_COMP_DOWN_DEG * 10.0)), 1)
+      k1 = k0 + int(_clip(want - k0, -st, st))
+      self.mzc_step_age = P.MDPS_ZERO_COMP_STEP_FRAMES
+    elif self.mzc_quiet < P.MDPS_ZERO_COMP_QUIET_FRAMES:
+      k1 = k0
+      self.mzc_step_age = P.MDPS_ZERO_COMP_STEP_FRAMES
+    else:
+      t_c = tgt * 10.0
+      self.mzc_step_age = min(self.mzc_step_age + 1, 10 ** 6)
+      k1 = k0
+      # review r1: a step AWAY from 0 needs a full grid step of target (MDPS_ZERO_COMP_HYST_OUT_DEG; b ~ 0 drives with a
+      # target of 0.07-0.1 no longer get a 0.1 shift), a step back toward 0 MDPS_ZERO_COMP_HYST_DEG
+      hy = P.MDPS_ZERO_COMP_HYST_OUT_DEG if abs(t_c) > abs(k0) else P.MDPS_ZERO_COMP_HYST_DEG
+      if abs(t_c - k0) >= hy * 10.0 - 1e-9 and self.mzc_step_age >= P.MDPS_ZERO_COMP_STEP_FRAMES:
+        k1 = k0 + (1 if t_c > k0 else -1)
+        self.mzc_step_age = 0
+    k1 = int(_clip(k1, -lim_c, lim_c))
+    # the panda's reference: the bus angle sent last (a rejected echo / a governor resync: STEERING_ANGLE_2)
+    if (bool(getattr(CS, "tx_rejected", False)) or resync or self.mzc_bus_last_c is None) and s2_ok:
+      ref = int(round(s2 * 10.0))
+    else:
+      ref = int(self.mzc_bus_last_c) if self.mzc_bus_last_c is not None else w_c
+    if gov_can is not None:
+      _d_c, _a_c, _ = gov_can
+      wlo, whi = max(ref - _d_c, -_a_c) - w_c, min(ref + _d_c, _a_c) - w_c   # the shifts the window allows
+    else:   # (TX_GOVERNOR killed: no window; the shift moves at most one 0.1 step per frame, also when a hand takes it off)
+      wlo, whi = k0 - 1, k0 + 1
+    k = int(_clip(k1, wlo, whi)) if wlo <= whi else 0
+    self.mzc_hand = (hand or pre) and k != k0
+    bus_c = w_c + k
+    self.mzc_bus_c = k
+    self.mzc_bus_last_c = bus_c
+    self.mzc_active = k != 0
+    if gain_tx is not None:
+      g0 = gain_tx                     # = HEAD's message gain this frame (the controller ran as without the phase)
+      if hand and not (lo <= k <= hi):
+        # the window could not clear the shift a hand allows: force (gain x gap) not above the wire's, both frames
+        self.mzc_lag = True
+        bus = bus_c / 10.0
+        r = 1.0
+        for wh in (wheel, s2):
+          gn, gs = abs(wire_tx - wh), abs(bus - wh)
+          if (bus - wh) * (wire_tx - wh) < 0.0:
+            r = 0.0
+          elif gs > gn + 1e-9:
+            r = min(r, gn / gs)
+        gain_tx = math.floor(max(gain_tx * r, 0.0) / 0.004 + 1e-6) * 0.004
+      if self.mzc_gain_cap is not None:   # the climb back after a cut, never above g0 (HEAD)
+        gain_tx = min(gain_tx, min(1.0, math.floor((self.mzc_gain_cap + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004))
+      self.mzc_gain_cap = gain_tx if gain_tx < g0 - 1e-6 else None
+    if k == 0:
+      return gain_tx, wire_tx
+    return gain_tx, bus_c / 10.0
+
   def _gw_relayed(self, CS) -> bool:
     """Phase 72: True while the vehicle's ADAS controller hands OUR request to the MDPS - its request (ADAS_CMD_35_10ms)
     equals one of the angles we transmitted in the last GW_RELAY_HIST frames (it follows ours by ~30 ms)."""
     if not (getattr(CS, 'gw_req_valid', False) and int(getattr(CS, 'gw_req_lvl2', 0)) == 2 and self.gw_tx_hist):
       return False
     req = float(getattr(CS, 'gw_req_angle', 0.0))
-    return min(abs(req - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist)) <= CarControllerParams.GW_RELAY_TOL_DEG
+    if self.mzc_bus_c:
+      req -= self.mzc_bus_c / 10.0   # Phase 155: the gateway relays the bus angle; the histories are internal
+    _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
+    return min(abs(req - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG
 
   def _hand_gap_cap(self, desired: float, wheel: float, v_ego: float, driver_tq: float, lat_active: bool) -> float:
     """Phase 58: keep the request within HAND_GAP_CAP_DEG of the wheel while a hand rests on it (values.py HAND_GAP_*)."""
@@ -1702,7 +2125,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # weight decays toward 0 but never reaches it, so a start on rain_w > 0 re-made a clone every frame after rain).
     _off = (not self.rain_active and self.rain_w < P.RAIN_CLIMB_MIN_W
             and self.wiper_on_frames < P.RAIN_WIPER_ON_FRAMES - 1)
-    if not P.RAIN_DRY_SHADOW:
+    if not P.RAIN_DRY_SHADOW or P.RAIN_POSTFILTER:   # Phase 151: nothing internal differs from dry: no dry clone
       self.dry_shadow = None
     elif self.dry_shadow is None and not _off:
       self.dry_shadow, self.dry_tail = self._p145_clone('dry'), 0
@@ -1743,7 +2166,14 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     """Phase 145 telemetry (GF_*), mirrored by card.py to carStateSP.steerGuardFlags."""
     return ((GF_BOUND if self.p138_bound else 0) | (GF_P138 if self.p138_shadow is not None else 0)
             | (GF_DRY if self.dry_shadow is not None else 0) | (GF_FAILED if self.p145_failed else 0)
-            | (GF_HOLD_FREEZE if self.hcf_bound else 0))
+            | (GF_HOLD_FREEZE if self.hcf_bound else 0)
+            | ((GF_RAIN_SLEW if self.rpf_on else 0) | (GF_SLIP_HOLD if self.rpf_hold_bound else 0)
+               | (GF_RAIN_GAIN if self.rain_lim_on else 0) if CarControllerParams.RAIN_POSTFILTER else 0))
+
+  @property
+  def mdps_zero_flags(self) -> int:
+    """Phase 155 review r2 telemetry (MZF_*), mirrored by card.py to carStateSP.mdpsZeroFlags."""
+    return (MZF_ACTIVE if self.mzc_active else 0) | (MZF_HAND if (self.mzc_hand or self.mzc_lag) else 0)
 
   def _p138_release(self, sh, lat_on: bool) -> None:
     """Phase 145: drop the p138 clone before it converged (time cap or a failed run). On a lateral-off frame the
@@ -1762,7 +2192,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     sh = sh.__dict__
     idle = not (self.fr_episode or self.fr_on or self.fr_hold or self.fr_after or self.mh_armed or self.mh_on)
     for k, v in self.__dict__.items():
-      if k in _P145_OWN or k in _P138_SYNC or k in _P148_HCF or k in skip or (idle and k in _P138_DORMANT):
+      if k in _P145_OWN or k in _P138_SYNC or k in _P148_HCF or k in _P155_MZC or k in skip or (idle and k in _P138_DORMANT):
+        continue
+      if k in _P151_POST and CarControllerParams.RAIN_POSTFILTER:
         continue
       w = sh.get(k)
       if isinstance(v, float):
@@ -1878,6 +2310,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _mdps2 = getattr(CS, "mdps_angle_2", None)
     _meas_src = float(_mdps2) if (_mdps2 is not None and math.isfinite(_mdps2)) else steer_angle_safe
     meas_angle_for_panda = float(_clip(_meas_src, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
+    _mz_s2 = meas_angle_for_panda if (_mdps2 is not None and math.isfinite(_mdps2)) else None   # Phase 155: SA2
     # Phase 75e: lateral is on but the panda has not granted it (CarControlSP.latGranted, absent = granted) - every
     # active frame would be rejected, so the request waits on the wheel like the other passive states
     self.lat_ungranted = bool(solo and CarControllerParams.LAT_GRANT_GATE and CC.latActive
@@ -2761,7 +3194,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           _vk = v_ego_safe * CV.MS_TO_KPH
           _jn = float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH, CarControllerParams.RECOVERY_JERK_CAP_V))
           _jr = float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH, CarControllerParams.RECOVERY_JERK_CAP_RAIN_V))
-          _j = _jn + self.rain_w * (_jr - _jn)
+          _j = _jn + self._rain_w_int() * (_jr - _jn)   # Phase 151: dry table with RAIN_POSTFILTER
           if _j < self.params.ANGLE_LIMITS.MAX_LATERAL_JERK - 1e-6:
             _vs = max(v_ego_safe, 1.0)
             # same conversion as the VM limiter; take the tighter of the two
@@ -3234,7 +3667,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                       and driver_tq < CarControllerParams.CITY_RELEASE_HANDS_OFF_NM
                       and not real_grip)
       # Phase 51: a brief light touch (HOD-silencing) is not a grip — debounce the torque-only yield path (values.py)
-      grip_start_eff = grip_start_dry + self.rain_w * (CarControllerParams.ACIGAIN_GRIP_START_RAIN_NM - grip_start_dry)
+      grip_start_eff = grip_start_dry + self._rain_w_int() * (CarControllerParams.ACIGAIN_GRIP_START_RAIN_NM - grip_start_dry)
       if driver_tq >= grip_start_eff:
         if self.hod_touch_frames == 0:   # touch onset: exempt only after a quiet refractory (review: no 2 Hz sawing ride)
           self.hod_touch_armed = self.hod_touch_clear_frames >= CarControllerParams.HOD_TOUCH_REFRACTORY_FRAMES
@@ -3266,7 +3699,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         curve_deg=self.curve_meas_lp,                # Phase 36
         # Phase 37a: speed-tapered rise cap, one step tighter in rain; 37c:
         # yield-curve start by speed, pinned back to the city value in rain
-        rate_up_cap=(rate_up_cap_dry + self.rain_w * (rate_up_cap_rain - rate_up_cap_dry)),
+        rate_up_cap=(rate_up_cap_dry + self._rain_w_int() * (rate_up_cap_rain - rate_up_cap_dry)),   # (Phase 151: dry)
         grip_start=grip_start_eff,
         anchored_recovery=anchored_recovery,         # Phase 35b
         city_release=city_release,                   # Phase 39a
@@ -3431,7 +3864,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         _new = float(_clip(_new, self.fr_angle - _rc, self.fr_angle + _rc))
         _vk = v_ego_safe * CV.MS_TO_KPH
         _j = float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH, CarControllerParams.RECOVERY_JERK_CAP_V))
-        _j += self.rain_w * (float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH,
+        _j += self._rain_w_int() * (float(_interp(_vk, CarControllerParams.RECOVERY_JERK_CAP_SPEEDS_KPH,
                                            CarControllerParams.RECOVERY_JERK_CAP_RAIN_V)) - _j)
         if _j < self.params.ANGLE_LIMITS.MAX_LATERAL_JERK - 1e-6:
           _vs2 = max(v_ego_safe, 1.0)
@@ -3538,6 +3971,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if self.tx_sat_frames >= CarControllerParams.TX_GOVERNOR_RESYNC_FRAMES:
         tx_angle = meas_angle_for_panda
         self.tx_sat_frames = 0
+        self.mzc_resync = True   # Phase 155: the shift's window starts from STEERING_ANGLE_2 too (a flag only)
       if self.wheel_outrun_passive:
         # passive frame at the measured angle; the panda's reference follows the wheel and so does ours
         wire_active = False
@@ -3875,26 +4309,78 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       wire_tx = _wire_p
       self.wire_fade_on = wire_tx != tx_angle   # the panda's reference next frame is this angle (the Phase 106 path)
       self.wire_sent_last = wire_tx
+    # Phase 151 (values.py RAIN_POSTFILTER): everything above is the normal (dry) path, rain or not. The rain output stage:
+    # the wire slew / slip hold (only slower, never further from the wheel than the normal wire), then the Phase 133 gain
+    # limit and the gain-force limit of a panda-window fallback, then the Phase 148 / 150 freeze (all min). The normal
+    # chain (wire_sent_last / wire_fade_on) and wire_tx_hist keep the normal wire.
+    _wire_norm, _rpf_glim = wire_tx, None
+    # the capacitive HOD state (Phase 99): an auxiliary input only - it stretches the Phase 148 freeze onset and, in rain,
+    # counts as a hand for the slew's unwind exemption (a hand keeps the slew on: slower only); it never raises authority
+    _hod_in = int(getattr(CS, 'hod_state', -1))
+    if CarControllerParams.RAIN_POSTFILTER:
+      self.hcf_pre = gain_tx if gain_tx is not None else 0.0   # the normal path's gain (Phase 145 compares this)
+      _l_norm = 0
+      if _gov_can is not None:
+        _l_norm = _gov_can[2] if (not _wf_prev or bool(getattr(CS, "tx_rejected", False))) else int(round(_ws_prev * 10.0))
+      _gs_dry = float(_interp(v_ego_safe * CV.MS_TO_KPH, CarControllerParams.ACIGAIN_GRIP_START_SPEEDS_KPH,
+                              CarControllerParams.ACIGAIN_GRIP_START_V))
+      _rpf_hand = bool(fr_grip or 1 <= _hod_in <= 4 or driver_tq >= _gs_dry or _tqa >= CarControllerParams.FAST_RETURN_NM)
+      _hs = getattr(self._cc_sp, 'slipHoldSide', 0)
+      try:
+        _hs = int(_hs)
+      except (TypeError, ValueError):
+        _hs = 0
+      wire_tx, _rpf_glim = self._rain_wire_filter(wire_tx, gain_tx, steer_angle_safe, _gov_can, _l_norm,
+                                                  bool(getattr(CS, "tx_rejected", False)),
+                                                  bool(ccnc_lka_alt and wire_active and effective_lat_active),
+                                                  v_ego_safe, _hs, _rpf_hand)
     gain_tx = self._rain_climb_limit(gain_tx, bool(ccnc_lka_alt and wire_active))
+    if _rpf_glim is not None and gain_tx is not None and gain_tx > _rpf_glim:
+      gain_tx = _rpf_glim         # Phase 151: panda-window fallback - force not above the normal one (min, before the freeze)
     # Phase 148 (values.py HOLD_CLIMB_FREEZE): no gain rise while a hand holds against op below the press threshold. The
     # final min, after every other cap, the Phase 145 guard and the Phase 133 rain limit, so every one of them (and their
     # state: p138_cap, rain_lim_last) runs exactly as without it and the message gain is never above it. The Phase 145
     # clones do not run it and their convergence check reads hcf_pre (_P148_HCF). Kill: False. Phase 150
     # (HOLD_CLIMB_SOFT): at most ~20 % below the gain without it and back to it within 0.2 s of the let-go. Phase 152
     # (HOLD_CLIMB_SOFT_FLAT): the level is fixed at the onset (0.8 x the gain sent before it) and never rises while held.
-    self.hcf_pre = gain_tx if gain_tx is not None else 0.0
-    gain_tx = self._hold_climb_freeze(gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active),
-                                      steer_torque_safe, tx_angle - steer_angle_safe, bool(CS.out.steeringPressed),
-                                      int(getattr(CS, 'hod_state', -1)))
+    if not CarControllerParams.RAIN_POSTFILTER:
+      self.hcf_pre = gain_tx if gain_tx is not None else 0.0
+      gain_tx = self._hold_climb_freeze(gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active),
+                                        steer_torque_safe, tx_angle - steer_angle_safe, bool(CS.out.steeringPressed),
+                                        _hod_in)
+    else:
+      # Phase 151: the freeze runs on the normal path exactly as dry (its gain in, the gain it would have sent last frame,
+      # no rain rate), so its stateful release never reads the rain-limited gain (design check B2) and the Phase 152 onset
+      # level (hcf_flat) is 0.8 x the normal gain it sent the frame before (as dry); its result is one
+      # more min on the rain-limited gain: the message gain = min(normal final gain, rain output stages).
+      _sv = (self.aci_gain_wire, self.rain_lim_rate)
+      self.aci_gain_wire, self.rain_lim_rate = self.hcf_norm_last, None
+      _g_norm = self._hold_climb_freeze(self.hcf_pre if gain_tx is not None else None,
+                                        bool(ccnc_lka_alt and wire_active and effective_lat_active),
+                                        steer_torque_safe, tx_angle - steer_angle_safe, bool(CS.out.steeringPressed),
+                                        _hod_in)
+      self.aci_gain_wire, self.rain_lim_rate = _sv
+      self.hcf_norm_last = _g_norm if _g_norm is not None else 0.0
+      if gain_tx is not None and _g_norm is not None and _g_norm < gain_tx:
+        gain_tx = _g_norm
+      gain_tx = self._rain_hold_ratchet(gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active))
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
+    # Phase 155 (values.py MDPS_ZERO_COMP): the MDPS zero-offset shift, a post-step on the message only (review r1:
+    # aci_gain_wire above stays HEAD's, so nothing upstream sees the shift or its gain cut)
+    gain_tx, bus_tx = self._mdps_zero_comp(CS, gain_tx, wire_tx, steer_angle_safe, _mz_s2, _gov_can, fr_grip, _tqa,
+                                           bool(ccnc_lka_alt and wire_active and effective_lat_active))
+    self.mzc_gain_sent = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))
-      self.wire_tx_hist.append(float(wire_tx))                  # Phase 106: the relay check accepts either history
+      self.wire_tx_hist.append(float(_wire_norm))               # Phase 106: the relay check accepts either history
+      if CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None:
+        self.rpf_tx_hist.append(float(wire_tx))                 # Phase 151: ... and the angles really sent
     else:
       self.gw_tx_hist.clear()
       self.wire_tx_hist.clear()
+      self.rpf_tx_hist.clear()
     can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, effective_lat_active, apply_torque, self.lkas_icon,
-                                                         apply_angle=wire_tx, lkas_alt_cam_msg=lkas_alt_cam_msg, wire_active=wire_active,
+                                                         apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg, wire_active=wire_active,
                                                          mads_lka_icon=mads_lka_icon,
                                                          effective_aci_gain=gain_tx,
                                                          mads_force_assist=bool(mads_enabled and ccnc_lka_alt),

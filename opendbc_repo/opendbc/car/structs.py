@@ -152,6 +152,7 @@ class CarControlSP:
   cornerAhead: float = auto_field()              # Phase 107c: corner-ahead firm-up weight 0..1 (absent / default = 0.0)
   cornerAheadAddDeg: float = auto_field()        # Phase 107: anticipation add in the request, wheel deg (default 0.0)
   pressFadeDeg: float = auto_field()             # Phase 106: wire may move this far off the request toward the wheel (0 = none)
+  slipHoldSide: int = auto_field()               # Phase 151: slip guard's held side (+1 / -1 wheel-angle sign, 0 = none)
 
   @auto_dataclass
   class Param:

@@ -202,7 +202,8 @@ def test_kill_is_the_phase_37a_reference(monkeypatch):
 
 
 # ====================================================================== full controller
-def test_controller_low_turns_rain_on():
+def test_controller_low_turns_rain_on(monkeypatch):
+  monkeypatch.setattr(P, "RAIN_POSTFILTER", False)   # Phase 151 (later): no dry clone with the rain post-filter
   s = Sim()
   run_signal(s, ON + 100, v=60 * KPH, wiper=False, wiper_mode=2)
   assert s.cc.rain_active and s.cc.rain_w > 0.0

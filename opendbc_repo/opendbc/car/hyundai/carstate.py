@@ -7,7 +7,7 @@ from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.mdps_zero import MdpsZeroOffset
+from opendbc.car.hyundai.mdps_zero import MdpsZeroFast, MdpsZeroOffset
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
 
@@ -107,6 +107,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     # Phase 131: MDPS zero offset b against the steering-angle sensor, learned this ignition (log only)
     self.mdps_zero_est = MdpsZeroOffset()
     self.mdps_zero = (0.0, 0, False)
+    self.mdps_zero_fast_est = MdpsZeroFast()   # Phase 155: per ignition, never carried over
+    self.mdps_zero_fast = (0.0, 0.0, 0)        # (target c deg, estimate deg, confidence blocks)
     self.gw_req_valid = False
     self.gw_req_angle = 0.0
     self.gw_req_lvl2 = 0
@@ -475,6 +477,10 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       self.mdps_zero = self.mdps_zero_est.update(self.mdps_angle_2, ret.steeringAngleDeg, ret.steeringRateDeg,  # Phase 131
                                                  ret.steeringTorque, ret.steeringPressed, self.hod_state, ret.vEgo,
                                                  ret.aEgo)
+      self.mdps_zero_fast = self.mdps_zero_fast_est.update(  # Phase 155 (values.py MDPS_ZERO_FAST_*)
+        self.mdps_angle_2, ret.steeringAngleDeg, ret.steeringRateDeg, ret.steeringTorque, ret.steeringPressed, self.hod_state,
+        ret.vEgo, ret.aEgo, ret.steeringTorqueEps, int(cp.vl["MDPS"]["LKA_ANGLE_ACTIVE"]) == 2, self.CP.steerRatio,
+        self.CP.wheelbase)
 
     MadsCarState.update_mads_canfd(self, ret, can_parsers)
 

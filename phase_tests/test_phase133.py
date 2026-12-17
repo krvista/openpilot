@@ -123,6 +123,7 @@ def test_dry_bit_identical_to_head(monkeypatch):
 
 def test_kill_switch_identical_to_head_in_rain(monkeypatch):
   monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
+  monkeypatch.setattr(P, "RAIN_POSTFILTER", False)    # Phase 151 (later): the internal rain tables (the HEAD it was made on)
   assert digest(True, on=False) == HEAD_DIGEST_RAIN
 
 
@@ -151,8 +152,10 @@ def test_kill_switch_rates(monkeypatch):
   assert (cc.climb_cap, cc.fr_gain_rate, cc.mh_rate) == (0.04, 0.02, 0.12)
 
 
+@pytest.mark.parametrize("postfilter", [True, False])
 @pytest.mark.parametrize("scen", SCEN, ids=lambda f: f.__name__)
-def test_rain_rise_within_the_rain_cap(scen):
+def test_rain_rise_within_the_rain_cap(scen, postfilter, monkeypatch):
+  monkeypatch.setattr(P, "RAIN_POSTFILTER", postfilter)   # Phase 151 (later): the limit is the rain gain filter either way
   # in full rain every frame's message-gain rise is within this frame's climb cap (+ one 0.004 grid step); a Phase 108
   # handover frame within MATCH_HANDOVER_RATE_RAIN
   on, off = run(scen, True), run(scen, True, on=False)
@@ -168,8 +171,8 @@ def test_rain_rise_within_the_rain_cap(scen):
         lim = max(lim, max(P.ACIGAIN_RATE_UP_CAP_V[0], 1.0 / (P.HOLD_CLIMB_RETURN_FRAMES - 2)) + 0.004 + 1e-6)
     assert b['g'] - a['g'] <= lim, (scen.__name__, a, b)
     hi_off += (ob['g'] - oa['g']) > lim
-  if scen in (letgo_on_request, heavy_hand, lane_change, fast_highway):
-    assert hi_off > 0          # HEAD did climb above it here
+  if scen in (letgo_on_request, heavy_hand, lane_change, fast_highway) and not postfilter:
+    assert hi_off > 0          # HEAD did climb above it here (with the Phase 151 post-filter the internal ramp is dry)
 
 
 @pytest.mark.parametrize("scen", SCEN, ids=lambda f: f.__name__)

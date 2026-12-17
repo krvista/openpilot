@@ -322,6 +322,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.WARNING: lateral_paused_status_alert,
   },
 
+  # i6n Phase 151: wiper lever LOW / HIGH with MADS active (lateral_info.HeavyRainNotice). Informational status line only:
+  # no sound, not a hands-off warning; never shown with another lateral status line (B1).
+  EventNameSP.heavyRainNotice: {
+    ET.WARNING: Alert(
+      "Heavy Rain: Steering Assist Limited",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
   EventNameSP.factoryLfaActive: {
     ET.WARNING: Alert(
       "Factory LFA Active",

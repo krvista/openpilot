@@ -291,4 +291,4 @@ def test_docs():
   assert "HOLD_CLIMB_SOFT_FLAT" in entry and "80 %" in entry and "0.2 초" in entry
   rules = src("tools/i6nv3_bench/STEERING_RULES.md")
   assert "`HOLD_CLIMB_SOFT_FLAT = False`" in rules[rules.index("## 9."):rules.index("## 10.")]
-  assert "| 148, 150, 152, 153 |" in rules         # (Phase 153 added to the hold row)
+  assert "| 148, 150, 152, 153, 154 |" in rules    # (Phase 153, 154 added to the hold row)

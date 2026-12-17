@@ -34,7 +34,8 @@ KPH = 1 / 3.6
 # sha256 of _trace() on HEAD 0ee01d084 (main tree 3bcc7235b): defaults / with FAST_RETURN_ARM_LAT_ONLY = False
 HEAD_DIGEST = "39e2bea9d4c89d83ecbe2c0b5f95852889f936164bcb85b6d79f755bfa3c088b"
 HEAD_DIGEST_ARM_OFF = "ee9e82f47c9c6f592bcb2693dec30a787e535244a23e413abb71424c970bb153"
-KILL = dict(P138_SHADOW=False, RAIN_DRY_SHADOW=False, RAIN_LATCH=True, HOLD_CLIMB_FREEZE=False)   # (Phase 148 later)
+KILL = dict(P138_SHADOW=False, RAIN_DRY_SHADOW=False, RAIN_LATCH=True, HOLD_CLIMB_FREEZE=False,   # (Phase 148 later)
+            RAIN_POSTFILTER=False)                                                                # (Phase 151 later)
 
 
 def src(rel):
@@ -334,7 +335,8 @@ def _counter_scenario():
   return dict(incident(n=n, lat_on=6000), wiper=rain)
 
 
-def test_clones_do_not_touch_the_controllers_counters():
+def test_clones_do_not_touch_the_controllers_counters(monkeypatch):
+  monkeypatch.setattr(P, "RAIN_POSTFILTER", False)   # Phase 151 (later): the dry clone exists only with the kill
   """both clones (rain and the pre-138 re-engage, at times together): every COUNTER the controller sends, and the
   packer's counter dict, frame for frame as with the kill switches (HEAD); each packer-countered address +1 per send"""
   sc = _counter_scenario()
@@ -413,7 +415,8 @@ def test_p138_clone_time_cap():
 
 
 # ====================================================================== rain: the dry clone
-def test_rain_dry_clone_lifetime():
+def test_rain_dry_clone_lifetime(monkeypatch):
+  monkeypatch.setattr(P, "RAIN_POSTFILTER", False)   # Phase 151 (later): the dry clone exists only with the kill
   n = 21000
   w = np.zeros(n, bool)
   w[1000:5000] = True
@@ -435,7 +438,8 @@ def test_rain_never_above_dry_in_hand_frames(seed):
 
 
 # ====================================================================== round-2 review
-def test_dry_clone_made_once_per_rain_period():
+def test_dry_clone_made_once_per_rain_period(monkeypatch):
+  monkeypatch.setattr(P, "RAIN_POSTFILTER", False)   # Phase 151 (later): the dry clone exists only with the kill
   """the weight decays toward 0 but never reaches it: after the clone is dropped no new one is made (no clone made and
   dropped every frame for the rest of the drive); the clone runs from the frame the 5 s on-debounce completes"""
   made = []

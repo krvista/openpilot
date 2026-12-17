@@ -293,7 +293,11 @@ def test_composes_as_the_final_min():
   i_store = s.index("self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0")
   i_send = s.index("effective_aci_gain=gain_tx,")
   assert i_caps < i_p145 < i_rain < i_hold < i_store < i_send
-  assert s[i_hold:i_send].count("gain_tx =") == 1   # nothing between the freeze and the message changes the gain
+  # nothing between the freeze and the message changes the gain (Phase 151, later: with RAIN_POSTFILTER the freeze runs
+  # on the normal path's gain and its result is one more min - 'gain_tx = _g_norm' - before the store; review round 2:
+  # then the rain hold ratchet on the real output, also only a min - _rain_hold_ratchet)
+  assert s[i_hold:i_send].count("gain_tx =") == 3 and "gain_tx = _g_norm" in s[i_hold:i_store]
+  assert "gain_tx = self._rain_hold_ratchet(gain_tx," in s[i_hold:i_store]
 
 
 def test_clones_run_without_the_freeze():
@@ -303,7 +307,8 @@ def test_clones_run_without_the_freeze():
   i = s.index("  def _hold_climb_freeze(")
   assert "if not P.HOLD_CLIMB_FREEZE or self.p145_kind is not None:\n      return gain_tx" in s[i:i + 2500]
   assert ccmod._P148_HCF == frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound', 'aci_gain_wire', 'rain_lim_rate',
-                                       'hcf_ret', 'hcf_flat'))   # (Phase 150: hcf_ret; Phase 152: hcf_flat)
+                                       'hcf_ret', 'hcf_flat',    # (Phase 150: hcf_ret; Phase 152: hcf_flat)
+                                       'hcf_low', 'hcf_floor', 'hcf_since', 'hcf_rg', 'hcf_sgn', 'hcf_regrab'))   # (Phase 154)
   assert 'hcf_pre' not in ccmod._P148_HCF   # compared in place of aci_gain_wire (= it with the kill)
   assert "k in _P148_HCF" in s[s.index("  def _p145_same("):s.index("  def _p145_guard(")]
   cc = Sim().cc
@@ -481,7 +486,7 @@ def test_cruise_available_falling_edge_logged_once_and_log_only(monkeypatch):
 
 def test_extractor_button_frames_and_avail_drop():
   from phase_tests.test_phase75_extract import rx, ev, can_frames, T0
-  assert rx.VERSION == 16
+  assert rx.VERSION >= 16   # (Phase 155: v17)
 
   def btn(cb=0, main=0, lda=0, normal=0, ctr=0):
     d = bytearray(16); d[2] = ctr; d[4] = (cb << 4) | (main << 2) | (lda << 7) | (ctr & 3); d[5] = normal << 1 | 0x60

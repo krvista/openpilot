@@ -20,6 +20,17 @@ from opendbc.car.hyundai import carcontroller as ccmod
 from opendbc.car.hyundai.values import CarControllerParams as P
 
 GRID = 0.004
+# Phase 154: its four kill values (= Phase 153 exactly; the digest made on the main tree 2502518b4)
+P153_KILL = dict(HOLD_CLIMB_RELEASE_FRAMES=1, HOLD_CLIMB_RELEASE_HARD_NM=0.0, HOLD_CLIMB_RATCHET_FLOOR=0.0,
+                 HOLD_CLIMB_REGRAB_FRAMES=0)
+P153_DIGEST = "5a2218b926f4fb205b701522634994113916d32078b84ff63d227fdefdc48542"
+
+
+@pytest.fixture(autouse=True)
+def _phase153_path(monkeypatch):
+  """Phase 154: every test here runs the Phase 153 freeze (one-frame release, no ratchet floor, no re-grab)"""
+  for k, v in P153_KILL.items():
+    monkeypatch.setattr(P, k, v)
 
 
 def on_runs(rows):
@@ -75,6 +86,7 @@ def test_kill_switches():
   with cfg(HOLD_CLIMB_FREEZE=False):
     assert _trace() == HEAD_DIGEST                   # Phase 147
   assert _trace() not in (HEAD_DIGEST, P148_DIGEST, P150_DIGEST, P152_DIGEST)
+  assert _trace() == P153_DIGEST                     # the Phase 154 kill values (this file's fixture) = Phase 153
 
 
 # ====================================================================== unit
@@ -231,4 +243,4 @@ def test_docs():
   assert "HOLD_CLIMB_RATCHET" in entry and "0.2 초" in entry
   rules = src("tools/i6nv3_bench/STEERING_RULES.md")
   assert "`HOLD_CLIMB_RATCHET = False`" in rules[rules.index("## 9."):rules.index("## 10.")]
-  assert "| 148, 150, 152, 153 |" in rules
+  assert "| 148, 150, 152, 153, 154 |" in rules    # (Phase 154 added to the hold row)

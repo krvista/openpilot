@@ -47,7 +47,8 @@ def test_lateral_off_clears_the_fit_and_avoidance_states(keep):
   assert s._conf_blend_lc_frames == 0
 
 
-def test_re_engaging_starts_like_a_fresh_controller(keep):
+def test_re_engaging_starts_like_a_fresh_controller(keep, monkeypatch):
+  monkeypatch.setattr(cd, "LANE_CENTER_I_HOLD", False)                # Phase 155 (later) keeps the integral over a < 10 s gap
   road_b = model(plan_shift=0.20)                                     # another road: plan 20 cm right of the centre
   s = solo(); run(s, 600, model(centre=0.30, plan_shift=-0.25))
   s._on = False; run(s, 100, model())
