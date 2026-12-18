@@ -714,6 +714,22 @@ openpilot v1.0(2026-12-15)과 포크 기준점(master 2026-06-20, opendbc `75889
 
 차선변경 두 건은 넛지로 차선을 바꾸는 습관 자체는 바꾸지 않습니다. 인게이지 순간의 경계 상황만 고칩니다.
 
+### E.6 20% 개선 탐색 → NNLC 오차 입력에 지연된 요청 사용 (v1sp) 채택
+다섯 갈래(실제 로그 오차 분해, 기준 신호, 피드백, 피드포워드, 액추에이터)를 탐색하고 반박 검증했습니다. 스크립트와 결과는 장치 밖 작업 디렉터리(`/home/user/wk/x/`)에 있습니다.
+
+| 항목 | 내용 |
+|---|---|
+| 평가기 | 기존 폐루프 시뮬(plant2)은 실제 차보다 느림: 오차 0.158 vs 실제 로그 0.121. 로그의 실제 차 움직임에 바뀐 토크의 응답만 더하는 residual(delta) 평가기를 추가했고, 실제 로그를 0.3% 이내로 재현 |
+| 실제 오차 예산 | 운전자 누름이 시간 8%, 제곱오차 62%(누름 시작 시간당 362회, 0.3 s 미만 139회). 손 뗀 오차의 65–71%는 차 반응 지연(0.1 s + 0.3 s), 커브 진입·탈출이 시간 9%에 오차 54%. 요청 떨림 13% |
+| 결론 | 공식 지표에서 20% 이상 좋아지는 변경은 없음. 변화율 제한을 아예 없애도 추종 오차는 -3.6%뿐이라 지연 보상, pre-ramp, PID/KI/D, FF 보정은 모두 5% 이내. NN FF는 실제 필요 토크의 0.91–1.11배로 이미 맞음 |
+| 채택 | NNLC 오차 입력(`nnff_setpoint_input`)의 목표값만 v1 베이스가 넘겨준 lat_delay 지연 요청으로 바꿈. FF, 마찰 입력, 고횡가속도 error blend는 지연 없는 요청 유지. 파라미터 없음 |
+| 효과 (47 세그먼트) | 활성 구간별 0.4–3 Hz 토크 명령 떨림 -30%(게인 0.7/1.0/1.3, 지연 +0.1 s, 홀드아웃 양쪽, 마찰 플랜트), residual 평가기 -28%. 공식 hf_rms는 -10%(그 값의 63%가 인게이지·해제 경계 잡음). 비용: 오차 +0.6..+1.9%, 탈출 과회전 ≤ +2.6%, 포화 감소 |
+| 저장소 구현 재확인 | closedloop4 v1, DOWN 8: err +1.7%, hf_rms -9.9%, err_vs_model +1.4%, exit_overturn +1.1% (검증 단계 수치와 동일) |
+| 탈락 | 마찰 입력 줄이기/FF 절반(선형 플랜트 산물 위험, 실제 로그와 불일치, 오차 가드레일 초과), one-euro 필터(효과 비슷, v1sp와 합치면 오차 +5% 초과), 탈출 리드 0.4 s(과회전 -2~3%뿐), deadband, 2-DOF, jerk FF |
+| 한계 | 줄어드는 것은 명령 토크의 떨림. 핸들·차체가 덜 흔들리는지는 도로에서 확인 필요 |
+| 코드 | `nnlc.py` `NNLC_DELAYED_ERROR_SETPOINT`, 토글 `NnlcDelayedErrorSetpoint`. v0 베이스에서는 넘겨받는 setpoint가 미래 요청 자체라 효과 없음 |
+| 테스트 | `test_latcontrol.py::test_nnlc_delayed_error_setpoint` |
+
 ---
 
 ## 토글 (`wk2_toggles`)
@@ -726,6 +742,7 @@ openpilot v1.0(2026-12-15)과 포크 기준점(master 2026-06-20, opendbc `75889
 | `CurveLaneCentering` | 커브 중앙 유지 | controlsd 재시작 |
 | `CurveExitLead` | 커브 탈출 lead | controlsd 재시작 |
 | `AdaptiveCameraOffset` | 적응형 CameraOffset | 3 s마다 (60 model frames) |
+| `NnlcDelayedErrorSetpoint` | NNLC 오차 입력에 지연된 요청 사용 (E.6) | controlsd 재시작 |
 
 `CameraOffset` 자체는 Settings 값입니다(기본 0.07 m, + = 왼쪽).
 
@@ -740,6 +757,7 @@ openpilot v1.0(2026-12-15)과 포크 기준점(master 2026-06-20, opendbc `75889
 | 적응형 오프셋 | `adaptive_camera_offset` 이벤트(offset/applied/bias), a4·a8·b3 터널 위치 | 0.15 m 넘게 벗어난 시간이 줄었는지, 커브 영향 없는지 |
 | 운전자 양보 (f829f23) | 커브 중 안쪽 press 동안 바깥 보정량 | replay 0.025 m/s² 근처인지 |
 | 영구 LKAS fault | 47.6 km/h 부근 종료 | 0건 유지 |
+| 지연된 오차 입력 (E.6) | 커브 중 0.4–3 Hz 토크 명령·핸들 떨림, 직선·커브 press 빈도, 추종 오차 | 떨림이 줄고 오차 증가가 2% 안쪽이면 유지. 반응이 굼뜨게 느껴지면 토글 off |
 
 ---
 

@@ -276,6 +276,56 @@ class TestLatControl:
     assert controller.extension.has_nn_model
     assert abs(run(controller, VM, 1).i) < 0.01
 
+  def test_nnlc_delayed_error_setpoint(self):
+    import numpy as np
+    from cereal import messaging
+    from openpilot.common.params import Params
+    from openpilot.selfdrive.modeld.constants import ModelConstants
+
+    v = 25.
+    T = np.array(ModelConstants.T_IDXS)
+    m = messaging.new_message('modelV2').modelV2
+    zeros = [0.] * len(T)
+    m.position = log.XYZTData.new_message(x=[float(x) for x in v * T], y=zeros, z=zeros)
+    m.orientation = log.XYZTData.new_message(x=zeros, y=zeros, z=zeros)
+    m.orientationRate = log.XYZTData.new_message(x=zeros, y=zeros, z=zeros)
+    m.velocity = log.XYZTData.new_message(x=[v] * len(T), y=zeros, z=zeros)
+    m.acceleration = log.XYZTData.new_message(x=zeros, y=zeros, z=zeros)
+    params = log.LiveParametersData.new_message()
+    pose = Pose.from_live_pose(generate_livePose().livePose)
+
+    def run(car_name, delayed):
+      p = Params()
+      p.put_bool("NeuralNetworkLateralControl", True)
+      CarInterface = interfaces[car_name]
+      CP = CarInterface.get_non_essential_params(car_name)
+      CP_SP = CarInterface.get_non_essential_params_sp(CP, car_name)
+      CI = CarInterface(CP, CP_SP)
+      sunnypilot_interfaces.setup_interfaces(CI, p)
+      controller = LatControlTorque(CP.as_reader(), convert_to_capnp(CP_SP).as_reader(), CI, DT_CTRL)
+      VM = VehicleModel(CP)
+      if delayed is not None:
+        controller.extension.delayed_error_setpoint = delayed
+      CS = car.CarState.new_message(vEgo=v)
+      # straight, then a step in the request: for the first lat_delay the delayed request is still 0
+      for curvature in [0.] * 50 + [0.001] * 5:
+        controller.extension.update_model_v2(m)
+        controller.extension.update_lateral_lag(0.3)
+        _, _, lac_log = controller.update(True, CS, VM, params, False, curvature, pose, False, 0.3)
+      return controller, lac_log
+
+    # WK2 has it on by default; other cars keep the undelayed error
+    assert run(CHRYSLER.JEEP_GRAND_CHEROKEE_2019, None)[0].extension.delayed_error_setpoint
+    assert not run(CHRYSLER.JEEP_GRAND_CHEROKEE, None)[0].extension.delayed_error_setpoint
+
+    on, log_on = run(CHRYSLER.JEEP_GRAND_CHEROKEE_2019, True)
+    off, log_off = run(CHRYSLER.JEEP_GRAND_CHEROKEE_2019, False)
+    # the car is still straight: against the delayed request there is (almost) no error yet, against the undelayed
+    # request there is; the feedforward and the setpoint the friction input uses are the same either way
+    assert abs(log_on.error) < 0.2 * abs(log_off.error)
+    assert on.extension._ff == off.extension._ff
+    assert on.extension._setpoint == off.extension._setpoint
+
   @parameterized.expand([(LatControlTorque,), (LatControlTorqueV0,)])
   def test_driver_torque_holds_integrator(self, controller_cls):
     def make(car_name):

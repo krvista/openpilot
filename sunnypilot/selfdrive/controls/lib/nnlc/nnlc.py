@@ -13,6 +13,7 @@ from opendbc.sunnypilot.car.interfaces import LatControlInputs
 from opendbc.sunnypilot.car.lateral_ext import get_friction as get_friction_in_torque_space
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.curve_centering import read_enabled
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_base import LatControlTorqueExtBase, sign
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_PATH
@@ -39,6 +40,17 @@ def roll_pitch_adjust(roll, pitch):
 # Roll is already converged when lateral first engages (1.5-3.5 deg). 0.12 is below every group's warm median.
 NNLC_INTEGRATOR_SEED = {'JEEP_GRAND_CHEROKEE_2019': 0.12}
 
+# Cars whose NN error response compares the measurement with the v1 base's lat_delay-delayed request (the setpoint the
+# base controller hands in) instead of the undelayed one. Only the NN error's setpoint input changes: the feedforward,
+# the friction input and the high-lat-accel error blend keep the undelayed request. The car can only meet the request
+# after its delay, so the undelayed error was mostly delay: it put the request's 0.4-3 Hz content into the command
+# (real WK2 logs: request->command coherence 0.87-0.91 there, request->car 0.16 above 1.2 Hz).
+# WK2 closed-loop sim, 47 segs: torque jitter per active run (0.4-3 Hz) -30% on plant gain 0.7/1.0/1.3, +0.1 s delay,
+# both segment halves, a friction plant and a residual sim on the logged car (-28%); err +0.6..+1.9%, exit overturn
+# <= +2.6%, saturation down. Off: echo 0 > /data/params/wk2_toggles/NnlcDelayedErrorSetpoint (read at controlsd start)
+NNLC_DELAYED_ERROR_SETPOINT = {'JEEP_GRAND_CHEROKEE_2019'}
+DELAYED_ERROR_SETPOINT_TOGGLE = "NnlcDelayedErrorSetpoint"
+
 
 class NeuralNetworkLateralControl(LatControlTorqueExtBase):
   def __init__(self, lac_torque, CP, CP_SP, CI):
@@ -48,6 +60,8 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
     self.has_nn_model = CP_SP.neuralNetworkLateralControl.model.path != MOCK_MODEL_PATH
     self.integrator_seed = NNLC_INTEGRATOR_SEED.get(str(CP.carFingerprint), 0.)
     self.integrator_seeded = False
+    self.delayed_error_setpoint = str(CP.carFingerprint) in NNLC_DELAYED_ERROR_SETPOINT and \
+                                  read_enabled(self.params, DELAYED_ERROR_SETPOINT_TOGGLE)
 
     # NN model takes current v_ego, lateral_accel, lat accel/jerk error, roll, and past/future/planned data
     # of lat accel and roll
@@ -118,7 +132,9 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
     self.update_feedforward_torque_space(CS)
 
     low_speed_factor = float(np.interp(CS.vEgo, LOW_SPEED_X, LOW_SPEED_Y)) ** 2
+    delayed_lateral_accel = self._setpoint  # the v1 base's lat_delay-delayed request, as LatControlTorqueExt.update stored it
     self._setpoint = self._desired_lateral_accel + low_speed_factor * self._desired_curvature
+    error_setpoint = delayed_lateral_accel + low_speed_factor * self._desired_curvature if self.delayed_error_setpoint else self._setpoint
     self._measurement = self._actual_lateral_accel + low_speed_factor * self._actual_curvature
 
     # update past data
@@ -143,8 +159,8 @@ class NeuralNetworkLateralControl(LatControlTorqueExtBase):
                                      adjusted_future_times]
 
     # compute NNFF error response
-    nnff_setpoint_input = [CS.vEgo, self._setpoint, self.lateral_jerk_setpoint, roll] \
-                          + [self._setpoint] * self.past_future_len \
+    nnff_setpoint_input = [CS.vEgo, error_setpoint, self.lateral_jerk_setpoint, roll] \
+                          + [error_setpoint] * self.past_future_len \
                           + past_rolls + future_rolls
     # past lateral accel error shouldn't count, so use past desired like the setpoint input
     nnff_measurement_input = [CS.vEgo, self._measurement, self.lateral_jerk_measurement, roll] \
