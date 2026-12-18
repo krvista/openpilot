@@ -3,7 +3,7 @@
 **Branch:** `wk2-fixes-release-mici` (krvista/openpilot)
 **Head:** `9ab671e`. 기반은 sunnypilot `v2026.002.004` (`802cfde`)
 **Fingerprint:** `JEEP_GRAND_CHEROKEE_2019` (flag `HIGHER_MIN_STEERING_SPEED`)
-**주행 로그:** `krvista/drivelog` 브랜치 `wk2-drivelog` (루트 `…0081`~`…00b3`, 빌드별 매핑은 [부록 A](#부록-a-루트--빌드-매핑))
+**주행 로그:** `krvista/drivelog` 브랜치 `wk2-drivelog` (루트 `…0081`~`…00b5`, 빌드별 매핑은 [부록 A](#부록-a-루트--빌드-매핑))
 **작성일:** 2026-12-13
 
 ---
@@ -71,6 +71,21 @@
 | 37.36N 127.063E 북행 터널 | a4 seg 18 / a8 seg 3 | +0.25 / +0.29 m | 1.28–1.30 m |
 | 37.33N 127.104E 터널 | b3 seg 3 | +0.18–0.21 m | 1.19 m |
 
+### 2d37b43 실차 확인 (루트 b4·b5, 1.44 h / 80.9 km, 조향 0.93 h)
+| 항목 | 2d37b43 | f829f23 | 47aaed7 |
+|---|---|---|---|
+| EPS 일시/영구 fault | 0 / 0 | | |
+| 토크 떨림 hf_run (0.4-3 Hz, 활성 구간) | **2.97** | 4.25 | 4.30 |
+| 커브 중 토크 떨림 | **3.10** | 4.98 | 3.87 |
+| 추종 오차 rms, \|모델 횡가속\| ≥ 0.15 m/s² | 0.082 | 0.102 | 0.084 |
+| 커브 탈출 지연 (손 뗀 상태, 모델 대비 차량) | **0.11 s** (n=8) | 0.31 s | 0.32 s |
+| 운전자 토크 ≥120 시작 / 조향 시간 | **596/h** | 768/h | 1634/h |
+| 토크 포화 시간 | 0.33% | 0.18% | 0.14% |
+
+* 포화 증가는 52-70 km/h에서 2-3 m/s²를 요구한 급커브(EPS 토크 한계)입니다.
+* 47.6 km/h 미만 lateral 0회, 저속 해제는 감속에 따라 49-56 km/h. 프로세스 사망·locationd 오류 0건, modeld 프레임 드롭은 시동 직후만.
+* 적응형 CameraOffset 결과는 C.6을 보십시오.
+
 ### 오피셜 릴리즈(802cfde) vs 현재 (같은 로그, 같은 plant, f829f23 32 세그먼트 폐루프 시뮬)
 | 지표 | official | 현재 (down 3) | 현재 (down 8) |
 |---|---|---|---|
@@ -102,7 +117,7 @@
 | P9 | 핸들 푸는 타이밍 늦음 | 0.22 s 토크 지연, 차량 0.31 s vs 수동 0.12 s | down rate 3 → 8 | 4232f50 | 🔄 실차 검증 대기 |
 | P10 | 핸들 푸는 타이밍 (경로 측) | 시뮬 탈출 안쪽 0.051 m | exit lead 0.1 → 0.2 s | 9ab671e | 🔄 실차 검증 대기 |
 | P11 | 모델 look-ahead가 흔들림을 키움 | d2ed7f5 커브 weave 0.25 vs 0.08–0.15 | look-ahead 끔 | cc723c8 (9ab671e에서 유지 결정) | ✅ |
-| P12 | 터널 등 특정 구간에서 오른쪽 쏠림 | +0.18–0.29 m, 오른쪽 선까지 1.19–1.30 m | 적응형 CameraOffset | 86a0dc5 | 🔄 실차 검증 대기 |
+| P12 | 터널 등 특정 구간에서 오른쪽 쏠림 | +0.18–0.29 m, 오른쪽 선까지 1.19–1.30 m | 적응형 CameraOffset, 상한 0.28 · 학습 폭 2.5 m | 86a0dc5, 후속 | 🔄 b4·b5에서 작동 확인(직선 중앙값 CameraOffset 선과 일치), 37.37N 터널은 상한에 걸려 −0.14 m |
 
 ---
 
@@ -368,6 +383,8 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 | 테스트 | `test_yields_to_driver_steering_inward`, `test_driver_steering_outward_keeps_correction`, `test_inward_press_before_correction_builds` |
 | 토글 | 따로 없습니다(CurveLaneCentering을 따름). |
 | 상태·남은 검증 | 검증은 replay로만 했습니다. 실제 도로에서 개입 빈도가 줄었는지는 확인하지 않았습니다. |
+| 실차 결과 (2d37b43, 루트 b4·b5) | 조향 중 약 47/56분 동안 작동(이벤트 565건). 손 뗀 직선 위치는 학습분까지 보정하면 중앙값 **+0.075 m**(왼쪽)로 CameraOffset 선 0.07 m와 일치하고, 오른쪽으로 0.15 m 넘게 치우친 시간 2.5%, 오른쪽 선 여유 0.3 m 미만 0.9%입니다. 오른쪽으로 옮겼을 때 운전자 개입은 0.3회/분. 주의: modelV2 차선은 CameraOffset + **적용 학습분**만큼 옮겨진 좌표계라, 위치 분석 시 `applied`(로그 이벤트, 5 s 간격)를 더해야 합니다. 37.37N 북행 터널: −0.20 → −0.14 m, 학습값이 터널 내내 상한 0.25에 걸림, 운전자가 왼쪽으로 118-174 보정. 좁은 차로(37.53N, 2.54 m)에서는 넓은 구간에서 학습한 값이 유지(gate)되어 왼쪽 선까지 0.21 m. |
+| 후속 수정 (이번 커밋) | ① `ADAPT_MAX` 0.25 → 0.28(CameraOffset 0.07과 합쳐 정확히 0.35). replay: b5 37.37N 터널 +0.07 → +0.04 m 오른쪽, p1 여유 0.15 → 0.18 m, 다른 빌드·구간 악화 없음. ② 학습 하한 폭 2.7 → 2.5 m. 전 빌드 replay(차로 < 2.9 m에서 선 여유 0.20 m 미만 시간): 터널 13.8 → 11.5%, 일반 도로 16.5 → 16.0%, 곡선 변화 없음(2d37b43: 14.7 → 10.7% / 17.0 → 16.2%). 위치별로는 섞여 있습니다(b5 seg 30 57 → 53%, b4 seg 8 58 → 51%, b3 seg 27 56 → 65%). **기각한 안**: 차로 폭으로 적용 shift를 잘라 선 여유 0.20 m를 남기는 클램프. 좁은 차로에서도 모델이 0.1-0.2 m 오른쪽으로 치우쳐 있어, 유지되던 shift가 그것을 상쇄하고 있었습니다. 자르면 차가 오른쪽 선으로 밀렸습니다(b5 seg 30: −0.02 → +0.17 m, 2d37b43 일반 도로 차로 < 2.9 m 여유 < 0.20 m 17.0 → 20.7%). |
 
 ---
 
@@ -415,15 +432,15 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 | 문제(증상) | 일부 터널에서 차가 CameraOffset 선보다 계속 오른쪽에 있었습니다. 커밋 기준으로 37.36N 127.063E와 37.33N 127.104E 부근 터널에서 +0.18..0.29 m 오른쪽입니다. |
 | 근거 | 일반 도로 직선(루트 a2-b3, 손 뗀 상태)에서 차는 모델 프레임 중앙 0.04 m 왼쪽 ~ 0.03 m 오른쪽에 있었습니다. 같은 북행 터널에서 a4와 a8(빌드 2개)은 0.25-0.29 m 오른쪽, 오른쪽 선까지 1.28-1.30 m였고, 다른 터널(b3)에서는 0.21 m / 1.19 m였습니다. controls 쪽에서 보정하면 모델이 다시 반대로 끌어서 효과가 거의 없었습니다(a4 터널 replay 0.25 → 0.22 m). |
 | 변경 내용 | 학습한 shift를 CameraOffset에 더해서 image shear로 **모델 plan 자체**를 옮깁니다. 도로 프레임 오차는 "모델 프레임 offset − 실제 적용된 shift"이고, 이를 `ADAPT_TAU`로 필터합니다. `ADAPT_DEADBAND`를 넘으면 적분을 시작하고 예측 오차가 `ADAPT_RELEASE` 이내로 들어오면 멈춥니다(hysteresis). 적분은 Ti=`ADAPT_TI`이고, Smith predictor(차 응답 `ADAPT_CAR_TAU` 가정)로 overshoot를 막습니다. 상한은 ±`ADAPT_MAX`이고 CameraOffset과 합쳐 ±0.35 m 안에 둡니다. |
-| 학습 조건 | lat active, v ≥ 12 m/s, 깜빡이 없음, `steeringPressed` 아님, lane change 없음, 차선 prob ≥ 0.7, 폭 (2.7, 4.3) m, \|model lat accel\| ≤ 0.25 m/s². 조건이 끊기면 학습값을 **유지**하고(적분은 멈추고 다음에 deadband부터 다시 시작), bias는 사라져 가는 shift를 따라가므로 곡선 출구에서 학습값을 잃지 않습니다. lane change나 lat off이면 `ADAPT_DECAY_TAU`로 0까지 줄입니다. 한 모델 프레임에 raw offset이 0.5 m 넘게 바뀌면 차선이 다시 잡힌 것으로 보고 bias를 새로 시작합니다. BSM 차량 쪽으로는 키우지 않고, 이미 그쪽으로 shift가 있으면 `ADAPT_BSM_TAU`로 되돌립니다. |
+| 학습 조건 | lat active, v ≥ 12 m/s, 깜빡이 없음, `steeringPressed` 아님, lane change 없음, 차선 prob ≥ 0.7, 폭 (2.5, 4.3) m, \|model lat accel\| ≤ 0.25 m/s². 조건이 끊기면 학습값을 **유지**하고(적분은 멈추고 다음에 deadband부터 다시 시작), bias는 사라져 가는 shift를 따라가므로 곡선 출구에서 학습값을 잃지 않습니다. lane change나 lat off이면 `ADAPT_DECAY_TAU`로 0까지 줄입니다. 한 모델 프레임에 raw offset이 0.5 m 넘게 바뀌면 차선이 다시 잡힌 것으로 보고 bias를 새로 시작합니다. BSM 차량 쪽으로는 키우지 않고, 이미 그쪽으로 shift가 있으면 `ADAPT_BSM_TAU`로 되돌립니다. |
 | 곡선 처리 | 적용 shift는 `CURVE_FADE_BP` 구간에서 1 → 0으로 fade합니다(curve centering이 켜지는 구간과 같음). 그래서 곡선 주행은 기존과 같고, 곡선이 끝나면 다시 학습하지 않고 shift가 돌아옵니다. |
 | 프로세스 간 공유 | modeld가 실제 적용 shift(`CameraOffsetHelper.applied_adaptive()` = smoothed total − smoothed base)를 `/dev/shm/wk2_adaptive_camera_offset`에 씁니다. tmp 파일에 쓴 뒤 `os.replace`로 바꾸고, 0.002 m 넘게 바뀔 때만 쓰며, 쓰기에 실패하면 다음에 다시 시도합니다. controlsd는 10프레임마다 `read_adaptive_shift()`로 읽습니다(없거나 ±`ADAPT_MAX` 밖이면 0). curve centering은 이 값을 도로 프레임으로 바꿉니다: `deadband = max(DEADBAND − CameraOffset, 0) + direction*adaptive_shift`, `bsm_margin = BSM_MARGIN − direction*(CameraOffset + adaptive_shift)`. |
 | 효과(replay) | 커밋 메시지: CameraOffset 선에서 0.15 m 넘게 벗어난 시간이 터널 36 → 8%(47aaed7), 16 → 11%(f829f23), 일반 도로 25 → 16% / 17 → 13%, 곡선 +1-3 포인트. **코드 주석은 수치가 다릅니다**(47aaed7/f829f23 replay, d2ed7f5는 변화 없음): 터널 36 → 9% / 16 → 13%, 일반 도로 25 → 16% / 17 → 15%. 두 수치가 일치하지 않으며, 어느 쪽이 최종 버전인지는 확인되지 않았습니다. |
-| 현재 상수 | `ADAPT_TAU=2.0 s`, `ADAPT_DEADBAND=0.10 m`, `ADAPT_RELEASE=0.03 m`, `ADAPT_TI=2.0 s`, `ADAPT_CAR_TAU=2.5 s`, `ADAPT_MAX=0.25 m`, `ADAPT_DECAY_TAU=3.0 s`, `ADAPT_BSM_TAU=1.0 s`, `ADAPT_MIN_SPEED=12 m/s`, `ADAPT_MAX_LAT_ACCEL=0.25 m/s²`, `CURVE_FADE_BP=[0.25, 0.6] m/s²`, `ADAPT_MIN_LANE_PROB=0.7`, `ADAPT_LANE_WIDTH=(2.7, 4.3) m`, `ADAPT_JUMP=0.5 m`, `MAX_CAMERA_OFFSET=0.35 m`, `DT_MODEL=0.05 s`. `CameraOffsetHelper` smoothing은 0.9/0.1입니다. |
+| 현재 상수 | `ADAPT_TAU=2.0 s`, `ADAPT_DEADBAND=0.10 m`, `ADAPT_RELEASE=0.03 m`, `ADAPT_TI=2.0 s`, `ADAPT_CAR_TAU=2.5 s`, **`ADAPT_MAX=0.28 m`**(이전 0.25), `ADAPT_DECAY_TAU=3.0 s`, `ADAPT_BSM_TAU=1.0 s`, `ADAPT_MIN_SPEED=12 m/s`, `ADAPT_MAX_LAT_ACCEL=0.25 m/s²`, `CURVE_FADE_BP=[0.25, 0.6] m/s²`, `ADAPT_MIN_LANE_PROB=0.7`, **`ADAPT_LANE_WIDTH=(2.5, 4.3) m`**(이전 2.7), `ADAPT_JUMP=0.5 m`, `MAX_CAMERA_OFFSET=0.35 m`, `DT_MODEL=0.05 s`. `CameraOffsetHelper` smoothing은 0.9/0.1입니다. |
 | 로그 | shift가 0.01 m 넘게 들어가 있으면 100프레임(5 s)마다 `cloudlog.event("adaptive_camera_offset", offset, applied, bias)`를 남깁니다. |
 | 파일 | `sunnypilot/modeld_v2/camera_offset_helper.py`, `selfdrive/modeld/modeld.py`, `sunnypilot/modeld_v2/modeld.py`, `selfdrive/controls/lib/curve_centering.py`, `selfdrive/controls/controlsd.py` |
 | 커밋 | **86a0dc5** |
-| 테스트 | `selfdrive/controls/tests/test_adaptive_camera_offset.py`: `test_centred_learns_nothing`, `test_car_right_ends_on_the_camera_offset_line`, `test_no_overshoot`, `test_car_left_shifts_right_and_is_capped`, `test_needs_persistence`, `test_held_through_gates_and_faded_in_curves`, `test_dropped_after_lane_change_or_lateral_off`, `test_never_toward_a_car_alongside`, `test_lane_reassociation_starts_over`, `test_bad_lanes`, `test_disabled`, `test_helper_splits_the_applied_shift`, `test_shared_shift`, `test_no_unlearning_after_curves`, `test_stays_within_the_total_clip`, `test_publish_retries_after_a_failed_write`. 그리고 `test_curve_centering.py::test_adaptive_shift_is_a_frame_conversion` |
+| 테스트 | `selfdrive/controls/tests/test_adaptive_camera_offset.py`: `test_centred_learns_nothing`, `test_car_right_ends_on_the_camera_offset_line`, `test_no_overshoot`, `test_car_left_shifts_right_and_is_capped`, `test_needs_persistence`, `test_held_through_gates_and_faded_in_curves`, `test_dropped_after_lane_change_or_lateral_off`, `test_never_toward_a_car_alongside`, `test_lane_reassociation_starts_over`, `test_bad_lanes`, `test_disabled`, `test_helper_splits_the_applied_shift`, `test_shared_shift`, `test_no_unlearning_after_curves`, `test_stays_within_the_total_clip`, `test_publish_retries_after_a_failed_write`, `test_learns_in_narrow_lanes`, `test_cap_fits_the_total_clip_with_the_default_camera_offset`. 그리고 `test_curve_centering.py::test_adaptive_shift_is_a_frame_conversion` |
 | 토글 | `/data/params/wk2_toggles/AdaptiveCameraOffset`(없으면 켜짐). modeld가 60프레임마다 CameraOffset과 함께 다시 읽습니다. |
 | 상태·남은 검증 | 검증은 replay로만 했습니다. 실제 터널 주행 로그가 필요하고, 학습 속도(차 응답 2.5 s 가정)가 실제 차와 맞는지도 확인해야 합니다. 주석에 따르면 실제 차가 가정보다 느리면 overshoot할 수 있습니다. |
 
@@ -443,7 +460,7 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 
 ### C.8 남은 검증 요약
 1. Curve exit lead 0.2 s: 도로 로그에서 출구 안쪽 offset, exit weave, torque를 확인(근거는 sim뿐).
-2. Adaptive CameraOffset: 실제 터널 주행 로그 확인, 그리고 커밋과 코드 주석 replay 수치 불일치(8/11/13% vs 9/13/15%) 정리.
+2. Adaptive CameraOffset: b4·b5에서 작동 확인. 다음 로그에서 상한 0.28로 37.37N 터널 위치(목표 ≥ −0.10 m), 2.5-2.7 m 차로 학습 후 선 여유, 37.33N 좁은 터널을 확인. 커밋과 코드 주석 replay 수치 불일치(8/11/13% vs 9/13/15%)는 미정리.
 3. Curve centering 운전자 양보: 도로에서 곡선 개입(`curve_more_entry`) 빈도가 줄었는지 확인.
 4. Curve centering GAIN 2.0: 적용 후 우곡선이 운전자 선에 얼마나 다가갔는지 도로 측정.
 5. 모델 look-ahead: 꺼진 상태 유지. 다시 켤 경우 같은 곡선 GPS 셀 비교를 다시 해야 함.
@@ -812,5 +829,6 @@ pytest selfdrive/car/tests/test_chrysler_wind_down.py selfdrive/car/tests/test_c
 | d2ed7f5 | a2 a4 |
 | 47aaed7 | a6 a7 a8 aa ab ac ad |
 | f829f23 | ae af b0 b1 b2 b3 |
+| 2d37b43 | b4 b5 |
 
 그보다 앞선 루트(3a–80)는 코드 주석에서 근거로 인용되어 있습니다. 예: 51–5b는 1df7448, 5f–7c는 23cf66e, 7e–80도 77a1df4로 인용(`curve_centering.py`, `low_speed_reengage.py`).

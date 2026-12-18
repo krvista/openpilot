@@ -41,14 +41,19 @@ ADAPT_RELEASE = 0.03      # m: ... and stops once back within this
 ADAPT_TI = 2.0            # s, integral time, on the error predicted once the shift already applied has played out
 ADAPT_CAR_TAU = 2.5       # s, the car following a shift of the plan (predictor; CameraOffsetHelper's ~2.4 s is in applied);
                           # on the slow side: a faster car undershoots a little, a slower one than assumed would overshoot
-ADAPT_MAX = 0.25          # m, most the learned part may add (tunnels: 0.25-0.29 m; with CameraOffset 0.07 still < 0.35)
+ADAPT_MAX = 0.28          # m, most the learned part may add (tunnels: 0.25-0.29 m; with CameraOffset 0.07 exactly the 0.35
+                          # total). b5 37.37N tunnel: 0.25 held for the whole tunnel; replay 0.28: car 0.07 -> 0.04 m right
 ADAPT_DECAY_TAU = 3.0     # s, back to zero after a lane change or with lateral off
 ADAPT_BSM_TAU = 1.0       # s, backing off a shift toward a car alongside
 ADAPT_MIN_SPEED = 12.     # m/s
 ADAPT_MAX_LAT_ACCEL = 0.25  # m/s^2 |model lateral accel|: straights only (curve centering's range starts here)
 CURVE_FADE_BP = [0.25, 0.6]  # m/s^2 |model lateral accel|: applied shift 1 -> 0, as curve centering fades in
 ADAPT_MIN_LANE_PROB = 0.7
-ADAPT_LANE_WIDTH = (2.7, 4.3)  # m
+ADAPT_LANE_WIDTH = (2.5, 4.3)  # m. Learned down to 2.5 m (was 2.7): in narrow lanes the model keeps the car 0.1-0.2 m
+                               # right as well, and a value held from a wide stretch (gated) fit them badly. Replay of all
+                               # builds, lanes < 2.9 m, time < 0.20 m to a line: tunnels 13.8 -> 11.5%, open roads 16.5 ->
+                               # 16.0% (2d37b43: 14.7 -> 10.7% / 17.0 -> 16.2%), curves unchanged. Clamping the applied shift
+                               # by lane width instead made narrow lanes worse (the held shift was cancelling the model's bias)
 ADAPT_JUMP = 0.5          # m change of the raw offset between model frames: lane lines re-associated, start over
 ADAPT_PARAM = "AdaptiveCameraOffset"
 ADAPT_SHM_PATH = "/dev/shm/wk2_adaptive_camera_offset"  # applied learned shift (m), for controlsd's curve centering

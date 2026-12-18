@@ -20,7 +20,7 @@ class Loop:
     self.bias, self.c = bias, camera_offset
     self.y = bias - camera_offset  # road frame, + = right of the lane centre
 
-  def run(self, n, lat_accel=0., c=None, lat_active=True, lane_change=log.LaneChangeState.off, prob=0.9):
+  def run(self, n, lat_accel=0., c=None, lat_active=True, lane_change=log.LaneChangeState.off, prob=0.9, width=3.2):
     c = c or cs()
     for i in range(n):
       if i % 5 == 0:
@@ -29,7 +29,7 @@ class Loop:
         self.h.actual_base_offset = 0.9 * self.h.actual_base_offset + 0.1 * self.h.camera_offset
       shift = self.h.actual_camera_offset
       self.y += (self.bias - shift - self.y) * 0.05 / 1.5
-      md = make_model(22., lat_accel, self.y + shift, prob=prob, lane_change=lane_change)
+      md = make_model(22., lat_accel, self.y + shift, width=width, prob=prob, lane_change=lane_change)
       self.h.adaptive_offset = self.ao.update(md, c, lat_active, self.h.applied_adaptive())
     return self.h.adaptive_offset
 
@@ -142,6 +142,23 @@ def test_stays_within_the_total_clip():
   lp.ao.camera_offset = 0.25
   lp.run(1200)
   assert lp.ao.offset <= 0.10 + 1e-6  # 0.35 total: no wind-up past what reaches the image
+
+
+def test_learns_in_narrow_lanes():
+  # 2.5-2.7 m lanes are learned like wider ones (the model's bias is there as well); narrower ones only hold
+  lp = Loop(0.20)
+  lp.run(600, width=2.55)
+  assert abs(lp.road_error) < 0.04
+  held = lp.ao.offset
+  lp.run(300, width=2.4)
+  assert abs(lp.ao.offset - held) < 0.02
+
+
+def test_cap_fits_the_total_clip_with_the_default_camera_offset():
+  lp = Loop(0.60)
+  lp.ao.camera_offset = 0.07
+  assert abs(lp.run(1500) - ADAPT_MAX) < 0.01
+  assert ADAPT_MAX + 0.07 <= 0.35 + 1e-9
 
 
 def test_publish_retries_after_a_failed_write(monkeypatch):
