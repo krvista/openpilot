@@ -198,7 +198,7 @@ _P148_HCF = frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound'
 # Phase 155: the MDPS zero-offset wire shift's own state (a post-step on the message only; review r1: nothing upstream
 # reads it, so a clone - which never runs the shift - needs none of it).
 _P155_MZC = frozenset(('mzc_bus_c', 'mzc_bus_last_c', 'mzc_quiet', 'mzc_step_age', 'mzc_gain_cap', 'mzc_target',
-                       'mzc_active', 'mzc_hand', 'mzc_lag', 'mzc_resync', 'mzc_gain_sent'))
+                       'mzc_active', 'mzc_hand', 'mzc_lag', 'mzc_resync', 'mzc_gain_sent', 'mzc_tq_run'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 # Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
 # them - the normal path): the rain wire filter's chain of the angle really sent and the Phase 133 limit's own state. No
@@ -826,6 +826,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.mzc_lag = False          # telemetry: hand frame, window short of the allowed shift -> message gain lowered
     self.mzc_resync = False       # the governor resynced to STEERING_ANGLE_2 this frame (the shift's window reference)
     self.mzc_gain_sent = 0.0      # telemetry: the gain on the message (aci_gain_wire stays HEAD's)
+    self.mzc_tq_run = 0           # Phase 158: consecutive frames with raw |torque| >= MDPS_ZERO_COMP_HAND_NM
     self.rain_lim_on = False      # the limit bound this frame
     self.rain_lim_rate = None     # Phase 148: this frame's rain climb rate (None: the limit cannot act); the freeze's ramp
     # Phase 151 (values.py RAIN_POSTFILTER): the rain output stage (_rain_wire_filter); the normal chain is untouched
@@ -1765,10 +1766,20 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.mzc_target = tgt
     strict = bool(grip) or (tqa >= P.FAST_RETURN_NM and not self.fr_falling)
     strict = strict or not s2_ok
-    hand = strict or tqa >= P.MDPS_ZERO_COMP_HAND_NM
-    pre = (not hand) and tqa >= P.MDPS_ZERO_COMP_PREFADE_NM
+    # Phase 158 (values.py MDPS_ZERO_COMP_HAND_DEBOUNCE): the raw-torque part of the hand test counts only after N
+    # consecutive frames at or above MDPS_ZERO_COMP_HAND_NM (non-driver torque near the lane edge is mostly 3-4 frame
+    # wheel-motion spikes); strict (EPS flag, driver_pressed, >= FAST_RETURN_NM steady) stays instant. A raw frame not
+    # yet counted (pending) holds the shift where it is: no step, no take-off, no gain cut. N <= 1: Phase 156 exactly.
+    _raw = tqa >= P.MDPS_ZERO_COMP_HAND_NM
+    self.mzc_tq_run = min(self.mzc_tq_run + 1, 10 ** 6) if _raw else 0
+    _n = int(P.MDPS_ZERO_COMP_HAND_DEBOUNCE)
+    hand = strict or (_raw and (_n <= 1 or self.mzc_tq_run >= _n))
+    # (pre-fade band PREFADE_NM .. HAND_NM; with PREFADE_NM < HAND_NM a pending raw frame fades as the band does)
+    pre = (not hand) and tqa >= P.MDPS_ZERO_COMP_PREFADE_NM and P.MDPS_ZERO_COMP_PREFADE_NM < P.MDPS_ZERO_COMP_HAND_NM
+    pend = (not hand) and (not pre) and _raw
     band = bool(self.gw_band_prev)
-    self.mzc_quiet = 0 if (hand or pre) else min(self.mzc_quiet + 1, 10 ** 6)
+    if not pend:
+      self.mzc_quiet = 0 if (hand or pre) else min(self.mzc_quiet + 1, 10 ** 6)
     w_c = int(round(wire_tx * 10.0))
     if not active:
       # passive: the message carries STEERING_ANGLE_2 (as HEAD), the panda's reference for the next active frame
@@ -1800,6 +1811,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       st = max(int(round(P.MDPS_ZERO_COMP_DOWN_DEG * 10.0)), 1)
       k1 = k0 + int(_clip(want - k0, -st, st))
       self.mzc_step_age = P.MDPS_ZERO_COMP_STEP_FRAMES
+    elif pend:
+      k1 = k0                         # Phase 158: a raw frame not yet counted as a hand holds the shift
     elif self.mzc_quiet < P.MDPS_ZERO_COMP_QUIET_FRAMES:
       k1 = k0
       self.mzc_step_age = P.MDPS_ZERO_COMP_STEP_FRAMES

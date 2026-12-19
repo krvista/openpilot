@@ -952,6 +952,11 @@ class CarControllerParams:
   MDPS_ZERO_COMP_HAND_NM = 60.0        # = HAND_ON_NM: at and above it the shift a hand does not allow comes off at once
   MDPS_ZERO_COMP_PREFADE_NM = 60.0     # Phase 156: = HAND_NM (no pre-fade; review r1 offered 35 = fewer gain dips, small effect)
   MDPS_ZERO_COMP_QUIET_FRAMES = 30
+  # Phase 158 (t226, report §198): the raw-torque part of the shift's hand test (|tq| >= MDPS_ZERO_COMP_HAND_NM) counts
+  # only after this many consecutive frames; until then the shift is held (no step, no take-off, no gain cut). Strict
+  # (EPS flag, driver_pressed, >= FAST_RETURN_NM steady) stays instant. 45-65 % of raw >= 60 frames near the lane edge are
+  # no hand (3-4 frame wheel-motion spikes). Kill: 0 (or 1) = Phase 156 exactly.
+  MDPS_ZERO_COMP_HAND_DEBOUNCE = 5
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0
   MDPS_ZERO_FAST_MAX_TQ = 120.0

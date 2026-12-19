@@ -143,7 +143,8 @@ def test_kill_is_head():
       assert _trace() == P153_DIGEST                 # kill: = Phase 153
       assert _trace_mz() == P153_MZ_DIGEST           # kill, offset fed + STEERING_ANGLE_2 offset: = HEAD
     assert _trace() == P153_DIGEST                   # shipped (on), no learned offset fed: identical
-    assert _trace_mz() == P156_MZ_DIGEST             # shipped (on): the switch acts
+    with cfg(MDPS_ZERO_COMP_HAND_DEBOUNCE=0):        # (Phase 158 kill; test_phase158 checks the shipped digest)
+      assert _trace_mz() == P156_MZ_DIGEST           # shipped (on): the switch acts
   with cfg(MDPS_ZERO_COMP=False):
     off = _trace_mz()
   assert _trace_mz() != off                          # with Phase 154 too: the switch acts
@@ -246,9 +247,11 @@ def test_prefade_band_fades_at_0p1_per_frame_and_returns_hands_off():
                                             (1.5, 0.5, 0.0, -70.0), (0.8, 3.0, 2.95, -90.0)])
 def test_hand_frames_60_120_never_more_force_than_without(b, cmd, wheel, tq):
   """review r1 blocker: a resting hand (60-120 Nm, not strict) with the shift 1 deg AWAY from the wheel - from the
-  first hand frame, gain and gain x |bus - wheel| (SAS and STEERING_ANGLE_2) never above the wire without the shift"""
+  first hand frame, gain and gain x |bus - wheel| (SAS and STEERING_ANGLE_2) never above the wire without the shift
+  (Phase 158: from the first COUNTED raw frame; here with its kill, the Phase 156 rule - test_phase158 has the debounce)"""
   sc = sc_(cmd=cmd, wheel=wheel, tq=tq, start=400, length=300)
-  new, ref = pair(sc, b=b)
+  with cfg(MDPS_ZERO_COMP_HAND_DEBOUNCE=0):
+    new, ref = pair(sc, b=b)
   assert new[399][4] == round(b * 10)
   LAG.clear()
   for k in range(400, 700):
@@ -261,7 +264,8 @@ def test_fuzz_strict_frames(seed):
   sc = fuzz(seed, b=[0.8, -0.6, 1.2, 0.3][seed - 1])
   b = [0.8, -0.6, 1.2, 0.3][seed - 1]
   ref = run(sc, b=b, on=False)
-  new = run(sc, b=b)
+  with cfg(MDPS_ZERO_COMP_HAND_DEBOUNCE=0):   # Phase 158 kill: every raw frame is a hand (test_phase158: shipped fuzz)
+    new = run(sc, b=b)
   tq = sc['tq']
   for k in range(1, len(tq)):
     if new[k][0] != 2 or ref[k][0] != 2:

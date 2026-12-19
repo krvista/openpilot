@@ -31,7 +31,8 @@ def test_kill_switch():
   with cfg(**P153_KILL):
     with cfg(MDPS_ZERO_COMP=False):
       assert _trace_mz() == P153_MZ_DIGEST         # the kill = the previous build exactly
-    assert _trace_mz() == P156_MZ_DIGEST
+    with cfg(MDPS_ZERO_COMP_HAND_DEBOUNCE=0):      # Phase 158 kill = this build
+      assert _trace_mz() == P156_MZ_DIGEST
     assert _trace() == P153_DIGEST                 # no learned offset fed: the switch is inert
 
 
@@ -42,8 +43,12 @@ def test_no_prefade_band_at_60():
   k = [r[4] for r in new]
   assert k[399] == 8 and all(x == 8 for x in k[400:600])
   sc = sc_(cmd=3.0, wheel=1.0, tq=-80.0, start=400, length=200)    # 80 Nm: the hand line, off at once (moves away)
-  new, _ = pair(sc, b=0.8)
+  with cfg(MDPS_ZERO_COMP_HAND_DEBOUNCE=0):                         # (Phase 158: after the debounce; its kill here)
+    new, _ = pair(sc, b=0.8)
   assert new[400][4] < 8
+  new, _ = pair(sc, b=0.8)
+  n = P.MDPS_ZERO_COMP_HAND_DEBOUNCE
+  assert new[400 + n - 2][4] == 8 and new[400 + n - 1][4] < 8
 
 
 def test_shipped_card_publishes_the_applied_offset():
@@ -133,14 +138,16 @@ def test_rain_resync_stays_in_the_panda_window(seed):
   vg = max(sc['v'] * KPH - 1.0, 1.0)
   dlim = int(min(get_max_angle_delta_vm(vg, cc.BASELINE_VM, cc.params), cc.params.ANGLE_LIMITS.MAX_ANGLE_RATE) * 10) + 1
   lim = round(P.MDPS_ZERO_COMP_MAX_DEG * 10)
+  run_ = 0
   for k in range(1, len(on)):
     a, bus, g, pr, ff, kc = on[k]
+    run_ = run_ + 1 if abs(float(sc['tq'][k])) >= 60 else 0   # Phase 158: the raw hand counts from the N-th frame
     a0, wire, g0 = off[k][:3]
     assert a == a0, k
     assert abs(kc) <= lim, k
     if a == 2 and on[k - 1][0] == 2 and not rej[k]:
       assert abs(round(bus * 10) - round(on[k - 1][1] * 10)) <= dlim, k
     tq = abs(float(sc['tq'][k])); wh = float(sc['wheel'][k])
-    if a == 2 and a0 == 2 and (pr or (tq >= 120 and not ff) or tq >= 60):
+    if a == 2 and a0 == 2 and (pr or (tq >= 120 and not ff) or (tq >= 60 and run_ >= P.MDPS_ZERO_COMP_HAND_DEBOUNCE)):
       for W in (wh, wh + b):
         assert g <= g0 + 1e-9 and g * abs(bus - W) <= g0 * abs(wire - W) + 1e-6, (k, W)
