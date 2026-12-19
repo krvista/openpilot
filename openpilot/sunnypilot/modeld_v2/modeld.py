@@ -13,7 +13,7 @@ from openpilot.selfdrive.modeld.helpers import usbgpu_present, load_oob
 import time
 import numpy as np
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import log
+from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 from openpilot.cereal.services import SERVICE_LIST
 from setproctitle import setproctitle
@@ -49,6 +49,7 @@ from openpilot.sunnypilot.models.helpers import get_active_bundle
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld_tinygrad"
+OPM10V3_REF = "7d4c295c27bc3f72727c49ec73b98e45745b588d"
 
 
 def _pkl_exists(path):
@@ -96,6 +97,14 @@ class ModelState(ModelStateBase):
     overrides = {override.key: override.value for override in model_bundle.overrides} if model_bundle else {}
 
     self.LAT_SMOOTH_SECONDS = float(overrides.get('lat', ".0"))
+    self.LAT_LEAD_SECONDS = self.LAT_SMOOTH_SECONDS
+    if (getattr(model_bundle, 'internalName', '') == 'OPM10V3' and model_bundle.ref == OPM10V3_REF
+        and model_bundle.runner == custom.ModelManagerSP.Runner.tinygrad and self.generation == 12 and model_bundle.is20hz
+        and not (env_pkl and _pkl_exists(env_pkl))):
+      # At 20 Hz the 50 ms filter has about 29 ms of low-frequency delay.
+      # Advance the plan by half a frame, keeping the learned delay unchanged.
+      self.LAT_SMOOTH_SECONDS = 0.050
+      self.LAT_LEAD_SECONDS = 0.025
     self.LONG_SMOOTH_SECONDS = float(overrides.get('long', ".0"))
     self.MIN_LAT_CONTROL_SPEED = 0.3
     self.PLANPLUS_CONTROL: float = 1.0
@@ -460,7 +469,7 @@ def main(demo=False):
       model.lat_delay = get_lat_delay(params, sm["lateralDelay"].lateralDelay)
       model.PLANPLUS_CONTROL = params.get("PlanplusControl", return_default=True)
       camera_offset_helper.set_offset(params.get("CameraOffset", return_default=True))
-    lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS
+    lat_delay = model.lat_delay + model.LAT_LEAD_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
