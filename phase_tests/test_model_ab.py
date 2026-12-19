@@ -264,3 +264,75 @@ def test_output_inside_the_tree_is_refused(tmp_path):
   a = synth(tmp_path / "000000e7.npz", "MA"); b = synth(tmp_path / "000000e8.npz", "MB")
   with pytest.raises(SystemExit, match="read-only tree"):
     ab.main([a, b, "--boot", "0", "--out-md", os.path.join(ab.TREE, "model_ab.md"), "--out-json", str(tmp_path / "m.json")])
+
+
+def side_route(tmp_path, rid, left, right, turn=1, edit=None):
+  path = synth(tmp_path / f"{rid}.npz", rid)
+  d = dict(np.load(path, allow_pickle=True))
+  d["fcam_l"][:] = left
+  d["fcam_r"][:] = right
+  d["v"][:] = 38.0
+  d["k_meas"][:] = turn * 0.012
+  if edit:
+    edit(d)
+  np.savez(path, **d)
+  return ab.load_route(path)
+
+
+@pytest.mark.parametrize("turn", [-1, 1])
+@pytest.mark.parametrize("near_side", ["inner", "outer"])
+def test_clipped_opposite_keeps_real_line_only(tmp_path, turn, near_side):
+  right_near = (turn > 0) == (near_side == "inner")
+  left, right = (-2.024837, 0.90) if right_near else (-0.90, 2.024837)
+  r = side_route(tmp_path, "000000f5", left, right, turn)
+  p = ab.Pool([r])
+  t = ab.curve_block(p)
+  far, prefix = ("outer", "im") if near_side == "inner" else ("inner", "m")
+  assert t["min"] == 0 and np.isnan(t["mean_ins_cm"]) and t["i20_n"] == t["o20_n"] == 0
+  assert t[f"{near_side}_min"] == 2 and t[f"{near_side}_opposite_sat_s"] == 120
+  assert t[f"{far}_min"] == 0 and t[f"{prefix}15_pct"] == 100
+  assert t[f"{prefix}15_s"] == 120 and t[f"{prefix}0_n"] == 1 and t[f"{prefix}15_per_min"] == 0.5
+  assert np.isnan(t["m15_per_min" if prefix == "im" else "im15_per_min"])
+  assert ab.active_block(p)["x0_n"] == 1
+  assert ab.curve_block(p, "tight")[f"{prefix}15_s"] > 119
+  assert ab.curve_block(p, "tight")[f"{prefix}15_n"] == 1
+
+
+@pytest.mark.parametrize(("value", "quality"), [(0, 2), (-0.7, 3), (np.nan, 3), (np.inf, 3), (0.9, 1), (2.0, 3)])
+def test_bad_right_line_no_phantom_crossings(tmp_path, value, quality):
+  def edit(d):
+    d["fcam_qr"][:] = quality
+  p = ab.Pool([side_route(tmp_path, "000000f6", -1.6, value, edit=edit)])
+  t = ab.curve_block(p)
+  assert t["inner_min"] == t["min"] == 0 and np.isnan(t["im15_pct"])
+  assert t["outer_min"] == 2 and t["im15_n"] == ab.active_block(p)["x0_n"] == 0
+  assert t["outer_opposite_sat_s"] == (120 if value == 2.0 else 0)
+
+
+def test_gap_peak_uses_valid_measured_margin(tmp_path):
+  def edit(d):
+    d["fcam_r"][2200:2280] = 1.0
+    d["fcam_r"][2220:2240] = np.nan
+    d["fcam_r"][2245] = 0.25    # invalid, more extreme than the real peak
+    d["lat"][2245] = False
+    d["fcam_r"][2260] = 0.97
+  r = side_route(tmp_path, "000000f7", -2.02, 1.7, edit=edit)
+  assert r["ev"]["i"][r["ev"]["name"] == "im15"].tolist() == [2260]
+  assert ab.curve_block(ab.Pool([r]))["im15_s"] == pytest.approx(0.6)
+
+
+def test_match_margins_without_shared_centres(tmp_path):
+  def edit(d):
+    d["fcam_qr"][0:6000] = 0  # loss in A only, including an entire half of the route
+  a = side_route(tmp_path, "000000fa", -2.025, 1.00, edit=edit)
+  b = side_route(tmp_path, "000000fb", -1.70, 1.40)
+  res = ab.run([a], [b], "A", "B", boot=2)
+  assert res["paired"]["curve hands-off"]["cells"] == 0
+  assert res["paired"]["curve outer hands-off"]["cells"] == 0
+  pair = res["paired"]["curve inner hands-off"]
+  assert pair["cells"] > 5 and 0.9 < pair["exposure_a"] <= 1.0
+  assert pair["events_a"]["im15_per_min"] == 1 and pair["events_b"]["im15_per_min"] == 0
+  assert pair["diff"]["im15_pct"] == -100
+  assert pair["diff_ci90"]["im15_pct"] == pytest.approx((-100, -100))
+  assert res["paired"]["tight inner hands-off"]["diff"]["im15_pct"] == -100
+  assert "inner <15 s" in ab.markdown(res, "A", "B")
