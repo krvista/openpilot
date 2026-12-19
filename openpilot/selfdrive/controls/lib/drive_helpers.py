@@ -1,4 +1,5 @@
 import numpy as np
+from opendbc.car.scalar import clip
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.realtime import DT_CTRL, DT_MDL
 
@@ -17,8 +18,14 @@ MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
 def should_stop(v_ego: float, a_target: float) -> bool:
   return bool(v_ego < 0.3 and a_target < 0.1)
 
+def clip_scalar(val, lo, hi):
+  # Preserve NumPy promotion and invalid-bound behavior for unusual inputs.
+  if type(val) is float and type(lo) is float and type(hi) is float and lo <= hi:
+    return clip(val, lo, hi)
+  return np.clip(val, lo, hi)
+
 def clamp(val, min_val, max_val):
-  clamped_val = float(np.clip(val, min_val, max_val))
+  clamped_val = float(clip_scalar(val, min_val, max_val))
   return clamped_val, clamped_val != val
 
 def smooth_value(val, prev_val, tau, dt=DT_MDL):
@@ -28,16 +35,14 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
 def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
   # This function respects ISO lateral jerk and acceleration limits + a max curvature
   v_ego = max(v_ego, MIN_SPEED)
-  max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
-  new_curvature = np.clip(new_curvature,
-                          prev_curvature - max_curvature_rate * DT_CTRL,
-                          prev_curvature + max_curvature_rate * DT_CTRL)
+  speed_sq = v_ego ** 2
+  step = MAX_LATERAL_JERK / speed_sq * DT_CTRL
+  new_curvature = clip_scalar(new_curvature, prev_curvature - step, prev_curvature + step)
 
   roll_compensation = roll * ACCELERATION_DUE_TO_GRAVITY
   max_lat_accel = MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation
   min_lat_accel = -MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation
-  new_curvature, limited_accel = clamp(new_curvature, min_lat_accel / v_ego ** 2, max_lat_accel / v_ego ** 2)
-
+  new_curvature, limited_accel = clamp(new_curvature, min_lat_accel / speed_sq, max_lat_accel / speed_sq)
   new_curvature, limited_max_curv = clamp(new_curvature, -MAX_CURVATURE, MAX_CURVATURE)
   return float(new_curvature), limited_accel or limited_max_curv
 

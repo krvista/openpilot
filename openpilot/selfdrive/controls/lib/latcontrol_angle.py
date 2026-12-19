@@ -1,5 +1,5 @@
 import math
-import numpy as np
+from opendbc.car.scalar import interp
 
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
@@ -69,7 +69,7 @@ class LatControlAngle(LatControl):
       # all speeds >=10 m/s systematically under-compensates banked/crowned
       # roads (steady-state lateral offset); low-speed damping kept for noisy
       # livePose roll. Kill switch: [0.0, 5.0, 10.0] / [0.0, 0.2, 0.5].
-      roll_gain = float(np.interp(CS.vEgo, [0.0, 5.0, 10.0, 15.0], [0.0, 0.2, 0.5, 1.0]))
+      roll_gain = interp(float(CS.vEgo), (0.0, 5.0, 10.0, 15.0), (0.0, 0.2, 0.5, 1.0))
       roll_damped = roll_filtered * roll_gain  # 6h-6: LP'd roll (see ROLL_LP_TAU)
       # (+ 0.0: where the Phase 7a trim, removed in Phase 89, was added - it was 0.0 on the direct path and turned a -0.0
       # curvature into +0.0; kept so the angle stays bit-identical)

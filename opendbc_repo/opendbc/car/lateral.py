@@ -147,6 +147,15 @@ def get_max_angle_vm(v_ego_raw: float, VM: VehicleModel, limits):
   return math.degrees(VM.get_steer_from_curvature(max_curvature, v_ego_raw, 0))  # deg
 
 
+def _limit_angle_rate(angle: float, last: float, delta: float) -> float:
+  # Avoid NumPy dispatch on the ordinary scalar path. Keep rate_limit's dtype
+  # promotion and handling of non-finite or reversed bounds for other inputs.
+  if (type(angle) is float and type(last) is float and type(delta) is float and
+      math.isfinite(angle) and math.isfinite(last) and 0.0 < delta < math.inf):
+    return _clip(angle, last - delta, last + delta)
+  return rate_limit(angle, last, -delta, delta)
+
+
 def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_ego_raw: float, steering_angle: float,
                                 lat_active: bool, limits, VM: VehicleModel) -> float | None:
   """Apply jerk, accel, and safety limit constraints to steering angle."""
@@ -157,14 +166,14 @@ def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_e
 
   # prevent fault/low speed comfort
   max_angle_delta = min(max_angle_delta, limits.ANGLE_LIMITS.MAX_ANGLE_RATE)
-  new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
+  new_apply_angle = _limit_angle_rate(apply_angle, apply_angle_last, max_angle_delta)
 
   # *** max lateral accel limit ***
   max_angle = get_max_angle_vm(v_ego_raw, VM, limits)
   new_apply_angle = _clip(new_apply_angle, -max_angle, max_angle)
 
   # Check if lateral acceleration limits comply with max delta limits
-  safety_violation = lat_active and new_apply_angle != rate_limit(new_apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
+  safety_violation = lat_active and new_apply_angle != _limit_angle_rate(new_apply_angle, apply_angle_last, max_angle_delta)
 
   # Shouldn't give any angle, since there's no good choice. We are vatiolating either way.
   if safety_violation:

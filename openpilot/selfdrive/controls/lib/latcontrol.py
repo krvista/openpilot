@@ -1,5 +1,5 @@
-import numpy as np
 from abc import abstractmethod, ABC
+from openpilot.selfdrive.controls.lib.drive_helpers import clip_scalar
 from openpilot.selfdrive.locationd.helpers import Pose
 
 
@@ -27,5 +27,5 @@ class LatControl(ABC):
       self.sat_time += self.dt
     else:
       self.sat_time -= self.dt
-    self.sat_time = np.clip(self.sat_time, 0.0, self.sat_limit)
+    self.sat_time = clip_scalar(self.sat_time, 0.0, self.sat_limit)
     return self.sat_time > (self.sat_limit - 1e-3)

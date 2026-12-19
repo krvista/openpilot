@@ -16,6 +16,7 @@ from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
+from opendbc.car.scalar import interp as _interp
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.bsm_guard import BsmLaneGuard, BSM_LANE_GUARD_M, BSM_LANE_GUARD_MIN_PROB
 from openpilot.selfdrive.controls.lib.lowconf_rate_cap import LowConfRateCap, LOWCONF_CAP_DPS, LOWCONF_RELEASE_DPS
@@ -36,21 +37,6 @@ from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
 State = log.SelfdriveState.OpenpilotState
 LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
-
-
-def _interp(x, xp, fp):
-  """Scalar np.interp (ascending xp, clamped ends, NaN in -> NaN out) without the numpy call
-  overhead: same arithmetic (slope * (x - xp[j]) + fp[j]) so results match np.interp."""
-  if x != x:
-    return float("nan")
-  if x <= xp[0]:
-    return float(fp[0])
-  if x >= xp[-1]:
-    return float(fp[-1])
-  for j in range(len(xp) - 1):
-    if x < xp[j + 1]:
-      return (fp[j + 1] - fp[j]) / (xp[j + 1] - xp[j]) * (x - xp[j]) + fp[j]
-  return float(fp[-1])
 
 
 def _clip(v, lo, hi):
@@ -74,14 +60,7 @@ def _lane_fit_matrix(n: int) -> np.ndarray:
 
 
 class _ModelFrame:
-  """Everything state_control derives from ONE modelV2 message (20 Hz), computed once and reused
-  by the 100 Hz control frames. Profile (route 00000005 seg 13, in-process): two cubic polyfits +
-  ~8 np.fromiter + ~12 np.interp per 100 Hz frame were ~45 % of state_control; all of them depend
-  only on the model message (the per-frame speed enters afterwards). Values are identical — the
-  same arrays go into the same polyfit — the work just happens 5x less often. The expensive parts
-  (plan-point fits, lane-centre curvature, BSM lane inputs) are computed on first use, so a
-  disengaged frame — which never reads them — pays nothing (review: eager computation made
-  disengaged frames slower than before)."""
+  """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "_fit24", "lane_min", "lane_max", "y_std", "lane_min_p",
                "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire")
   _UNSET = object()
@@ -109,26 +88,27 @@ class _ModelFrame:
     except (TypeError, ValueError):
       self.turn_desire = 0.0
 
-  def _fit(self, nn):
-    """(x, polyfit-3 coefficients or None) over the first nn plan points; None when n < 5."""
-    if self.n < 5:
-      return None
+  @property
+  def position(self):
     if self._pos is None:
-      self._pos = (list(self.ref.position.x), list(self.ref.position.y))
-    m = min(self.n, nn)
-    x = np.array(self._pos[0][:m], dtype=np.float64); y = np.array(self._pos[1][:m], dtype=np.float64)
-    c = None
-    if np.all(np.isfinite(x)) and np.all(np.isfinite(y)):
-      try:
-        c = np.polyfit(x, y, 3)
-      except (np.linalg.LinAlgError, ValueError):
-        c = None
-    return (x, c)
+      pos = self.ref.position
+      self._pos = np.fromiter(pos.x, dtype=np.float64), np.fromiter(pos.y, dtype=np.float64)
+    return self._pos
 
   @property
   def fit24(self):
     if self._fit24 is _ModelFrame._UNSET:
-      self._fit24 = self._fit(24)
+      self._fit24 = None
+      if self.n >= 5:
+        px, py = self.position
+        x, y = px[:24], py[:24]
+        c = None
+        if len(y) == len(x) and np.isfinite(x).all() and np.isfinite(y).all():
+          try:
+            c = np.polyfit(x, y, 3)
+          except (np.linalg.LinAlgError, ValueError):
+            pass
+        self._fit24 = x, c
     return self._fit24
 
   @property
@@ -137,7 +117,7 @@ class _ModelFrame:
     if self._psi is _ModelFrame._UNSET:
       self._psi = None
       try:
-        psi = np.array(list(self.ref.orientation.z), dtype=np.float64)
+        psi = np.fromiter(self.ref.orientation.z, dtype=np.float64)
         if len(psi) == len(_PLAN_T_IDXS) and np.all(np.isfinite(psi)):
           self._psi = psi
       except (AttributeError, TypeError, ValueError):
@@ -151,19 +131,22 @@ class _ModelFrame:
       self._lanes = None
       try:
         lls = getattr(self.ref, "laneLines", [])
-        arr = [np.fromiter(a, dtype=np.float64) for a in (lls[1].x, lls[1].y, lls[2].x, lls[2].y, self.ref.position.x, self.ref.position.y)]
-        if all(len(a) >= 5 and np.all(np.isfinite(a)) for a in arr):
-          self._lanes = arr
+        left, right = lls[1], lls[2]
+        xl, yl, xr, yr = (np.fromiter(a, dtype=np.float64) for a in (left.x, left.y, right.x, right.y))
+        px, py = self.position
+        if (len(xl) == len(yl) and len(xr) == len(yr) and len(px) == len(py)
+            and all(len(a) >= 5 and np.isfinite(a).all() for a in (xl, yl, xr, yr, px, py))):
+          l0, r0 = float(np.interp(0.0, xl, yl)), float(np.interp(0.0, xr, yr))
+          self._lanes = xl, yl, xr, yr, px, py, 0.5 * (l0 + r0), r0 - l0
       except (IndexError, AttributeError, TypeError, ValueError):
         self._lanes = None
     if self._lanes is None:
       return None
-    xl, yl, xr, yr, px, py = self._lanes
+    xl, yl, xr, yr, px, py, centre, width = self._lanes
     if not (px[-1] >= dist and xl[-1] >= dist and xr[-1] >= dist):
       return None
-    l0, r0 = float(np.interp(0.0, xl, yl)), float(np.interp(0.0, xr, yr))
     ld, rd = float(np.interp(dist, xl, yl)), float(np.interp(dist, xr, yr))
-    return 0.5 * (l0 + r0), 0.5 * (ld + rd), float(np.interp(dist, px, py)), r0 - l0, rd - ld
+    return centre, 0.5 * (ld + rd), float(np.interp(dist, px, py)), width, rd - ld
 
   def lane_fit(self, xf):
     """Phase 82: (lane-centre y at the car, heading, curvature) of a quadratic through the lane centre (two inner lines)
@@ -451,6 +434,24 @@ ANT_TURN_DESIRE = 0.3    # model desireState turnLeft / turnRight above this: ju
 ANT_TAU_S = 0.12
 ANT_FIRM_HOLD_S = 1.0
 _ANT_TAU = np.arange(0.0, ANT_HORIZON_S + 1e-9, 0.05)
+_ANT_BEFORE = np.maximum(_ANT_TAU - 0.05, 0.0)
+_ANT_AFTER = _ANT_TAU + 0.05
+_ANT_DT = 0.05 + np.minimum(_ANT_TAU, 0.05)
+
+
+def _curve_entry(kp):
+  """Peak and onset depend only on the current plan. Keep the action fade and speed weighting at 100 Hz."""
+  j = int(np.argmax(np.abs(kp)))
+  peak = float(kp[j])
+  sign = 1.0 if peak > 0.0 else -1.0
+  wk = _interp(abs(peak), ANT_ENTRY_K, (0.0, 1.0))
+  start = float(kp[0]) * sign
+  if wk <= 0.0 or abs(peak) <= start:
+    return None
+  threshold = start + max(ANT_START_FRAC * (abs(peak) - start), ANT_START_MIN_K)
+  t = float(_ANT_TAU[int(np.argmax(kp[:j + 1] * sign >= threshold))])
+  x = _clip((ANT_ENTRY_T_S[0] - t) / (ANT_ENTRY_T_S[0] - ANT_ENTRY_T_S[1]), 0.0, 1.0)
+  return sign, abs(peak), x * x * (3.0 - 2.0 * x) * wk
 # Phase 79 (report 110): the offset part is trimmed before its first drive. A closed-loop simulation fitted to both solo
 # drives (10 model variants) could not reproduce the "<= 22 %" above: the Phase 77 schedule [0, 0.5e-3, 0.8e-3] @
 # 45 / 60 / 80 km/h overshoots a 20 cm step by 21 / 24 / 27 % at 65 / 75 / 85 km/h (59-90 % with a weak heading gain)
@@ -1214,11 +1215,13 @@ class Controls(ControlsExt):
       kp = None
       psi = mf.psi_plan
       if psi is not None:
-        a = np.interp(_ANT_TAU + 0.05, _PLAN_T_IDXS, psi); b = np.interp(np.maximum(_ANT_TAU - 0.05, 0.0), _PLAN_T_IDXS, psi)
-        kp = (a - b) / ((0.05 + np.minimum(_ANT_TAU, 0.05)) * max(v, 1.0))
-        if not np.all(np.isfinite(kp)):
+        a = np.interp(_ANT_AFTER, _PLAN_T_IDXS, psi)
+        b = np.interp(_ANT_BEFORE, _PLAN_T_IDXS, psi)
+        kp = (a - b) / (_ANT_DT * max(v, 1.0))
+        if not np.isfinite(kp).all():
           kp = None
       self._ant_pkey, self._ant_kp = key, kp
+      self._ant_entry = _curve_entry(kp) if kp is not None and ANT_PRETURN else None
     return self._ant_kp
 
   def _anticipate(self, mf, CS, k_action, usable_ctx):
@@ -1232,19 +1235,12 @@ class Controls(ControlsExt):
     kp = self._ant_profile(mf, v) if ok else None
     if kp is not None:
       w = float(_interp(v, ANT_V_MS, [0.0, 1.0, 1.0, 0.0])) * float(_interp(mf.lane_min_p, ANT_LANE_PROB, [0.0, 1.0]))
-      kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(v, 1.0), 0.0)))
-      if ANT_PRETURN and w > 0.0:                                                  # 107a
-        j = int(np.argmax(np.abs(kp))); k_up = float(kp[j]); sg = 1.0 if k_up > 0.0 else -1.0
-        rel = kp[:j + 1] * sg; r0 = float(rel[0])
-        wk = float(_interp(abs(k_up), ANT_ENTRY_K, [0.0, 1.0]))
-        if wk > 0.0 and abs(k_up) > r0:
-          t_s = float(_ANT_TAU[int(np.argmax(rel >= r0 + max(ANT_START_FRAC * (abs(k_up) - r0), ANT_START_MIN_K)))])
-          x = float(_clip((ANT_ENTRY_T_S[0] - t_s) / (ANT_ENTRY_T_S[0] - ANT_ENTRY_T_S[1]), 0.0, 1.0))
-          wt = x * x * (3.0 - 2.0 * x) * wk * w
-          y = float(_clip((k_action * sg / abs(k_up) - ANT_ENTRY_FADE[0]) / (ANT_ENTRY_FADE[1] - ANT_ENTRY_FADE[0]), 0.0, 1.0))
-          fade = 1.0 - y * y * (3.0 - 2.0 * y)            # the action's share of the coming curve hands over (monotone)
-          raw = sg * min(wt * fade * ANT_ENTRY_GAIN * abs(k_up), ANT_ENTRY_CAP_DEG * kpd)
-          firm_t = wt * fade
+      if ANT_PRETURN and w > 0.0 and self._ant_entry is not None:
+        sg, peak, shape = self._ant_entry
+        y = _clip((k_action * sg / peak - ANT_ENTRY_FADE[0]) / (ANT_ENTRY_FADE[1] - ANT_ENTRY_FADE[0]), 0.0, 1.0)
+        firm_t = shape * w * (1.0 - y * y * (3.0 - 2.0 * y))
+        kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(v, 1.0), 0.0)))
+        raw = sg * min(firm_t * ANT_ENTRY_GAIN * peak, ANT_ENTRY_CAP_DEG * kpd)
       if ANT_UNWIND and w > 0.0 and abs(k_action) > 0.0:                         # 107b
         sg = 1.0 if k_action > 0.0 else -1.0
         wk = float(_interp(abs(k_action), ANT_EXIT_K, [0.0, 1.0]))
@@ -1254,6 +1250,7 @@ class Controls(ControlsExt):
           t_e = float(_ANT_TAU[int(np.argmax(below))])
           x = float(_clip((ANT_EXIT_T_S[0] - t_e) / (ANT_EXIT_T_S[0] - ANT_EXIT_T_S[1]), 0.0, 1.0))
           wt = x * x * (3.0 - 2.0 * x) * wk * w
+          kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(v, 1.0), 0.0)))
           raw -= sg * min(wt * ANT_EXIT_GAIN * abs(k_action), ANT_EXIT_CAP_DEG * kpd)
     if ANT_JERK:
       a = DT_CTRL / (ANT_TAU_S + DT_CTRL)
@@ -1314,7 +1311,7 @@ class Controls(ControlsExt):
       return 0.0
 
     curv_pred = 6.0 * c[0] * dist_ahead + 2.0 * c[1]
-    if not np.isfinite(curv_pred):
+    if not math.isfinite(curv_pred):
       return 0.0
 
     a_lat_pred = v_ego * v_ego * abs(curv_pred)
