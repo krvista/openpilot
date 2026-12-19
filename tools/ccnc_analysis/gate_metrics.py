@@ -5,7 +5,11 @@ REPO=os.environ.get("REPO","/home/user/openpilot"); sys.path.insert(0,REPO); sys
 from opendbc.car.hyundai.values import CarControllerParams as P
 P.ACIGAIN_GRIP_RATE_DN_GATE_NM=float(os.environ.get("GATE_NM",P.ACIGAIN_GRIP_RATE_DN_GATE_NM))
 if os.environ.get("KILL35A"):
-    P.ACIGAIN_GRIP_RATE_DN_FLOOR_V=[0.0,0.0]; P.ACIGAIN_GRIP_FLOOR35_V=[0.08,0.08,0.08,0.05]; P.ACIGAIN_GRIP_FULL35_V=[110.0,102.5,80.0]
+    P.ACIGAIN_GRIP_RATE_DN_FLOOR_V = [0.0, 0.0]
+    P.ACIGAIN_GRIP_FLOOR35_SPEEDS_KPH = [40.0, 60.0, 80.0, 140.0]
+    P.ACIGAIN_GRIP_FLOOR35_V = [0.08, 0.08, 0.08, 0.05]
+    P.ACIGAIN_GRIP_FULL35_SPEEDS_KPH = [40.0, 60.0, 120.0]
+    P.ACIGAIN_GRIP_FULL35_V = [110.0, 102.5, 80.0]
     P.ANCHORED_RECOVERY_FRAMES=0
 from phase_tests.harness import Sim
 D=os.path.join(os.path.dirname(os.path.abspath(__file__)),"npz2")

@@ -384,16 +384,17 @@ class CarControllerParams:
   #   floor 0.08 -> 0.03 (60 km/h+), full-yield point 110 -> 80 driver-Nm
   #   (60 km/h+; the Phase 25 schedule gave 102.5 at 60 km/h), and a rate_dn floor
   #   of 0.03/frame for a real push (see GATE_NM below) so 1.0 -> floor ~0.3 s.
-  # Axes carry the pre-35a knots (80 / 120 km/h) so a VALUE-ONLY kill restores
-  # the Phase 23/25 schedules exactly:
-  #   kill FLOOR35_V = [0.08, 0.08, 0.08, 0.05]  (== [80,140]->[0.08,0.05])
-  #   kill FULL35_V  = [110.0, 102.5, 80.0]      (== [40,120]->[110,80]; 102.5 at 60)
+  # Phase 159: both curves are flat from 60 km/h. Interpolation holds the last
+  # value above that speed. To replay Phase 23/25, restore both axes and values:
+  #   kill FLOOR35 [40,60,80,140] -> [0.08,0.08,0.08,0.05]
+  #   kill FULL35  [40,60,120]    -> [110.0,102.5,80.0]
   #   kill RATE_DN_FLOOR_V = [0.0, 0.0]
-  ACIGAIN_GRIP_FLOOR35_SPEEDS_KPH = [40.0, 60.0, 80.0, 140.0]
-  ACIGAIN_GRIP_FLOOR35_V          = [0.08, 0.03, 0.03, 0.03]
-  ACIGAIN_GRIP_FULL35_SPEEDS_KPH  = [40.0, 60.0, 120.0]
-  ACIGAIN_GRIP_FULL35_V           = [110.0, 80.0, 80.0]
-  ACIGAIN_GRIP_RATE_DN_SPEEDS_KPH = [40.0, 60.0]
+  ACIGAIN_GRIP_SPEEDS_KPH         = (40.0, 60.0)
+  ACIGAIN_GRIP_FLOOR35_SPEEDS_KPH = ACIGAIN_GRIP_SPEEDS_KPH
+  ACIGAIN_GRIP_FLOOR35_V          = [0.08, 0.03]
+  ACIGAIN_GRIP_FULL35_SPEEDS_KPH  = ACIGAIN_GRIP_SPEEDS_KPH
+  ACIGAIN_GRIP_FULL35_V           = [110.0, 80.0]
+  ACIGAIN_GRIP_RATE_DN_SPEEDS_KPH = ACIGAIN_GRIP_SPEEDS_KPH
   # Phase 42a (i6nv3 0x25 Euljiro left turn, report §25): 35a's fast descent was scoped to >= 60 km/h ("city untouched")
   # — a scope decision, not a measured harm. City-speed press onsets (20-45 km/h, >= 400 Nm, gain >= 0.4, n=287) took
   # p50 0.80 s to fall below 0.20 (36 % never within 2 s) vs p50 0.16 s at >= 60 km/h (n=115); in the Euljiro turn-in
@@ -1301,7 +1302,7 @@ class CarControllerParams:
   # 100 Nm+ hold still yields on the same slope to ho_full 140, and driver_pressed
   # (230 driver-domain) still yields fully. >= 60 km/h unchanged (50). Rain still pins
   # to ACIGAIN_GRIP_START_RAIN_NM. Kill: GRIP_START_V = [30.0, 50.0] (= 37c).
-  ACIGAIN_GRIP_START_SPEEDS_KPH  = [40.0, 60.0]
+  ACIGAIN_GRIP_START_SPEEDS_KPH  = ACIGAIN_GRIP_SPEEDS_KPH
   ACIGAIN_GRIP_START_V           = [60.0, 50.0]
   ACIGAIN_GRIP_START_RAIN_NM     = 30.0
   # Rain mode input: front-wiper switch POSITION AUTO from ECAN 0x35c byte 18 bit 0 (CCNC_WIPER.FRONT_WIPER_ON);

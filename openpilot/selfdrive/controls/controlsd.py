@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+from functools import lru_cache
 from numbers import Number
 
 import numpy as np
@@ -55,6 +56,21 @@ def _interp(x, xp, fp):
 def _clip(v, lo, hi):
   """Scalar np.clip (NaN passes through)."""
   return lo if v < lo else (hi if v > hi else v)
+
+
+# Phase 159. Disable for the original per-frame solve, separate P/F filters and independent hand integral.
+LANE_CENTER_COMPACT = True
+
+
+_LANE_X = tuple(ModelConstants.X_IDXS)
+
+
+@lru_cache(maxsize=len(_LANE_X))
+def _lane_fit_matrix(n: int) -> np.ndarray:
+  """Quadratic least squares is linear in y. Solve once for each prefix of the standard model grid."""
+  weights = np.polyfit(_LANE_X[:n], np.eye(n), 2)
+  weights.setflags(write=False)
+  return weights
 
 
 class _ModelFrame:
@@ -152,7 +168,8 @@ class _ModelFrame:
   def lane_fit(self, xf):
     """Phase 82: (lane-centre y at the car, heading, curvature) of a quadratic through the lane centre (two inner lines)
     over 0..xf m; None = unreadable / fewer than 3 points."""
-    self.lane_preview(0.0)                 # reads and checks the lines once
+    if self._lanes is _ModelFrame._UNSET:
+      self.lane_preview(0.0)               # normally already read by the preview at speed
     if self._lanes is None:
       return None
     key = int(round(xf))
@@ -161,10 +178,15 @@ class _ModelFrame:
     if key not in self._lfit:
       xl, yl, xr, yr = self._lanes[:4]
       m = xl <= key + 1e-6
+      x = xl[m]
       out = None
-      if int(np.count_nonzero(m)) >= 3 and xr[-1] >= xl[m][-1]:
+      if len(x) >= 3 and xr[-1] >= x[-1]:
         try:
-          c = np.polyfit(xl[m], 0.5 * (yl[m] + np.interp(xl[m], xr, yr)), 2)
+          y = 0.5 * (yl[m] + np.interp(x, xr, yr))
+          if LANE_CENTER_COMPACT and tuple(x) == _LANE_X[:len(x)]:
+            c = _lane_fit_matrix(len(x)) @ y
+          else:
+            c = np.polyfit(x, y, 2)
           if np.all(np.isfinite(c)):
             out = (float(c[2]), float(c[1]), float(2.0 * c[0]))
         except (np.linalg.LinAlgError, ValueError):
@@ -835,16 +857,60 @@ def _lcb_bias(self, integ: float, v: float) -> float:
   return out
 
 
-def _lcb_head_integ(ih: float, frozen: bool, w_i: float, k_action: float, e0: float, seen: bool, wa: float) -> float:
-  """Phase 155 review r1: one step of HEAD's lane-centre integral rule (the shadow under a hand): +-CAP_FREE."""
+def _step_lane_integral(integ, frozen, w_i, k_action, e0, seen, wa, *, hold_stop=False, bounds=None):
+  """One update for either the learned integral or the hand reference (always the original free bounds)."""
   if frozen:
-    return ih
+    return integ
   if w_i > 0.0:
     if abs(k_action) < LANE_CENTER_I_MAX_K and LANE_CENTER_KI > 0.0:
-      ih = float(_clip(ih + LANE_CENTER_KI * w_i * e0 * DT_CTRL, -LANE_CENTER_I_CAP_FREE, LANE_CENTER_I_CAP_FREE))
-  elif not seen or wa >= 0.5:
-    ih *= max(1.0 - DT_CTRL / LANE_CENTER_I_BLEED_S, 0.0)
-  return ih if math.isfinite(ih) else 0.0
+      lo, hi = bounds if bounds is not None else (-LANE_CENTER_I_CAP_FREE, LANE_CENTER_I_CAP_FREE)
+      integ = float(_clip(integ + LANE_CENTER_KI * w_i * e0 * DT_CTRL, lo, hi))
+  elif not hold_stop and (not seen or wa >= 0.5):
+    integ *= max(1.0 - DT_CTRL / LANE_CENTER_I_BLEED_S, 0.0)
+  return integ
+
+
+def _update_lane_integrals(self, integ, v, frozen, w_i, k_action, e0, seen, wa, hold_stop):
+  """Share an update only when the hand and free states, bounds and release conditions agree."""
+  bounds = _lcb_free_bounds(self, v) if LANE_CENTER_I_CAP_WIDEN else None
+  updated = _step_lane_integral(integ, frozen, w_i, k_action, e0, seen, wa, hold_stop=hold_stop, bounds=bounds)
+  if LANE_CENTER_I_HAND_HEAD:
+    ih = float(getattr(self, "_lcb_ih", 0.0))
+    if LANE_CENTER_COMPACT and ih == integ and bounds is None and not hold_stop and (not seen or wa == self._lc_wa):
+      ih = updated
+    else:
+      ih = _step_lane_integral(ih, frozen, w_i, k_action, e0, seen, self._lc_wa)
+    # A frozen non-finite reference is ignored by _lcb_bias until learning resumes.
+    self._lcb_ih = ih if frozen or math.isfinite(ih) else 0.0
+  return updated
+
+
+def _lane_filters(self, raw, raw_e, raw_f):
+  """Filter the capped P + F command together. Keep F for diagnostics and separate Phase 84 resets."""
+  primary = getattr(self, "_lc_p", 0.0)
+  pe = getattr(self, "_lc_e", 0.0)
+  pf = getattr(self, "_lc_f", 0.0)
+  alpha = DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL)
+  if LANE_CENTER_COMPACT:
+    primary += pf
+    raw += raw_f
+  primary += alpha * (raw - primary)
+  if pe or raw_e or not LANE_CENTER_COMPACT:
+    pe += alpha * (raw_e - pe)
+  pf += alpha * (raw_f - pf)
+  return primary, pe, pf
+
+
+def _lane_rain_fade(self, lane_prob):
+  """When enabled, track confidence even in the dry so rain entry has a warm estimate."""
+  if LANE_CENTER_COMPACT and not LANE_CENTER_RAIN_FADE:
+    return 0.0, 1.0
+  rs = getattr(self, "_lc_rs", 1.0)
+  q = float(_interp(lane_prob, LANE_CENTER_PROB_RAIN, [0.0, 1.0])) if math.isfinite(lane_prob) else 0.0
+  rs = rs + DT_CTRL / (LANE_CENTER_RAIN_FALL_TAU_S + DT_CTRL) * (q - rs) if q < rs else min(q, rs + LANE_CENTER_RAIN_RISE_PER_S * DT_CTRL)
+  self._lc_rs = rs
+  rw = min(float(getattr(self, "_rain_w_lane", 0.0)), 1.0)
+  return (rw if LANE_CENTER_RAIN_FADE and rw >= 1e-3 else 0.0), rs
 
 
 def _lcb_hand_update(self, hand: bool) -> None:
@@ -1016,22 +1082,14 @@ class Controls(ControlsExt):
   def _lane_center(self, mf, CS, k_action, usable_ctx):
     """Phase 73c: curvature added on the direct path to bring the plan (and the car) to the lane centre."""
     v = max(float(CS.vEgo), 1.0)
-    p = getattr(self, "_lc_p", 0.0); integ = getattr(self, "_lc_i", 0.0)
+    integ = getattr(self, "_lc_i", 0.0)
     w = 0.0; raw = 0.0; e0 = 0.0; raw_e = 0.0
-    pe = getattr(self, "_lc_e", 0.0)
-    pf = getattr(self, "_lc_f", 0.0); raw_f = 0.0
+    raw_f = 0.0
     usual = getattr(self, "_lc_usual", None); wa = getattr(self, "_lc_wa", 1.0); seen = False; w_i = 0.0
     lines_ok = False   # Phase 155 (LANE_CENTER_I_HOLD_STOP only): both lines usable at the car and at L
     integ = _lcb_transfer(self, CS, integ, v) if LANE_CENTER_I_TRANSFER else integ   # Phase 155
     n_us = getattr(self, "_lc_usual_n", 0)
-    # Phase 151: the rain confidence smoother (every call, dry too; read only in rain)
-    rs = getattr(self, "_lc_rs", 1.0)
-    _lm = mf.lane_min_p
-    _q = float(_interp(_lm, LANE_CENTER_PROB_RAIN, [0.0, 1.0])) if math.isfinite(_lm) else 0.0
-    rs = rs + DT_CTRL / (LANE_CENTER_RAIN_FALL_TAU_S + DT_CTRL) * (_q - rs) if _q < rs else min(_q, rs + LANE_CENTER_RAIN_RISE_PER_S * DT_CTRL)
-    self._lc_rs = rs
-    rw = min(float(getattr(self, "_rain_w_lane", 0.0)), 1.0)
-    rain_fade = LANE_CENTER_RAIN_FADE and rw >= 1e-3
+    rw, rs = _lane_rain_fade(self, mf.lane_min_p)
     frozen = LEARN_FREEZE_HANDS and getattr(self, "_learn_frozen", False)   # Phase 105
     os_gate = getattr(self, "lane_oneside", None) if (LANE_ONESIDE_GATE and LANE_ONESIDE_LOG) else None   # Phase 130
     os_g = os_gate.weight if os_gate is not None else 1.0                    # (1.0 as shipped: the gate is off)
@@ -1043,10 +1101,10 @@ class Controls(ControlsExt):
         c0, cd_, pd, w0, wd = pv
         if (LANE_CENTER_WIDTH_M[0] <= w0 <= LANE_CENTER_WIDTH_M[1] and LANE_CENTER_WIDTH_M[0] <= wd <= LANE_CENTER_WIDTH_M[1]
             and abs(wd / w0 - 1.0) <= LANE_CENTER_WIDTH_RATIO):
-          lines_ok = mf.lane_min_p >= LANE_CENTER_PROB[1]
+          lines_ok = LANE_CENTER_I_HOLD_STOP and mf.lane_min_p >= LANE_CENTER_PROB[1]
           w = (float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0]))
                * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0])))
-          if rain_fade:                                   # Phase 151: never above the smoothed rain confidence
+          if rw:                                          # Phase 151: never above the smoothed rain confidence
             w = w + rw * (min(w, rs * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0]))) - w)
           if LANE_STATE_RESET and not math.isfinite(w):
             w = 0.0
@@ -1071,8 +1129,9 @@ class Controls(ControlsExt):
           cap = LANE_CENTER_ACC / v ** 2
           raw = float(_clip(LANE_CENTER_WEIGHT * w * 2.0 * ((cd_ + LANE_CENTER_BIAS_M) - pd) / dist ** 2, -cap, cap))
           e0 = c0 + LANE_CENTER_BIAS_M
-          ke = float(_interp(v, LANE_CENTER_KE_SPEED_MS, LANE_CENTER_KE))     # Phase 77: the car's own offset
-          raw_e = float(_clip(ke * w * e0, -cap - raw, cap - raw)) if ke > 0.0 else 0.0   # both parts share the cap
+          if not LANE_CENTER_COMPACT or any(LANE_CENTER_KE):   # Phase 77: disabled since Phase 82
+            ke = float(_interp(v, LANE_CENTER_KE_SPEED_MS, LANE_CENTER_KE))
+            raw_e = float(_clip(ke * w * e0, -cap - raw, cap - raw)) if ke > 0.0 else 0.0
           wf = w * float(_interp(v, LANE_FIT_SPEED_MS, [0.0, 1.0])) if LANE_FIT_GAIN > 0.0 else 0.0
           if wf > 0.0 and math.isfinite(k_action):                              # Phase 82: fit to the lane near the car
             ft = mf.lane_fit(float(_clip(v * LANE_FIT_RANGE_S, LANE_FIT_RANGE_M[0], LANE_FIT_RANGE_M[1])))
@@ -1081,19 +1140,7 @@ class Controls(ControlsExt):
               lf = max(v * LANE_FIT_T_S, 10.0)
               fit = 1.432 * e0 / lf ** 2 + 1.653 * (psi_l - LANE_FIT_ARM_M * k_l) / lf + k_l
               raw_f = float(_clip(LANE_FIT_GAIN * wf * (fit - k_action), -cap - raw - raw_e, cap - raw - raw_e))
-    p += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (raw - p)
-    pe += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (raw_e - pe)
-    pf += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (raw_f - pf)
-    if frozen:
-      pass                                                # Phase 105: held exactly while a hand is on (no update, no bleed)
-    elif w_i > 0.0:
-      if abs(k_action) < LANE_CENTER_I_MAX_K and LANE_CENTER_KI > 0.0:
-        lo_i, hi_i = _lcb_free_bounds(self, v)   # Phase 155 (HEAD: +-LANE_CENTER_I_CAP)
-        integ = float(_clip(integ + LANE_CENTER_KI * w_i * e0 * DT_CTRL, lo_i, hi_i))
-    elif LANE_CENTER_I_HOLD_STOP and lines_ok and v < LANE_CENTER_SPEED_MS[0]:
-      pass                                                # Phase 155 option: kept through a stop while the lines are usable
-    elif not seen or wa >= 0.5:                           # released for an avoidance: held, not bled
-      integ *= max(1.0 - DT_CTRL / LANE_CENTER_I_BLEED_S, 0.0)
+    wa_i = wa   # the learned integral uses the raw release weight, the hand reference uses the recovered one
     # Phase 83 bookkeeping: no usable lane for LANE_AVOID_RESET_S forgets the usual spot (another road)
     gap = 0 if seen else getattr(self, "_lc_avoid_gap", 0) + 1
     if gap * DT_CTRL >= LANE_AVOID_RESET_S:
@@ -1103,19 +1150,21 @@ class Controls(ControlsExt):
     if usual is not None and not math.isfinite(usual) or not math.isfinite(wa):
       usual = None; wa = 1.0
     self._lc_usual, self._lc_wa, self._lc_avoid_gap, self._lc_usual_n = usual, wa, gap, n_us
-    _nf = not (math.isfinite(p) and math.isfinite(pe) and math.isfinite(pf))   # (Phase 155: HEAD's reset, for the shadow)
-    if not (math.isfinite(p) and math.isfinite(integ) and math.isfinite(pe) and math.isfinite(pf)):
-      p = integ = pe = pf = 0.0
-    self._lc_p, self._lc_i, self._lc_e, self._lc_f = p, integ, pe, pf
-    if LANE_CENTER_I_HAND_HEAD:   # Phase 155 review r1: HEAD's integral on the same inputs (the output under a hand)
-      self._lcb_ih = 0.0 if _nf else _lcb_head_integ(float(getattr(self, "_lcb_ih", 0.0)), frozen, w_i, k_action, e0,
-                                                     seen, wa)
-    integ = _lcb_bias(self, integ, v)   # Phase 155: + I_b, output cap (= integ exactly when I_b = 0)
-    if rain_fade:
+    hold_stop = lines_ok and v < LANE_CENTER_SPEED_MS[0]
+    integ = _update_lane_integrals(self, integ, v, frozen, w_i, k_action, e0, seen, wa_i, hold_stop)
+    primary, pe, pf = _lane_filters(self, raw, raw_e, raw_f)
+    filters_ok = math.isfinite(primary) and math.isfinite(pe) and math.isfinite(pf)
+    if not filters_ok and LANE_CENTER_I_HAND_HEAD:
+      self._lcb_ih = 0.0
+    if not filters_ok or not math.isfinite(integ):
+      primary = integ = pe = pf = 0.0
+    self._lc_p = primary - pf if LANE_CENTER_COMPACT else primary
+    self._lc_i, self._lc_e, self._lc_f = integ, pe, pf
+    integ = _lcb_bias(self, integ, v)
+    if rw:
       integ = integ * (1.0 + rw * (min(1.0, rs) - 1.0))   # Phase 151 (R11a): the integral's output fades too (state kept)
-    if os_g < 1.0:
-      return os_g * (p + integ + pe + pf)   # Phase 130 gate (shipped off)
-    return p + integ + pe + pf
+    correction = primary + integ + pe if LANE_CENTER_COMPACT else primary + integ + pe + pf
+    return os_g * correction if os_g < 1.0 else correction
 
   def _lane_oneside_update(self, model_v2):
     """Phase 130: one 100 Hz step of the factory-camera one-sided mismatch flag (model inner lines at the car against
