@@ -145,3 +145,29 @@ bash tools/i6nv3_bench/switch_branch.sh i6nv2 && sudo reboot
 * 각 주행의 마지막 세그먼트는 기록 중에 잘린다(route_extract 의 seg_err = 마지막 세그먼트는 예상된 것). Phase 141 (log-1)
   부터 loggerd 가 2 s 마다 rlog/qlog 를 zstd 블록 경계까지 내보내고 fdatasync 하므로, 잃는 꼬리는 몇 초 이내다.
 * 주행당 UptimeOnroad 최대 60 s 가 저장되지 않는다.
+
+## 조향 반전과 지연을 원래 발행 시각에서 측정하기
+
+기존 `route_extract.py`는 연속 신호를 비교하기 위해 carState 시각으로 선형 보간한다. 0.1° 단위 송신각의 변화 횟수나 모델 발행 시각이 필요한 경우 `steering_events.py`로 각 메시지의 발생 순서를 보존한다. rlog 한 구간마다 새 파일을 지정한다.
+
+```sh
+python tools/i6nv3_bench/steering_events.py segment.rlog.zst events.npz
+```
+
+`tx`는 sendcan 0x110 요청이다. `cb`는 버스 1의 0xCB, `mdps`는 같은 버스의 0xEA이고 `angle2`가 STEERING_ANGLE_2다. `model`에는 프레임 번호와 목표 곡률, 차선 위치가 있다. 차선이 없는 프레임에는 NaN이 들어간다. `state`는 carState 원시 행이며 속도 단위는 m/s다. 모든 표의 `t_ns`는 logMonoTime이다. `control.model_ns`는 해당 빌드의 controlsState.lateralPlanMonoTime이므로 실제 소비한 모델은 `model.t_ns`와 이 열을 맞춘다. 송신 요청과 차량 수신·모터 응답 시각은 따로 측정한다.
+
+```python
+import numpy as np
+from tools.i6nv3_bench.steering_events import sample_at
+
+with np.load("events.npz", allow_pickle=False) as data:
+  tx = data["tx"]
+  dt = np.diff(tx["t_ns"])
+  ok = tx["valid"] & (tx["active"] == 2)
+  pairs = ok[:-1] & ok[1:] & (dt > 0) & (dt <= 30_000_000)
+  steps = np.count_nonzero(pairs & (np.abs(np.diff(tx["angle"])) > .095))
+  model, age = sample_at(data["model"], data["state"]["t_ns"], max_age_ns=150_000_000)
+  available = model["valid"] & data["state"]["valid"]
+```
+
+시간 제한은 위 예시에서 선택한 값이다. `sample_at`은 같은 시각에 여러 메시지가 있으면 로그 순서상 마지막 행을 반환한다. 첫 메시지 전에는 age가 -1이며, 만료되거나 무효인 행과 함께 valid가 거짓이다. valid를 확인한 뒤 해당 행을 사용한다. 반전 횟수는 정렬된 원본 요청에서 집계하고, 신호를 비교할 때만 시간축을 맞춘다.
