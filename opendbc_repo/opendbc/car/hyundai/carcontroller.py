@@ -3784,13 +3784,18 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.press_raw_cnt = self.press_raw_cnt + 1 if abs(steer_torque_safe) >= CarControllerParams.ACIGAIN_PRESS_RAW_NM else 0
       self.press_raw_early = (press_fast and CarControllerParams.ACIGAIN_PRESS_RAW_FRAMES > 0
                               and self.press_raw_cnt >= CarControllerParams.ACIGAIN_PRESS_RAW_FRAMES)
+      prev_gain_ref = self.aci_gain_ref
       if press_fast:   # Phase 97: the reference path without the faster press descent (Phase 85 evidence only)
         self.aci_gain_ref = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_ref,
                                                           steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
         if bool(CS.out.steeringPressed) or self.press_raw_early:   # Phase 97 (+98 raw-torque start, values.py)
           rate_dn_floor = max(rate_dn_floor, CarControllerParams.ACIGAIN_PRESS_RATE_DN)
-      effective_aci_gain = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_last,
-                                                         steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
+      # Reuse only a result calculated this frame from exactly the same inputs.
+      if press_fast and self.aci_gain_last == prev_gain_ref and rate_dn_floor == rate_dn_floor_pre:
+        effective_aci_gain = self.aci_gain_ref
+      else:
+        effective_aci_gain = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.aci_gain_last,
+                                                           steering_error, rate_dn_floor=rate_dn_floor, **gain_kw)
       if press_fast and not bool(CS.out.steeringPressed) and not self.press_raw_early and effective_aci_gain < self.aci_gain_ref:
         # Phase 97 release: back to the reference at the unchanged rise cap, never above it, on the 0.004 gain grid
         # (floored, so the one-frame rise stays within the cap)
@@ -3807,7 +3812,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       _add = float(getattr(self._cc_sp, 'cornerAheadAddDeg', 0.0) or 0.0) if CarControllerParams.ANT_GAIN_SHADOW else 0.0
       self.ant_rate_cap = gain_kw['rate_up_cap']
       self.ant_add_deg = _add if math.isfinite(_add) else 0.0
-      if CarControllerParams.ANT_FIRM or CarControllerParams.ANT_GAIN_SHADOW:
+      # With no preview contribution and matching prior states, the no-preview path is identical.
+      ant_active = CarControllerParams.ANT_FIRM or CarControllerParams.ANT_GAIN_SHADOW
+      if (ant_active and self.ant_firm == 0.0 and self.ant_add_deg == 0.0
+          and self.ant_sh_last == self.aci_gain_last and self.ant_sh_ref == prev_gain_ref):
+        self.ant_sh_last = effective_aci_gain
+        self.ant_sh_ref = self.aci_gain_ref if press_fast else effective_aci_gain
+      elif ant_active:
         # Phase 107c / 107: the same gain path without the firm-up and without the anticipation add (its own Phase 97 reference and last value). Whenever the
         # firm-up is not in use (a hand, a blinker, ...) the gain is never above it - a raised gain does not carry over.
         kw0 = dict(gain_kw, firm=0.0)
