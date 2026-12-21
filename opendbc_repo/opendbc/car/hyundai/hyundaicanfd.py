@@ -1,8 +1,8 @@
+import binascii
 import copy
 import numpy as np
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import CarControllerParams, HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.lead_data_ext import CanFdLeadData
 
@@ -38,6 +38,10 @@ class CanBus(CanBusBase):
     return self._cam
 
 
+_F_CCNC = int(HyundaiFlags.CCNC)
+_F_LKA_ALT = int(HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+
+
 def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque, lkas_icon,
                              apply_angle=0.0, lkas_alt_cam_msg=None,
                              mads_lka_icon=None, effective_aci_gain=None,
@@ -63,7 +67,8 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
     LKA_ASSIST=0 and LKAS_ANGLE_ACTIVE=1 even when MADS would otherwise
     keep the icon green.
   """
-  ccnc_lka_alt = bool(CP.flags & HyundaiFlags.CCNC) and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+  _f = int(CP.flags)
+  ccnc_lka_alt = bool(_f & _F_CCNC) and bool(_f & _F_LKA_ALT)
 
   if ccnc_lka_alt:
     # IMPORTANT: no separate passthrough code path. Earlier builds had an
@@ -574,19 +579,11 @@ def create_adrv_messages(packer, CAN, frame):
   return ret
 
 
+_HKG_CANFD_XOR = {8: 0x5F29, 16: 0x041D, 24: 0x819D, 32: 0x9F5B}
+
+
 def hkg_can_fd_checksum(address: int, sig, d: bytearray) -> int:
-  crc = 0
-  for i in range(2, len(d)):
-    crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ d[i]]) & 0xFFFF
-  crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ ((address >> 0) & 0xFF)]) & 0xFFFF
-  crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ ((address >> 8) & 0xFF)]) & 0xFFFF
-  if len(d) == 8:
-    crc ^= 0x5F29
-  elif len(d) == 16:
-    crc ^= 0x041D
-  elif len(d) == 24:
-    crc ^= 0x819D
-  elif len(d) == 32:
-    crc ^= 0x9F5B
-  return crc
+  # CRC-16/XMODEM (binascii.crc_hqx, init 0) over bytes 2.. and the address' two low bytes, then the length's xor
+  crc = binascii.crc_hqx(bytes(d[2:]) + bytes((address & 0xFF, (address >> 8) & 0xFF)), 0)
+  return crc ^ _HKG_CANFD_XOR.get(len(d), 0)
 

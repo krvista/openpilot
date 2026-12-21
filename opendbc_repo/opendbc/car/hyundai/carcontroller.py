@@ -66,7 +66,14 @@ def is_ccnc_angle_platform(flags):
   future 2025+ MY Hyundai/Kia/Genesis HDA2-ALT CCNC trims should
   reuse this helper.
   """
-  return bool(flags & HyundaiFlags.CCNC) and bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+  f = int(flags)    # plain int tests: IntFlag & IntFlag builds a new flag object on every test
+  return bool(f & _F_CCNC) and bool(f & _F_LKA_ALT)
+
+
+_F_CCNC = int(HyundaiFlags.CCNC)
+_F_LKA_ALT = int(HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+_F_LKA = int(HyundaiFlags.CANFD_LKA_STEER_MSG)
+_F_BLINKERS = int(HyundaiFlags.CANFD_ENABLE_BLINKERS)
 
 
 # Low-speed freeze latch (hysteresis 20/22 km/h).
@@ -2306,9 +2313,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self._p145_step((apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC), CC)
     can_sends = []
 
-    lka_steering = self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
+    _flags = int(self.CP.flags)
+    lka_steering = bool(_flags & _F_LKA)
     lka_steering_long = lka_steering and self.CP.openpilotLongitudinalControl
-    ccnc_non_hda2 = self.CP.flags & HyundaiFlags.CCNC and not lka_steering
+    ccnc_non_hda2 = bool(_flags & _F_CCNC) and not lka_steering
 
     # CCNC angle-control platform path
     ccnc_lka_alt = is_ccnc_angle_platform(self.CP.flags)
@@ -4430,14 +4438,26 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.gw_tx_hist.clear()
       self.wire_tx_hist.clear()
       self.rpf_tx_hist.clear()
-    can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, effective_lat_active, apply_torque, self.lkas_icon,
-                                                         apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg, wire_active=wire_active,
-                                                         mads_lka_icon=mads_lka_icon,
-                                                         effective_aci_gain=gain_tx,
-                                                         mads_force_assist=bool(mads_enabled and ccnc_lka_alt),
-                                                         cam_invalid=bool(cam_stale_tripped or fault_lfa_bool),
-                                                         lfa_sync_pulse=lfa_sync_pulse,
-                                                         meas_angle=meas_angle_for_panda))
+    if self.p145_kind is not None and ccnc_lka_alt:
+      # Phase 145 clone: its messages are discarded (_p145_run), only its state is read, so it does not pack LKAS_ALT.
+      # It still fails as packing would: on a non-finite angle or gain of the frame (the values packed as floats).
+      _aa = bool(wire_active)
+      if lkas_alt_cam_msg is not None:
+        _ang = bus_tx if _aa else meas_angle_for_panda
+        _g = (gain_tx if gain_tx is not None else lkas_alt_cam_msg["ADAS_ACIAnglTqRedcGainVal"]) if _aa else 0.0
+      else:
+        _ang, _g = meas_angle_for_panda, 0.0
+      if not (math.isfinite(_ang) and math.isfinite(_g)):
+        raise ValueError("non-finite LKAS_ALT value")
+    else:
+      can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, effective_lat_active, apply_torque, self.lkas_icon,
+                                                           apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg, wire_active=wire_active,
+                                                           mads_lka_icon=mads_lka_icon,
+                                                           effective_aci_gain=gain_tx,
+                                                           mads_force_assist=bool(mads_enabled and ccnc_lka_alt),
+                                                           cam_invalid=bool(cam_stale_tripped or fault_lfa_bool),
+                                                           lfa_sync_pulse=lfa_sync_pulse,
+                                                           meas_angle=meas_angle_for_panda))
 
     # prevent LFA from activating on LKA steering cars by sending "no lane lines detected" to ADAS ECU
     # CCNC cars (including the HDA2-ALT + CCNC angle-control platform):
@@ -4467,7 +4487,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         can_sends.append(hyundaicanfd.create_lfahda_cluster(self.packer, self.CAN, CC.enabled, self.lfa_icon))
 
     # blinkers
-    if lka_steering and self.CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:
+    if lka_steering and _flags & _F_BLINKERS:
       can_sends.extend(hyundaicanfd.create_spas_messages(self.packer, self.CAN, CC.leftBlinker, CC.rightBlinker))
 
     # F3: HDA2-ALT + CCNC platform NEVER does openpilot longitudinal —

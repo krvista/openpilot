@@ -356,9 +356,9 @@ def test_clones_do_not_touch_the_controllers_counters(monkeypatch):
     if all((y - x) % size == 1 for x, y in zip(cs, cs[1:], strict=False)):
       steps += 1
   assert steps > 0
-  # the scenario does catch the defect: with the packer shared the sent counters skip
+  # a clone does not pack LKAS_ALT (its messages are discarded): even with the packer shared the sent counters do not skip
   seq_bad, _, _ = _counter_run(sc, own_packer=False)
-  assert seq_bad != seq_k
+  assert seq_bad == seq_k
 
 
 def test_clone_shares_only_listed_objects():

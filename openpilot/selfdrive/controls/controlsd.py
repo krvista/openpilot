@@ -206,6 +206,7 @@ LAT_ACCEL_ENVELOPE = 3.0 + 9.81 * 0.06  # ~3.59 m/s²
 # an imminent ramp/curve, long enough to suppress single-frame modelV2
 # noise. With DT_CTRL=0.01s this gives alpha ≈ 0.033 per frame.
 PRED_RATIO_TAU = 0.3
+CURVE_ADVISORY_RATIO = False   # Phase 161: the unused curve-advisory ratio is not computed (True: compute it again)
 
 _PLAN_T_IDXS = np.array(ModelConstants.T_IDXS, dtype=np.float64)
 # Phase 64b: the lateral delay the model is told while lagd has not published one (CP.steerActuatorDelay 0.1 + 0.2), and
@@ -1443,12 +1444,14 @@ class Controls(ControlsExt):
     turn_exit = self._turn_exit_update(self.curvature, mf.fallback)   # Phase 56
     self._lane_oneside_update(model_v2)   # Phase 130 (log only as shipped)
 
-    # curveSpeedAdvisory: EMA-filtered ratio of predicted v²·κ at 1.5 s
-    # lookahead to LAT_ACCEL_ENVELOPE. Updated every frame (cheap) so the
-    # advisory can fire just before latActive engages too.
-    raw_ratio = self._predicted_lat_accel_excess(model_v2, CS.vEgo, lookahead_s=1.5)
-    alpha = DT_CTRL / max(PRED_RATIO_TAU, DT_CTRL)
-    self.predicted_lat_accel_ratio = (1.0 - alpha) * self.predicted_lat_accel_ratio + alpha * raw_ratio
+    # curveSpeedAdvisory: EMA-filtered ratio of predicted v²·κ at 1.5 s lookahead to LAT_ACCEL_ENVELOPE.
+    # Phase 161: not computed while CURVE_ADVISORY_RATIO is False - its publish (ControlsState.predictedLatAccelRatio)
+    # and its only consumer (selfdrived) are disabled and nothing else reads it; its cubic plan fit
+    # (_ModelFrame.fit24) was the largest per-model-frame cost of state_control. True restores the computation.
+    if CURVE_ADVISORY_RATIO:
+      raw_ratio = self._predicted_lat_accel_excess(model_v2, CS.vEgo, lookahead_s=1.5)
+      alpha = DT_CTRL / max(PRED_RATIO_TAU, DT_CTRL)
+      self.predicted_lat_accel_ratio = (1.0 - alpha) * self.predicted_lat_accel_ratio + alpha * raw_ratio
 
     CC = car.CarControl.new_message()
     CC.enabled = self.sm['selfdriveState'].enabled
