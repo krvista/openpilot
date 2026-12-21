@@ -22,8 +22,10 @@ def test_braking_dropout_and_recovery(tmp_path):
       applied = torque / STEER_MAX
       floor = lsr.min_lat_speed(speed, -2.24, applied)
       blocked = guard.blocked(lsr, speed, -2.24, applied, floor)
-      assert blocked or speed <= lsr.hold_floor()
-      assert blocked or speed <= floor
+      if torque:
+        assert blocked or speed <= floor  # no re-entry while torque is still winding down
+      elif speed > lsr.entry_floor() and guard.ready_frames == 0:
+        assert not blocked  # wound down: re-entry no longer waits for the braking to ease
       lsr.update(False, speed, False, applied_torque=applied)
       assert lsr.entry_timer == 0.
       if i % 2 == 0:
@@ -42,12 +44,15 @@ def test_delayed_output_and_interrupted_recovery():
   guard = BrakeReentry()
   assert not guard.blocked(lsr, 15., -1., 0., 14.)
   assert guard.blocked(lsr, 15., -1., 0.3, 14.)
-  for interruption in [(15., -1., 0.), (14., 0., 0.), (15., 0., 0.2)]:
+  for interruption in [(14., 0., 0.), (15., 0., 0.2)]:
     for _ in range(19):
       assert guard.blocked(lsr, 15., 0., 0., 14.)
     assert guard.blocked(lsr, *interruption, 14.)
   for i in range(20):
     assert guard.blocked(lsr, 15., 0., 0., 14.) == (i < 19)
+  assert guard.blocked(lsr, 15., -1., 0.3, 14.)
+  for i in range(20):  # still braking, torque wound down: 200 ms and re-entry is allowed
+    assert guard.blocked(lsr, 15., -1., 0., 14.) == (i < 19)
   assert guard.blocked(lsr, 15., -1., 0.3, 14.)
   assert not guard.blocked(lsr, 18., 0., 0., 14.)
   lsr.enabled = False
@@ -110,17 +115,25 @@ def test_braking_sweep_does_not_cycle_or_leave_torque(tmp_path):
         lsr = LowSpeedReengage(cp, state_path=str(tmp_path / 'state'), read_only=True)
         torque = initial
         dropped = False
+        reentries = 0
+        prev_active = True
         for i in range(1200):
           speed = 18. - i * deceleration * 0.01
           floor = lsr.min_lat_speed(speed, -deceleration, torque / STEER_MAX)
           blocked = guard.blocked(lsr, speed, -deceleration, torque / STEER_MAX, floor)
           active = speed > floor and not blocked
-          assert not (active and dropped)
+          assert not (active and torque and not prev_active)  # never re-enters with torque left
+          reentries += active and not prev_active
+          prev_active = active
           dropped |= not active
           lsr.update(active, speed, False, applied_torque=torque / STEER_MAX)
-          if i % 2 == phase and not active:
-            torque = wind_down(torque, 8, speed, LOW_SPEED_TORQUE_CUT)
+          if i % 2 == phase:
+            if active:  # ramp back up after a re-entry, as the car controller does
+              torque = max(-abs(initial), min(abs(initial), torque + 3 * (1 if initial > 0 else -1)))
+            else:
+              torque = wind_down(torque, 8, speed, LOW_SPEED_TORQUE_CUT)
           if speed < LOW_SPEED_TORQUE_CUT - 0.1:
             assert not torque and dropped
             break
         assert dropped
+        assert reentries <= 1  # at most one re-entry per braking, and the braking floor still ends it in time

@@ -24,7 +24,10 @@ class BrakeReentry:
 
     # Require a clean wind-down and 200 ms of stable entry conditions. The normal
     # speed, fault, driver and engagement gates still decide whether to engage.
-    ready = abs(applied) < 1.e-3 and accel >= -0.3 and speed > lsr.entry_floor()
+    # No deceleration condition: waiting for the braking to ease left the car without assist for up to 1.5 s
+    # (b9 replay, 4.2 s in total), often braking into a curve. Re-entry while still braking is kept safe by the
+    # braking floor, which follows the applied torque and ends lateral early enough for the wind-down.
+    ready = abs(applied) < 1.e-3 and speed > lsr.entry_floor()
     self.ready_frames = self.ready_frames + 1 if self.waiting and ready else 0
     if self.ready_frames >= round(0.2 / DT_CTRL):
       self.waiting = False
