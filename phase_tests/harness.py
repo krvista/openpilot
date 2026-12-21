@@ -123,8 +123,14 @@ class Sim:
            v_raw=None, enabled=None, bs_l=False, bs_r=False, wheel_rate=0.0,
            wiper=False, wiper_stale=False, wiper_mode=None, blinker_right=False, cc_blinker_left=False, cc_blinker_right=False, cc_lc_active=False, mdps_angle_2=None, tx_rejected=False, mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0,
            lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2, cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True,
-           fault_lfa=0):
-    """Run one 100 Hz control frame through the real create_canfd_msgs."""
+           fault_lfa=0, press_fade_deg=None, corner_ahead=None, corner_ahead_add_deg=None, slip_hold_side=None,
+           mdps_zero_fast=None):
+    """Run one 100 Hz control frame through the real create_canfd_msgs.
+
+    Phase 166: press_fade_deg / corner_ahead / corner_ahead_add_deg / slip_hold_side = CarControlSP.pressFadeDeg /
+    cornerAhead / cornerAheadAddDeg / slipHoldSide, mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
+    blocks; a bare number = the target). None (the default) leaves the field as it is, so tests that set
+    sim.cc._cc_sp.<field> themselves keep working and every existing digest is unchanged."""
     cc = self.cc
     out = structs.CarState()
     out.vEgoRaw = float(v if v_raw is None else v_raw)
@@ -177,6 +183,8 @@ class Sim:
     CS.gw_req_valid = gw_req_angle is not None
     CS.gw_req_angle = float(gw_req_angle) if gw_req_angle is not None else 0.0
     CS.gw_req_lvl2 = int(gw_req_lvl2)
+    if mdps_zero_fast is not None:   # Phase 166 (carstate Phase 155: the fast learner's output)
+      CS.mdps_zero_fast = tuple(mdps_zero_fast) if isinstance(mdps_zero_fast, (tuple, list)) else (float(mdps_zero_fast),) * 2 + (0,)
 
     CC = structs.CarControl()
     CC.latActive = bool(lat_active)
@@ -188,6 +196,14 @@ class Sim:
     cc._cc_sp.laneLineProbMin = float(lane_prob_min)   # Phase 45
     cc._cc_sp.latGranted = bool(lat_granted)           # Phase 75e
     cc._cc_sp.gpsFixSeen = bool(gps_fix_seen)          # Phase 76
+    if press_fade_deg is not None:                     # Phase 166 (None = left as is)
+      cc._cc_sp.pressFadeDeg = float(press_fade_deg)
+    if corner_ahead is not None:
+      cc._cc_sp.cornerAhead = float(corner_ahead)
+    if corner_ahead_add_deg is not None:
+      cc._cc_sp.cornerAheadAddDeg = float(corner_ahead_add_deg)
+    if slip_hold_side is not None:
+      cc._cc_sp.slipHoldSide = int(slip_hold_side)
 
     # lead data (LeadDataCarController outputs)
     cc.lead_visible = lead_dist is not None

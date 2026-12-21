@@ -404,7 +404,7 @@ def test_extractor_v17_fields():
       sp.mdpsZeroBusDeg, sp.mdpsZeroFlags = 0.5, 1
     msgs.append(e)
   r = rx.extract(msgs)
-  assert rx.VERSION == 17 and int(r["version"]) == 17
+  assert rx.VERSION >= 17 and int(r["version"]) == rx.VERSION   # (Phase 166: v18)
   assert r["mz_fast"][50] == 0.0 and r["mz_fast"][150] == pytest.approx(0.6) and r["mz_comp"][150] == pytest.approx(0.6)
   assert r["mz_nb"][150] == 12 and r["mz_nb"].dtype == np.int64
   assert r["mz_bus"][50] == 0.0 and r["mz_bus"][150] == pytest.approx(0.5) and r["mz_flags"][150] == 1

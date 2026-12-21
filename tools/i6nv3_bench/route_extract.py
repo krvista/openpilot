@@ -124,6 +124,11 @@ Saved (carState-rate grid, T relative to the first log message):
   mdpsZeroCompBlocks (the fast per-ignition MDPS zero offset c, the part the wire applies, the learner's confidence
   blocks; written every frame; 0 in older logs); mz_bus / mz_flags = mdpsZeroBusDeg / mdpsZeroFlags (the shift on the
   bus, MZF_* bits: 1 shift active, 2 hand cut).
+  v18 (12-21, Phase 166): cc_fade / cc_corner / cc_corner_add / cc_slip = carControlSP.pressFadeDeg / cornerAhead /
+  cornerAheadAddDeg / slipHoldSide - what controlsd hands the car controller besides the command (Phases 106 / 107 /
+  151); the value of the last carControlSP at or before each grid time, which is the one the car controller used in
+  that frame; 0 before the first message and in logs without the fields. tools/i6nv3_bench/replay_cc.py feeds them
+  (ccsp_sidecar.py makes the same four columns for an npz extracted before v18).
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -137,7 +142,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 17
+VERSION = 18
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -295,6 +300,12 @@ def model_label(m):
   return m["model_name"] or ("default" if m["model_src"] == "default" else "")
 
 
+def ccsp_fields(x):
+  """v18: carControlSP (pressFadeDeg, cornerAhead, cornerAheadAddDeg, slipHoldSide); a field the schema lacks reads 0."""
+  return (float(getattr(x, "pressFadeDeg", 0.0)), float(getattr(x, "cornerAhead", 0.0)),
+          float(getattr(x, "cornerAheadAddDeg", 0.0)), int(getattr(x, "slipHoldSide", 0)))
+
+
 class Extractor:
   """feed() every log message in order, then result() -> dict of arrays (None without carState)."""
 
@@ -372,7 +383,8 @@ class Extractor:
                       getattr(m.carStateSP, "mdpsZeroCompBlocks", 0),
                       getattr(m.carStateSP, "mdpsZeroBusDeg", 0.0), getattr(m.carStateSP, "mdpsZeroFlags", 0)))   # v17
     elif w == "carControlSP":
-      self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1)))
+      self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
+                        *ccsp_fields(m.carControlSP)))   # v18
     elif w == "selfdriveStateSP":
       x = m.selfdriveStateSP.mads
       self.mads.append((t, int(x.state.raw), x.enabled, x.active, x.available))
@@ -647,6 +659,9 @@ class Extractor:
       # v17
       mz_fast=res(sp, 10, kind="since"), mz_comp=res(sp, 11, kind="since"), mz_nb=res(sp, 12, kind="since").astype(np.int64),
       mz_bus=res(sp, 13, kind="since"), mz_flags=res(sp, 14, kind="since").astype(np.int64),
+      # v18
+      cc_fade=res(self.ccsp, 3, kind="since"), cc_corner=res(self.ccsp, 4, kind="since"),
+      cc_corner_add=res(self.ccsp, 5, kind="since"), cc_slip=res(self.ccsp, 6, kind="since").astype(np.int64),
       # v13
       models=np.array(self.models, dtype=str), **{k: np.array(x) for k, x in self.model.items()},
       **{k: np.array(x) for k, x in self.build.items()})

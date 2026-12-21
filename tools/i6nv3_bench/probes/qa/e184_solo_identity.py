@@ -159,7 +159,12 @@ class Car:
            cc_blinker_left=False, cc_blinker_right=False, cc_lc_active=False, mdps_angle_2=None, tx_rejected=False,
            mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0, lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2,
            cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True, fault_lfa=0, mads=False,
-           cam_frozen=False):
+           cam_frozen=False, press_fade_deg=None, corner_ahead=None, corner_ahead_add_deg=None, slip_hold_side=None,
+           mdps_zero_fast=None, hod_state=None):
+    """Phase 166: press_fade_deg / corner_ahead / corner_ahead_add_deg / slip_hold_side = CarControlSP.pressFadeDeg /
+    cornerAhead / cornerAheadAddDeg / slipHoldSide, mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
+    blocks; a bare number = the target), hod_state = CarState.hod_state. None (the default) leaves the field as it is
+    (absent on a fresh Car, which the car controller reads as 0 / no offset / unknown), so the digests are unchanged."""
     cc, structs = self.cc, self.structs
     out = structs.CarState()
     out.vEgoRaw = float(v if v_raw is None else v_raw)
@@ -203,6 +208,10 @@ class Car:
     CS.gw_req_valid = gw_req_angle is not None
     CS.gw_req_angle = float(gw_req_angle) if gw_req_angle is not None else 0.0
     CS.gw_req_lvl2 = int(gw_req_lvl2)
+    if mdps_zero_fast is not None:   # Phase 166 (carstate Phase 155: the fast learner's output)
+      CS.mdps_zero_fast = tuple(mdps_zero_fast) if isinstance(mdps_zero_fast, (tuple, list)) else (float(mdps_zero_fast),) * 2 + (0,)
+    if hod_state is not None:
+      CS.hod_state = int(hod_state)
     CC = structs.CarControl()
     CC.latActive = bool(lat_active)
     CC.enabled = bool(lat_active if enabled is None else enabled)
@@ -215,6 +224,14 @@ class Car:
     sp.laneLineProbMin = float(lane_prob_min)
     sp.latGranted = bool(lat_granted)
     sp.gpsFixSeen = bool(gps_fix_seen)
+    if press_fade_deg is not None:   # Phase 166: the controlsd fields the replays never carried (None = left as is)
+      sp.pressFadeDeg = float(press_fade_deg)
+    if corner_ahead is not None:
+      sp.cornerAhead = float(corner_ahead)
+    if corner_ahead_add_deg is not None:
+      sp.cornerAheadAddDeg = float(corner_ahead_add_deg)
+    if slip_hold_side is not None:
+      sp.slipHoldSide = int(slip_hold_side)
     cc.lead_visible = lead_dist is not None
     cc.lead_distance = float(lead_dist) if lead_dist is not None else 0.0
     self.msgs = cc.create_canfd_msgs(bool(lat_active), 0, 0.0, 0.0, False, None, CS, CC)
