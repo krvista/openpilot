@@ -48,7 +48,8 @@ for f in sorted(glob.glob(f"{S}/r50/0*.npz")):
         t_of = lambda x, lev: next((j for j in range(i, min(pk + 300, n)) if x[j] * s >= lev), None)
         k50 = t_of(K, 0.5 * kp); c50 = t_of(kc, 0.5 * kp); y50 = t_of(ky, 0.5 * kp); y80 = t_of(ky, 0.8 * kp)
         if k50 is not None and y50 is not None:
-          # outside = away from the curve centre: curvature s>0 -> left turn (convention: K>0 left?) use offset sign vs s
+          # outside = away from the curve centre: K > 0 is a right turn (k_meas anti-correlates with SAS), so the outside
+          # is the left, where off (+ = car right of the lane centre) is negative: outside offset = off x (-s)
           o = off[i:i + 400] * (-s) if lok[i:i + 400].mean() > 0.8 else None
           bi = 0 if np.median(v[i:pk]) < 55 else 1
           R[(b, bi)].append(dict(lag50=(T[y50] - T[k50]), lag80=(T[y80] - T[t_of(K, 0.8 * kp)]) if (y80 and t_of(K, 0.8 * kp)) else np.nan,

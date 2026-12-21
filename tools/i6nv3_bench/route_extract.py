@@ -129,6 +129,18 @@ Saved (carState-rate grid, T relative to the first log message):
   151); the value of the last carControlSP at or before each grid time, which is the one the car controller used in
   that frame; 0 before the first message and in logs without the fields. tools/i6nv3_bench/replay_cc.py feeds them
   (ccsp_sidecar.py makes the same four columns for an npz extracted before v18).
+  v19 (12-21, Phase 178): exact step values next to the interpolated ones (apply / wire / gain / k_model are interpolated
+  at carState times, so a replay fed 'apply' saw the command the car used on only a few % of rows).
+    cc_used = carControl.actuators.steeringAngleDeg of the last carControl at or before the row's carState: the command
+      the car controller used in that step (card reads carControl before it publishes carState; 0 before the first);
+    tx_step_angle / tx_step_gain / tx_step_active = angle (deg), ACI gain and LKAS_ANGLE_ACTIVE of the first LKAS_ALT
+      (0x110) in sendcan after the row's carState and before the next one: what that step sent (NaN / NaN / -1 when the
+      step sent none);
+    sp_guard / hand_flags = carStateSP.steerGuardFlags / handFlags (Phase 145 GF_* / Phase 105 HAND_* bits), sample and
+      hold like sf_cc (0 before the first message). card fills carStateSP before it runs the controller and publishes it
+      after carState, so row k holds the flags the controller had after the step of row k - 2;
+    model_k20 / model_t20 = modelV2.action.desiredCurvature of every model frame and its log time (s, the T axis): the
+      20 Hz values themselves, not on the carState grid (first_drive_checks.py p160 inverts the smoothing on them).
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -142,7 +154,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 18
+VERSION = 19
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -381,7 +393,8 @@ class Extractor:
                       getattr(m.carStateSP, "rainWeight", 0.0), getattr(m.carStateSP, "rainActive", False),   # v14
                       getattr(m.carStateSP, "mdpsZeroFastDeg", 0.0), getattr(m.carStateSP, "mdpsZeroCompDeg", 0.0),
                       getattr(m.carStateSP, "mdpsZeroCompBlocks", 0),
-                      getattr(m.carStateSP, "mdpsZeroBusDeg", 0.0), getattr(m.carStateSP, "mdpsZeroFlags", 0)))   # v17
+                      getattr(m.carStateSP, "mdpsZeroBusDeg", 0.0), getattr(m.carStateSP, "mdpsZeroFlags", 0),   # v17
+                      getattr(m.carStateSP, "steerGuardFlags", 0), getattr(m.carStateSP, "handFlags", 0)))   # v19
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
                         *ccsp_fields(m.carControlSP)))   # v18
@@ -558,6 +571,20 @@ class Extractor:
       rows.append(tuple(row))
     return np.array(rows, float).reshape(-1, 12)
 
+  def _tx_step(self, T):
+    """v19: angle, gain, active of the first sendcan LKAS_ALT after each carState time and before the next (NaN, NaN, -1
+    for a step that sent none)."""
+    out = np.full((len(T), 3), np.nan)
+    out[:, 2] = -1.0
+    if self.wr:
+      W = np.array(self.wr, float)
+      j = np.searchsorted(W[:, 0], T, side="right")
+      jc = np.clip(j, 0, len(W) - 1)
+      nxt = np.r_[T[1:], np.inf]
+      ok = (j < len(W)) & (W[jc, 0] < nxt)
+      out[ok] = W[jc[ok], 1:4]
+    return out
+
   def result(self):
     CS = np.array(self.cs, float)
     if not len(CS):
@@ -578,6 +605,7 @@ class Extractor:
       RJ = np.array(self.rj, float); idx = np.clip(np.searchsorted(T, RJ[:, 0]), 0, len(T) - 1); np.add.at(rej, idx, RJ[:, 1])
     cc, wr, ct, md, lp, gp, mp, sd, sp = self.cc, self.wr, self.ct, self.md, self.lp, self.gp, self.mp, self.sd, self.sp
     cam, cbm, e0m, lnc, lnt = self.cam, self.cbm, self.e0m, self.lnc, self.lnt
+    txs = self._tx_step(T)
     return dict(
       T=T - t0, v=CS[:, 1], a_ego=CS[:, 2], ang=CS[:, 3], rate=CS[:, 4], pressed=CS[:, 5] > 0.5,
       tq_s=CS[:, 6], tq_eps=CS[:, 7], lb=CS[:, 8] > 0.5, rb=CS[:, 9] > 0.5, gas=CS[:, 10] > 0.5,
@@ -662,6 +690,10 @@ class Extractor:
       # v18
       cc_fade=res(self.ccsp, 3, kind="since"), cc_corner=res(self.ccsp, 4, kind="since"),
       cc_corner_add=res(self.ccsp, 5, kind="since"), cc_slip=res(self.ccsp, 6, kind="since").astype(np.int64),
+      # v19
+      sp_guard=res(sp, 15, kind="since").astype(np.int64), hand_flags=res(sp, 16, kind="since").astype(np.int64),
+      cc_used=res(cc, 2, kind="since"), tx_step_angle=txs[:, 0], tx_step_gain=txs[:, 1], tx_step_active=txs[:, 2].astype(np.int64),
+      model_k20=np.array([r[1] for r in md], float), model_t20=np.array([r[0] - t0 for r in md], float),
       # v13
       models=np.array(self.models, dtype=str), **{k: np.array(x) for k, x in self.model.items()},
       **{k: np.array(x) for k, x in self.build.items()})

@@ -12,7 +12,13 @@ press flag, driver_pressed or raw |torque| >= 120 Nm not falling, is the message
 larger than the reference's (a side whose LKAS_ALT is passive or absent has gain 0 and force 0, so a configuration that
 steers where the reference does not counts as more). --full adds per-frame arrays (bus angle, message gain, flags, the fed inputs). The summary
 also gives the mean |bus angle - logged wire| per 60 s segment on frames active in both: how close the replay is to what
-the car sent (not a pass / fail number: the tree replayed is not the build that drove).
+the car sent (not a pass / fail number: the tree replayed is not the build that drove). Phase 178: with an archive of
+route_extract v19 the reference is the 0x110 each step really sent (tx_step_angle / tx_step_gain / tx_step_active), not the
+'wire' / 'gain' interpolated at carState times, and the summary adds the exact shares (bus angle on the same 0.1 deg
+step, gain on the same 0.004 step); wire_ref says which reference was used.
+
+--cmd     the command fed to the car step: 'apply' (default, carControl interpolated at carState times, every archive) or
+          'used' (route_extract v19 cc_used: the last carControl before the step, the one the car controller used).
 
 What the car controller gets besides the command:
   --feed   CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg as logged: 'auto' (default) = the npz's own
@@ -117,10 +123,15 @@ def ledger_add(c, strict, ia, ibus, ig, ra, rbus, rg, wheel):
 class Route:
   """A route npz and the per-frame inputs of the car step (as e184 cc_route, plus wiper, HOD and the reject echo)."""
 
-  def __init__(self, path):
+  def __init__(self, path, cmd="apply"):
     self.d = d = dict(np.load(path, allow_pickle=True))
     self.n = n = len(d["T"])
     self.series = {k for k, v in d.items() if np.ndim(v) and len(v) == n}
+    self.cmd_col = {"apply": "apply", "used": "cc_used"}.get(cmd)
+    if self.cmd_col is None:
+      raise SystemExit(f"--cmd {cmd}: 'apply' or 'used'")
+    if self.cmd_col not in self.series:
+      raise SystemExit(f"--cmd {cmd}: the npz has no {self.cmd_col} (route_extract v19)")
 
   def get(self, name, k, default=None):
     return self.d[name][k] if name in self.series else default
@@ -132,7 +143,7 @@ class Route:
     lfa, req, lvl, md, ld = g("lfa_sym", k), g("cb_req", k), g("cb_lvl2", k), g("mdps_ang", k), g("lead_d", k)
     lane_min = float(d["lane_min"][k])
     wip = g("wiper", k, -1.0)
-    kw = dict(v=float(d["v"][k]) / 3.6, tq=float(d["tq_s"][k]), wheel=float(d["ang"][k]), cmd=float(d["apply"][k]),
+    kw = dict(v=float(d["v"][k]) / 3.6, tq=float(d["tq_s"][k]), wheel=float(d["ang"][k]), cmd=float(d[self.cmd_col][k]),
               lat_active=bool(d["lat"][k]), pressed=bool(d["pressed"][k]), blinker=bool(d["lb"][k]),
               blinker_right=bool(d["rb"][k]), a_ego=float(d["a_ego"][k]), gas=bool(d["gas"][k]),
               lane_prob_min=lane_min if fin(lane_min) else 0.0, bs_l=bool(d["bsl"][k]), bs_r=bool(d["bsr"][k]),
@@ -258,13 +269,24 @@ class Census:
     sys.settrace(None)
 
 
+def wire_reference(R):
+  """(angle, gain, active) per frame of what the car sent: the v19 step values when the archive has them, else the
+  interpolated 'wire' / 'gain' / 'tx_active'; plus the name of the reference ('tx_step', 'logged' or None)."""
+  d = R.d
+  if {"tx_step_angle", "tx_step_gain", "tx_step_active"} <= R.series:
+    return d["tx_step_angle"], d["tx_step_gain"], d["tx_step_active"], "tx_step"
+  if {"wire", "tx_active"} <= R.series:
+    return d["wire"], (d["gain"] if "gain" in R.series else np.full(R.n, np.nan)), d["tx_active"], "logged"
+  return None, None, None, None
+
+
 def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps_zero="none", ref=None, full=False,
-        census=False):
+        census=False, cmd="apply"):
   """Replay; returns the dict that main() saves (arrays over the replayed frames idx, plus summ = JSON summary)."""
   e = load_e184()
   import opendbc.car.hyundai.carcontroller as ccmod
   from opendbc.car.hyundai.values import CarControllerParams as P
-  R = Route(route_npz)
+  R = Route(route_npz, cmd)
   d, n = R.d, R.n
   cfgs = [parse_cfg(c, P) for c in cfg_text]
   names = [c["name"] for c in cfgs]
@@ -298,7 +320,8 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
          ("lpr", np.int16), ("lpi", np.int8), ("dp", np.int8), ("ff", np.int8), ("hon", np.int8), ("mk", np.int16))}
   led = [new_ledger() for _ in cfgs]
   werr = [{} for _ in cfgs]   # per 60 s segment of the drive: [sum |bus angle - logged wire|, frames], both active
-  logged_wire, logged_act = (d["wire"], d["tx_active"]) if {"wire", "tx_active"} <= R.series else (None, None)
+  wex = np.zeros((m, 2), np.int64)   # frames (both active) with the bus angle / the gain on the logged step
+  logged_wire, logged_gain, logged_act, wire_ref = wire_reference(R)
   tq_s, ang, pressed, T = d["tq_s"], d["ang"], d["pressed"], d["T"]
   cen = Census(ccmod.CarController.create_canfd_msgs.__code__) if census else None
   if cen:
@@ -347,6 +370,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
           if act and logged_wire is not None and logged_act[k] == 2:
             w = werr[i].setdefault(int(T[k] // 60), [0.0, 0])
             w[0] += abs(bus - float(logged_wire[k])); w[1] += 1
+            wex[i, 0] += abs(bus - float(logged_wire[k])) < 0.05; wex[i, 1] += abs(gain - float(logged_gain[k])) < 0.002
         for kk, vv in base.items():
           setattr(P, kk, vv)
         # strict-frame ledger against the reference configuration
@@ -373,6 +397,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
               windows=wins, names=names, ref=names[iref],
               feed=("none" if fd is None else feed), feed_frames=int(fd["cc_ok"][idx].sum()) if fd is not None else 0,
               slip=slip, mdps_zero=str(mdps_zero), strict_frames=int(strict_a.sum()), seconds=round(time.monotonic() - t0, 1),
+              cmd=R.cmd_col, wire_ref=wire_ref,
               cfg={c["name"]: dict(kv={k: repr(v) for k, v in c["kv"].items()}, dry=c["dry"], feed=c["feed"], mz=c["mz"],
                                    crc_ne_ref=int((crc[i] != crc[iref]).sum()), state_ne_ref=int((sth[i] != sth[iref]).sum()),
                                    ledger=led[i] if i != iref else None, step_us_mean=round(float(dtu[i].mean()), 1) if L else 0.0,
@@ -380,11 +405,16 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
                                    wire_err_n=sum(w[1] for w in werr[i].values()),
                                    wire_err_deg=(round(sum(w[0] for w in werr[i].values()) / sum(w[1] for w in werr[i].values()), 4)
                                                  if werr[i] else None),
-                                   wire_err_seg={sg: [round(w[0] / w[1], 4), w[1]] for sg, w in sorted(werr[i].items())})
+                                   wire_err_seg={sg: [round(w[0] / w[1], 4), w[1]] for sg, w in sorted(werr[i].items())},
+                                   wire_exact_pct=(round(100.0 * wex[i, 0] / max(1, sum(w[1] for w in werr[i].values())), 2)
+                                                   if werr[i] else None),
+                                   gain_exact_pct=(round(100.0 * wex[i, 1] / max(1, sum(w[1] for w in werr[i].values())), 2)
+                                                   if werr[i] else None))
                    for i, c in enumerate(cfgs)})
   res = dict(names=np.array(names), idx=idx, warm=warm, crc=crc, sth=sth, dtu=dtu, hold=hold, strict=strict_a, **A)
   if full:
-    res.update(wheel=np.asarray(ang[idx], np.float32), tq=np.asarray(tq_s[idx], np.float32))
+    res.update(wheel=np.asarray(ang[idx], np.float32), tq=np.asarray(tq_s[idx], np.float32),
+               cmd=np.asarray(d[R.cmd_col][idx], np.float32))
     if fd is not None:
       res.update({k: np.asarray(fd[k][idx], np.float32) for k in ("cc_fade", "cc_corner", "cc_corner_add")}, cc_ok=fd["cc_ok"][idx])
     if mz is not None:
@@ -404,7 +434,7 @@ def settings(f):
     return {}
   if not isinstance(s, dict):
     return {}
-  out = {k: s[k] for k in ("route", "feed", "feed_frames", "slip", "mdps_zero", "carcontroller") if k in s}
+  out = {k: s[k] for k in ("route", "feed", "feed_frames", "slip", "mdps_zero", "carcontroller", "cmd", "wire_ref") if k in s}
   if isinstance(s.get("cfg"), dict):   # per configuration: fed / offset / dry and its switches
     out["cfg"] = {n: {k: c[k] for k in ("feed", "mz", "dry", "kv") if k in c} for n, c in s["cfg"].items() if isinstance(c, dict)}
   return out
@@ -454,6 +484,7 @@ def main():
   ap.add_argument("--feed", default=os.environ.get("FEED", "auto")); ap.add_argument("--slip", default="guard", choices=("guard", "logged", "none"))
   ap.add_argument("--mdps-zero", default="none"); ap.add_argument("--win", default="full"); ap.add_argument("--ref", default=None)
   ap.add_argument("--full", action="store_true"); ap.add_argument("--census", default=None); ap.add_argument("--lines", default="")
+  ap.add_argument("--cmd", default="apply", choices=("apply", "used"))
   a = ap.parse_args()
   if a.cmp:
     rows, equal = compare(*a.cmp)
@@ -467,14 +498,16 @@ def main():
   if not a.route or not a.out:
     ap.error("ROUTE.npz OUT.npz needed")
   res = run(a.route, a.cfg or ("head",), win=a.win, feed=a.feed, slip=a.slip, mdps_zero=a.mdps_zero, ref=a.ref, full=a.full,
-            census=bool(a.census))
+            census=bool(a.census), cmd=a.cmd)
   np.savez_compressed(a.out, **res)
   s = json.loads(str(res["summ"]))
   print(f"{s['route']}: {s['frames']} frames ({s['lat_frames']} lateral, {s['strict_frames']} strict), feed {s['feed']} "
-        f"({s['feed_frames']} fed), slip {s['slip']}, mdps-zero {s['mdps_zero']}, {s['seconds']} s; {s['carcontroller']}")
+        f"({s['feed_frames']} fed), slip {s['slip']}, mdps-zero {s['mdps_zero']}, command {s['cmd']}, wire reference "
+        f"{s['wire_ref']}, {s['seconds']} s; {s['carcontroller']}")
   for nm, c in s["cfg"].items():
     print(f"  {nm}: crc != ref {c['crc_ne_ref']}, state != ref {c['state_ne_ref']}, step {c['step_us_mean']} us (p99 {c['step_us_p99']:.0f}), "
-          f"wire error vs logged {c['wire_err_deg']} deg (n {c['wire_err_n']})" + (f", ledger {json.dumps(c['ledger'])}" if c["ledger"] else ""))
+          f"wire error vs logged {c['wire_err_deg']} deg (n {c['wire_err_n']}, exact angle {c['wire_exact_pct']} %, gain "
+          f"{c['gain_exact_pct']} %)" + (f", ledger {json.dumps(c['ledger'])}" if c["ledger"] else ""))
     if 0 < len(c["wire_err_seg"]) <= 8:
       print("    wire error per segment: " + ", ".join(f"{sg}: {w[0]} (n {w[1]})" for sg, w in c["wire_err_seg"].items()))
   if a.census:

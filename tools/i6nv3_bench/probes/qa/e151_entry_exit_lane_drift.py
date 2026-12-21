@@ -35,7 +35,7 @@ for b in BUILDS:
     l1 = np.array([np.interp(0.0, x, y) for x, y in zip(P['LX'], P['L1'])])[j]
     l2 = np.array([np.interp(0.0, x, y) for x, y in zip(P['LX'], P['L2'])])[j]
     pr = np.minimum(P['PR'][:, 1], P['PR'][:, 2])[j]
-    offset = -(l1 + l2) / 2            # + = the car is left of the lane centre
+    offset = -(l1 + l2) / 2            # + = the car is right of the lane centre (model lines: y + = right)
     good = d['lat'].astype(bool) & ~busy & ~hand & (pr >= 0.6) & (v >= 30)
     K = d['k_model']; aK = np.abs(K)
     k = 150
@@ -43,7 +43,7 @@ for b in BUILDS:
       if good[k - 100:k + 300].all():
         bi = next((i for i, (lo, hi) in enumerate(BANDS) if lo <= v[k] < hi), None)
         if bi is not None and aK[k] >= 1.0e-3 and aK[k - 1] < 1.0e-3 and aK[k - 100] < 0.5e-3 and (aK[k:k + 150] >= 1.0e-3).all():
-          s = np.sign(K[k])                                   # + = left curve: outside is the right = offset going negative
+          s = np.sign(K[k])                                   # K > 0 = right curve: outside is the left = offset going negative
           out = -(offset[k - 100:k + 301] - offset[k - 100]) * s
           E[bi].append([out[100 + t] for t in TS]); PKE[bi].append(out[100:].max()); k += 300; continue
         if (bi is not None and aK[k] <= 0.7e-3 and aK[k - 1] > 0.7e-3 and aK[k - 100] >= 1.5e-3

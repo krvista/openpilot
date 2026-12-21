@@ -236,7 +236,7 @@ def _log(seed=0, n=400):
 def test_extractor_v18_columns():
   from phase_tests.test_phase75_extract import rx
   r = rx.extract(_log())
-  assert rx.VERSION == 18 and int(r["version"]) == 18
+  assert rx.VERSION >= 18 and int(r["version"]) == rx.VERSION   # (Phase 178: v19)
   # frame k holds the last carControlSP at or before its carState: the one sent after frame k - 1
   assert r["cc_fade"][150] == 0.0 and r["cc_fade"][151] == pytest.approx(-1.25) and r["cc_fade"][0] == 0.0
   assert r["cc_corner"][151] == pytest.approx(0.5) and r["cc_corner_add"][151] == pytest.approx(0.75)

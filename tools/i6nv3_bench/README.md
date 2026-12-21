@@ -150,11 +150,13 @@ bash tools/i6nv3_bench/switch_branch.sh i6nv2 && sudo reboot
 
 기존 `route_extract.py`는 연속 신호를 비교하기 위해 carState 시각으로 선형 보간한다. 0.1° 단위 송신각의 변화 횟수나 모델 발행 시각이 필요한 경우 `steering_events.py`로 각 메시지의 발생 순서를 보존한다. rlog 한 구간마다 새 파일을 지정한다.
 
+route_extract v19(Phase 178)부터는 보간한 열 옆에 단계 값이 함께 저장된다: `cc_used`(그 단계가 쓴 명령), `tx_step_angle`·`tx_step_gain`·`tx_step_active`(그 단계가 보낸 0x110), `sp_guard`·`hand_flags`(carStateSP 깃발, 행 k 는 행 k − 2 단계 뒤의 값), `model_k20`·`model_t20`(20 Hz 모델 곡률과 시각). 재생은 `replay_cc.py ROUTE.npz OUT.npz --cmd used` 로 하면 차가 쓴 명령을 넣고 실제로 보낸 0x110 과 비교한다. 옛 기록에는 새 열이 없으므로 rlog 에서 다시 추출한다.
+
 ```sh
 python tools/i6nv3_bench/steering_events.py segment.rlog.zst events.npz
 ```
 
-조향 중 모델 프레임 공백은 `steering_events.py --tripwire <기록 npz ...>`로 확인한다(이 도구의 기록과 route_extract 기록 모두 가능, 깃발이 서면 종료 코드 1, 모델 프레임이 없어 점검하지 못한 기록이 있으면 2). 이 도구의 `model` 표에는 카메라 EOF 시각 `eof_ns` 도 들어간다(프레임 간격 편차용). 시간 사슬 표는 `steer_latency.py --chain <rlog ...>`, Phase 156·160 첫 주행 점검은 `first_drive_checks.py p156 / p160`이다.
+조향 중 모델 프레임 공백은 `steering_events.py --tripwire <기록 npz ...>`로 확인한다(이 도구의 기록과 route_extract 기록 모두 가능, 깃발이 서면 종료 코드 1, 모델 프레임이 없어 점검하지 못한 기록이 있으면 2). 이 도구의 `model` 표에는 카메라 EOF 시각 `eof_ns` 도 들어간다(프레임 간격 편차용). 시간 사슬 표는 `steer_latency.py --chain <rlog ...>`, Phase 156·160 첫 주행 점검은 `first_drive_checks.py p156 / p160`이다. Phase 179 부터 `first_drive_checks.py p154 / p158`(실제 CarController 재생), `lane`(코너 안쪽·바깥쪽 차선 여유, 처음 잡기, `--common` 으로 같은 GPS 칸)도 있다. 회전 부호: route_extract 기록에서 k_ctrl·k_model·k_meas > 0 은 오른쪽 회전, 조향각 센서(ang) > 0 은 왼쪽 회전이다.
 
 `tx`는 sendcan 0x110 요청이다. `cb`는 버스 1의 0xCB, `mdps`는 같은 버스의 0xEA이고 `angle2`가 STEERING_ANGLE_2다. `model`에는 프레임 번호와 목표 곡률, 차선 위치가 있다. 차선이 없는 프레임에는 NaN이 들어간다. `state`는 carState 원시 행이며 속도 단위는 m/s다. 모든 표의 `t_ns`는 logMonoTime이다. `control.model_ns`는 해당 빌드의 controlsState.lateralPlanMonoTime이므로 실제 소비한 모델은 `model.t_ns`와 이 열을 맞춘다. 송신 요청과 차량 수신·모터 응답 시각은 따로 측정한다.
 
