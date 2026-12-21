@@ -38,7 +38,8 @@ DOC_ONLY = frozenset({"CAL_HI_G1_STEP", "CAL_SMALL_G1_STEP"})
 # boolean switches without a line in STEERING_RULES.md, by the reason. (33 of 93 at Phase 168; 32 of 88 at Phase 170, which
 # removed LFA_HANDOFF, RAIN_LATCH, CURVE_YIELD_CY160, LC_HOLD_TURN_GATE and LC_HOLD_TIMEOUT_RAMP; 29 of 76 after its part 2,
 # which removed twelve more, three of them listed here: CURVE_ADVISORY_RATIO, PARKING_V2_GPS_CLEAR_ON_ROAD and
-# PARKING_V2_GPS_SIGNATURE; 29 of 78 with CMD_CATCHUP and TX_ENVELOPE_PASSIVE of Phases 162 and 172.)
+# PARKING_V2_GPS_SIGNATURE; 29 of 78 with CMD_CATCHUP and TX_ENVELOPE_PASSIVE of Phases 162 and 172; 28 of 78 with
+# LANE_AVOID_RELEASE documented with Phase 181.)
 LEFT_OUT = {
   # CAN / relay plumbing of the solo profile (Phase 72-75): not a steering rule the driver can feel as a rule
   "plumbing": ("ACI_HOLD_ZERO_UNRELAYED", "FIRST_FRAME_ANCHOR", "GW_FOLLOW_EXIT_TAPER", "GW_FOLLOW_MDPS_REF", "LAT_GRANT_GATE",
@@ -48,7 +49,7 @@ LEFT_OUT = {
   "inputs": ("BLINKERS_ALT_STATE", "HOD_PARSE", "MDPS_ZERO_FAST_HOD_GRIP_GATE", "LEARN_FREEZE_HOD"),
   # sub-switches of a feature whose main switch is in the document
   "sub-switch": ("ANT_FIRM", "ANT_GAIN_SHADOW", "ANT_JERK", "ANT_UNWIND", "BSM_BLINKER_NO_CONCESSION", "CONF_BLEND_LC_EXEMPT",
-                 "GRIP_FLOOR_EPS_PRESSED", "HAND_LANE_GAP_PRESS", "LANE_AVOID_RELEASE", "LANE_DROPOUT_EXIT_ON_ONE_LINE",
+                 "GRIP_FLOOR_EPS_PRESSED", "HAND_LANE_GAP_PRESS", "LANE_DROPOUT_EXIT_ON_ONE_LINE",
                  "LANE_DROPOUT_HANDS_OFF", "PARKING_STALE_SIGNATURE_CLEAR", "ROAD_STOP_NO_PARKING", "TURN_EXIT_SOFT_EXEMPT"),
   # structure / efficiency / robustness switches: outputs identical or a guard for inputs that do not occur
   "structure": ("LANE_CENTER_NONFINITE_GUARD", "LANE_STATE_RESET"),

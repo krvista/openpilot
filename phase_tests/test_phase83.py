@@ -15,6 +15,7 @@ V = 70 * KPH
 def keep():
   names = ("LANE_AVOID_RELEASE", "LANE_CENTER_KI", "LANE_FIT_GAIN")
   saved = {k: getattr(cd, k) for k in names}
+  cd.LANE_AVOID_RELEASE = True   # the behaviour under test (Phase 181 measured switching it off; test_phase180)
   yield
   for k, v in saved.items():
     setattr(cd, k, v)

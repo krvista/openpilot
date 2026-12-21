@@ -18,6 +18,7 @@ V = 20.0                                                              # 72 km/h:
 def keep():
   names = ("LANE_STATE_RESET", "LANE_AVOID_RELEASE", "LANE_FIT_GAIN", "LANE_CENTER_KI")
   saved = {k: getattr(cd, k) for k in names}
+  cd.LANE_AVOID_RELEASE = True   # the Phase 83 states these tests clear (Phase 181 measured switching it off)
   yield
   for k, v in saved.items():
     setattr(cd, k, v)

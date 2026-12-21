@@ -96,6 +96,7 @@ def test_nonfinite_hand_reference_while_frozen(monkeypatch, compact):
 @pytest.mark.parametrize("compact", [False, True])
 def test_hand_reference_uses_recovered_avoidance_weight(monkeypatch, compact):
   monkeypatch.setattr(cd, "LANE_CENTER_COMPACT", compact)
+  monkeypatch.setattr(cd, "LANE_AVOID_RELEASE", True)   # the Phase 83 weight (Phase 181 measured switching it off)
   s = SimpleNamespace(_lc_i=0.0002, _lcb_ih=0.0002, _lcb_hq=0, _lc_usual=float("inf"), _lc_wa=0.1, _lc_usual_n=2000)
   out, _ = term(mk_model(0.), s=s)
   assert s._lc_usual is None and s._lc_wa == 1.0
