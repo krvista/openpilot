@@ -265,7 +265,7 @@ def test_no_prebuilt_default_or_overwrite_of_user_setting():
     assert read_camera_offset(params) == (stored or 0.)
     h.load_offset(params)
     assert h.camera_offset == (stored or 0.)
-    assert params.value == (stored or 0.)
+    assert params.value == stored  # missing is read as zero without racing a sunnylink restore
 
 
 def test_saved_tunnel_shift_rejected_on_centred_road(tmp_path):
@@ -289,3 +289,182 @@ def test_offset_storage_only_on_wk2_hardware(monkeypatch):
   assert adaptive_state_path('OTHER', False) is None
   monkeypatch.setenv('REPLAY', '1')
   assert adaptive_state_path(wk2, False) is None
+
+
+def test_reject_small_opposite_or_unsupported_restore(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  for sign in (-1., 1.):
+    for saved, fresh in [(0.075, -0.02), (0.09, 0.), (0.18, 0.09), (0.14, 0.65)]:
+      assert save_offset(path, 0., saved * sign)
+      lp = Loop(fresh * sign, 0., AdaptiveOffset(state_path=path))
+      assert lp.run(1) == 0.
+      assert lp.ao.memory.pending is None  # don't retry on each frame
+
+
+def test_invalid_curvature_does_not_poison_warp_or_learning(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  assert save_offset(path, 0., 0.2)
+  ao = AdaptiveOffset(state_path=path)
+  md = make_model(22., 0., 0.2)
+  md.action.desiredCurvature = float('nan')
+  assert ao.update(md, cs(), True) == 0.
+  assert ao.memory.pending == 0.2
+  good = make_model(22., 0., 0.2)
+  assert ao.update(good, cs(), True) == 0.2
+  assert np.isfinite(ao.update(good, cs(), True, applied=float('nan')))
+  assert np.isfinite(ao.bias) and np.isfinite(ao.seen)
+  assert np.isfinite(ao.update(md, cs(), True))
+  assert np.isfinite(ao.update(good, cs(), True))
+
+
+def test_no_restore_or_save_during_column_torque(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  assert save_offset(path, 0., 0.15)
+  ao = AdaptiveOffset(state_path=path)
+  lp = Loop(0.15, 0., ao)
+  assert lp.run(40, c=cs(steeringTorque=-85)) == 0.
+  assert lp.run(1, c=cs(steeringTorque=15)) == 0.15
+  ao = AdaptiveOffset(state_path=str(tmp_path / 'second.json'))
+  Loop(0., 0., ao).run(40, c=cs(steeringTorque=50))
+  assert ao.memory.write is None
+
+
+def test_write_failure_leaves_previous_file_and_no_scratch(tmp_path, monkeypatch):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = tmp_path / 'offset.json'
+  assert save_offset(str(path), 0., 0.1)
+  original = path.read_bytes()
+
+  def fail(_):
+    raise OSError('No space left')
+
+  monkeypatch.setattr('os.fsync', fail)
+  assert not save_offset(str(path), 0., 0.2)
+  assert path.read_bytes() == original
+  assert list(tmp_path.iterdir()) == [path]
+
+
+def test_malformed_cache_not_used_on_startup(tmp_path):
+  path = tmp_path / 'offset.json'
+  for bad in ('{"version":true,"base":0,"shift":0.2}', '{"version":1,"base":false,"shift":0.2}', '[' * 2000 + ']' * 2000):
+    path.write_text(bad)
+    assert AdaptiveOffset(state_path=str(path)).memory.pending is None
+
+
+def test_single_misleading_frame_does_not_lock_in_previous_shift(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  assert save_offset(path, 0., 0.075)
+  ao = AdaptiveOffset(state_path=path)
+  lp = Loop(0., 0., ao)
+  lp.h.adaptive_offset = ao.update(make_model(22., 0., 0.075), cs(), True)
+  assert lp.h.adaptive_offset == 0.075  # first frame, no warm-up
+  assert lp.run(20) == 0.
+  lp.run(300)
+  assert abs(lp.road_error) < 0.005
+  ao.memory.writer.shutdown()
+
+
+def test_refresh_clears_pending_target_before_next_warp(tmp_path, monkeypatch):
+  import openpilot.sunnypilot.modeld_v2.camera_offset_helper as h
+  ao = AdaptiveOffset(state_path=str(tmp_path / 'offset.json'))
+  helper = CameraOffsetHelper()
+  helper.adaptive_offset = ao.offset = 0.2
+  monkeypatch.setattr(h, 'read_adaptive_enabled', lambda params: True)
+  helper.refresh_settings({'CameraOffset': 0.01}, ao)
+  assert helper.camera_offset == ao.camera_offset == 0.01
+  assert helper.adaptive_offset == ao.offset == 0.
+  helper.adaptive_offset = ao.offset = 0.12
+  monkeypatch.setattr(h, 'read_adaptive_enabled', lambda params: False)
+  helper.refresh_settings({'CameraOffset': 0.01}, ao)
+  assert not ao.enabled and helper.adaptive_offset == 0.
+
+
+def test_restore_waits_for_calibration_and_publishes_only_applied_shift(tmp_path, monkeypatch):
+  from types import SimpleNamespace
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+
+  class Services(dict):
+    def all_alive(self, services):
+      return self.fresh or 'liveCalibration' not in services
+
+    def all_valid(self, services):
+      return True
+
+  path = str(tmp_path / 'offset.json')
+  assert save_offset(path, 0., 0.18)
+  ao = AdaptiveOffset(state_path=path)
+  published = []
+  monkeypatch.setattr(ao, 'publish', published.append)
+  helper = CameraOffsetHelper()
+  sm = Services(carState=cs(canValid=True), carControl=SimpleNamespace(latActive=True),
+                liveCalibration=log.LiveCalibrationData.new_message())
+  msg = SimpleNamespace(valid=True, modelV2=make_model(22., 0., 0.18))
+  sm.fresh = True
+  helper.update_adaptive(ao, msg, sm)
+  assert helper.adaptive_offset == 0.
+  sm['liveCalibration'].calStatus = log.LiveCalibrationData.Status.calibrated
+  sm.fresh = False
+  helper.update_adaptive(ao, msg, sm)
+  assert helper.adaptive_offset == 0.
+  sm.fresh = True
+  helper.update_adaptive(ao, msg, sm)
+  assert helper.adaptive_offset == 0.18
+  assert published == [0., 0., 0.]
+
+
+def test_writer_failure_can_retry_without_blocking_model(tmp_path, monkeypatch):
+  from openpilot.sunnypilot.modeld_v2 import camera_offset_helper as h
+  path = str(tmp_path / 'offset.json')
+  original = h.save_offset
+
+  def broken_writer(*args):
+    raise OSError('disk unavailable')
+
+  monkeypatch.setattr(h, 'save_offset', broken_writer)
+  mem = h.OffsetMemory(path, 0.)
+  for _ in range(h.SETTLE_FRAMES):
+    mem.observe(0.12, True)
+  assert isinstance(mem.write.exception(timeout=2), OSError)
+  assert mem.saved is None
+  monkeypatch.setattr(h, 'save_offset', original)
+  for _ in range(h.SETTLE_FRAMES):
+    mem.observe(0.12, True)
+  mem.writer.shutdown()
+  mem.observe(0.12, True)
+  assert mem.saved == h.OffsetMemory(path, 0.).pending == 0.12
+
+
+def test_interrupted_restore_cannot_hold_unconfirmed_shift(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  for gate in ({'prob': 0.3}, {'c': cs(steeringTorque=41)}, {'c': cs(leftBlindspot=True)}, {'lat_active': False}):
+    assert save_offset(path, 0., 0.075)
+    lp = Loop(0.075, 0., AdaptiveOffset(state_path=path))
+    assert lp.run(1) == 0.075
+    assert lp.run(1, **gate) == 0.
+    lp.bias = lp.y = 0.
+    assert lp.run(40) == 0.
+    assert lp.ao.memory.pending is None
+    lp.ao.memory.writer.shutdown()
+
+
+def test_old_write_cannot_mark_new_base_as_saved(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import SETTLE_FRAMES
+  path = str(tmp_path / 'offset.json')
+  ao = AdaptiveOffset(state_path=path)
+  mem = ao.memory
+  for _ in range(SETTLE_FRAMES):
+    mem.observe(0.12, True)
+  ao.set_base(0.01)
+  assert mem.write.result(timeout=2)
+  mem.observe(0.12, False)
+  assert mem.saved is None
+  assert AdaptiveOffset(state_path=path, camera_offset=0.01).memory.pending is None
+  for _ in range(SETTLE_FRAMES):
+    mem.observe(0.12, True)
+  mem.writer.shutdown()
+  assert AdaptiveOffset(state_path=path, camera_offset=0.01).memory.pending == 0.12

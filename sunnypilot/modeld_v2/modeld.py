@@ -26,8 +26,6 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
-from openpilot.common.transformations.camera import DEVICE_CAMERAS
-from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.system import sentry
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value
@@ -370,18 +368,14 @@ def main(demo=False):
     if sm.frame % 60 == 0:
       model.lat_delay = get_lat_delay(params, sm["liveDelay"].lateralDelay)
       model.PLANPLUS_CONTROL = params.get("PlanplusControl", return_default=True)
-      camera_offset_helper.load_offset(params)
-      adaptive_offset.enabled = read_adaptive_enabled(params)
-      adaptive_offset.set_base(camera_offset_helper.camera_offset)
+      camera_offset_helper.refresh_settings(params, adaptive_offset)
     # model look-ahead only, fades out with speed, see sunnypilot/livedelay/helpers.py
     lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS + get_model_lat_lead(car_fingerprint, v_ego)
     if sm.updated["liveCalibration"] and sm.seen['roadCameraState'] and sm.seen['deviceState']:
-      device_from_calib_euler = np.array(sm["liveCalibration"].rpyCalib, dtype=np.float32)
-      dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['roadCameraState'].sensor))]
-      model_transform_main = get_warp_matrix(device_from_calib_euler, dc.ecam.intrinsics if main_wide_camera else dc.fcam.intrinsics, False).astype(np.float32)
-      model_transform_extra = get_warp_matrix(device_from_calib_euler, dc.ecam.intrinsics, True).astype(np.float32)
-      model_transform_main, model_transform_extra = camera_offset_helper.update(model_transform_main, model_transform_extra, sm, main_wide_camera)
-      live_calib_seen = True
+      transforms = camera_offset_helper.build_transforms(sm, main_wide_camera)
+      live_calib_seen = transforms is not None
+      if transforms is not None:
+        model_transform_main, model_transform_extra = transforms
 
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
@@ -437,12 +431,7 @@ def main(demo=False):
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
-      # modeld polls 100 Hz car services at 20 Hz. Check freshness, not their nominal frequency.
-      services = ['carState', 'carControl']
-      camera_offset_helper.adaptive_offset = adaptive_offset.update(
-        modelv2_send.modelV2, sm['carState'], sm['carControl'].latActive, camera_offset_helper.applied_adaptive(),
-        valid=modelv2_send.valid and sm.all_alive(services) and sm.all_valid(services) and sm['carState'].canValid)
-      adaptive_offset.publish(camera_offset_helper.applied_adaptive())  # for controlsd's curve centering
+      camera_offset_helper.update_adaptive(adaptive_offset, modelv2_send, sm)
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction

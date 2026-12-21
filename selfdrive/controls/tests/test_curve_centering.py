@@ -217,3 +217,24 @@ def test_adaptive_shift_is_a_frame_conversion():
         cc.set_adaptive_shift(0.15)
         out = settle(cc, make_model(25., lat_accel, (road_inside + direction * 0.22) * direction), cs)
         assert abs(out - ref) < 1e-6, (lat_accel, road_inside, bsm)
+
+
+def test_invalid_model_sample_cannot_poison_curve_filter():
+  nan = float('nan')
+  for bad in ('path', 'speed', 'confidence', 'curvature', 'lane'):
+    cc = CurveCentering()
+    cc.set_adaptive_shift(0.02)
+    md = make_model(22., 1., 0.25)
+    cs = make_cs(22.)
+    if bad == 'path':
+      md.position.y = [nan] * len(md.position.y)
+    elif bad == 'speed':
+      cs.vEgo = nan
+    elif bad == 'confidence':
+      md.laneLineProbs = [1., 0.8, nan, 1.]
+    elif bad == 'curvature':
+      md.action.desiredCurvature = float('inf')
+    else:
+      md.laneLines[1].y = [-1.85] + [nan] * (len(md.laneLines[1].y) - 1)
+    assert cc.update(True, md, True, cs) == 0., bad
+    assert cc.update(True, make_model(22., 1., 0.25), True, make_cs(22.)) < 0., bad

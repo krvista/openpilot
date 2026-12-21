@@ -35,7 +35,7 @@ class TestCameraOffset:
       params = Params(stored)
       self.camera_offset.load_offset(params)
       assert self.camera_offset.camera_offset == used
-      assert params.v == (stored if used == stored else 0.0)
+      assert params.v == (stored if stored is None or used == stored else 0.0)
 
   def test_smoothing(self):
     self.camera_offset.set_offset(0.2)
@@ -94,3 +94,41 @@ class TestCameraOffset:
     assert not np.array_equal(extra_out, extra_transform)
     assert main_out[0, 1] != 0.0
     assert main_out[0, 2] != 0.0
+
+  def test_invalid_height_and_shift_leave_both_transforms_finite(self):
+    sm = MockStruct(deviceState=MockStruct(deviceType='mici'), roadCameraState=MockStruct(sensor='os04c10'),
+                    liveCalibration=MockStruct(height=[]))
+    transform = np.eye(3, dtype=np.float32)
+    self.camera_offset.set_offset(0.01)
+    for bad in (float('nan'), float('inf'), 0., -1.):
+      sm.liveCalibration.height = [bad]
+      self.camera_offset.adaptive_offset = float('nan')
+      main, extra = self.camera_offset.update(transform, transform, sm, False)
+      for out in (main, extra):
+        assert np.isfinite(out).all()
+        np.testing.assert_almost_equal(out[0, 1], self.camera_offset.actual_base_offset / 1.22)
+    sm.liveCalibration.height = [1.4]
+    self.camera_offset.adaptive_offset = 0.1
+    self.camera_offset.update(transform, transform, sm, True)
+    np.testing.assert_almost_equal(self.camera_offset.applied_adaptive(), 0.01)
+
+  def test_bad_rotation_skips_frame_and_recovers_without_advancing_filter(self):
+    sm = MockStruct(deviceState=MockStruct(deviceType='mici'), roadCameraState=MockStruct(sensor='os04c10'),
+                    liveCalibration=MockStruct(height=[1.22]))
+    for wide in (False, True):
+      helper = CameraOffsetHelper()
+      helper.adaptive_offset = 0.18
+      for rpy in ([], [0., 0.], [0., float('nan'), 0.], [float('inf'), 0., 0.]):
+        sm.liveCalibration.rpyCalib = rpy
+        assert helper.build_transforms(sm, wide) is None
+        assert helper.applied_adaptive() == 0.
+      sm.liveCalibration.rpyCalib = [0., 0.02, -0.01]
+      main, extra = helper.build_transforms(sm, wide)
+      rpy = np.array(sm.liveCalibration.rpyCalib, dtype=np.float32)
+      base_main = get_warp_matrix(rpy, (self.dc.ecam if wide else self.dc.fcam).intrinsics, False).astype(np.float32)
+      base_extra = get_warp_matrix(rpy, self.dc.ecam.intrinsics, True).astype(np.float32)
+      reference = CameraOffsetHelper()
+      reference.adaptive_offset = 0.18
+      expected = reference.update(base_main, base_extra, sm, wide)
+      np.testing.assert_array_equal((main, extra), expected)
+      np.testing.assert_almost_equal(helper.applied_adaptive(), 0.018)

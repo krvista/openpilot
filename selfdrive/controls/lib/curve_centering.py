@@ -133,7 +133,7 @@ class CurveCentering:
       return 0.0
 
     probs = model.laneLineProbs
-    if len(probs) < 4 or len(model.laneLines) < 4 or min(probs[1], probs[2]) < MIN_LANE_PROB:
+    if len(probs) < 4 or len(model.laneLines) < 4 or not all(MIN_LANE_PROB <= p <= 1. for p in (probs[1], probs[2])):
       return 0.0
     left, right = model.laneLines[1], model.laneLines[2]
     if min(len(left.x), len(left.y), len(right.x), len(right.y), len(model.position.x), len(model.position.y)) < 2:
@@ -143,16 +143,21 @@ class CurveCentering:
       return 0.0
 
     model_lat_accel = model.action.desiredCurvature * v ** 2
+    if not math.isfinite(model_lat_accel):
+      return 0.0
     curve = np.interp(abs(model_lat_accel), CURVE_BP, [0., 1.])
     if curve <= 0.:
       return 0.0
     direction = 1. if model_lat_accel > 0 else -1.  # + = right, as curvature and model y
-    self.direction = direction
 
     # lane-centre offset of the planned path at the lookahead point (+ = right of centre)
     px = np.interp(LOOKAHEAD_T, ModelConstants.T_IDXS, model.position.x)
     py = np.interp(LOOKAHEAD_T, ModelConstants.T_IDXS, model.position.y)
     centre = (np.interp(px, left.x, left.y) + np.interp(px, right.x, right.y)) / 2.
+    # A single NaN entering the low-pass filter would persist on every later frame.
+    if not all(map(math.isfinite, (px, py, centre))):
+      return 0.0
+    self.direction = direction
     plan_inside = (py - centre) * direction
     # Only correct once the car is inside too. On curve entry the plan point is already inside while the
     # car is still centred, and correcting it delayed turn-in: routes 51-5b (1df7448) fell short of the
@@ -180,7 +185,7 @@ class CurveCentering:
 
   def update(self, lat_active: bool, model, model_updated: bool, CS) -> float:
     """Returns the curvature (1/m) to add to the model's desired curvature."""
-    if not self.enabled or not lat_active:
+    if not self.enabled or not lat_active or not math.isfinite(CS.vEgo):
       self.reset()
       return 0.0
     if model_updated:

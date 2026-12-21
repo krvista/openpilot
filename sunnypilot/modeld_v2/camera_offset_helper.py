@@ -7,14 +7,15 @@ See the LICENSE.md file in the root directory for more details.
 import json
 import math
 import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 from cereal import log
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.utils import atomic_write
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
+from openpilot.common.transformations.model import get_warp_matrix
 
 MAX_CAMERA_OFFSET = 0.35  # m, the settings' range
 
@@ -99,6 +100,8 @@ def read_adaptive_shift(path: str = ADAPT_SHM_PATH) -> float:
 STATE_PATH = "/data/wk2_adaptive_camera_offset.json"
 SETTLE_ERROR = 0.05  # m, small residual after the predictor has stopped integrating
 SETTLE_FRAMES = round(1. / DT_MODEL)
+MEMORY_MAX_TORQUE = 40.  # WK2 column units, same driver-input exclusion as torqued
+MAX_STATE_BYTES = 512
 
 
 def adaptive_state_path(fingerprint: str, demo: bool) -> str | None:
@@ -110,10 +113,21 @@ def adaptive_state_path(fingerprint: str, demo: bool) -> str | None:
 
 def save_offset(path: str, base: float, shift: float) -> bool:
   try:
-    with atomic_write(path, overwrite=True) as f:
-      json.dump({"version": 1, "base": base, "shift": shift}, f, allow_nan=False)
-      f.flush()
-      os.fsync(f.fileno())
+    # Keep the last good file if the flash fills up. Remove the staging file
+    # even if flush/fsync fails, before the next attempt.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
+      tmp = os.path.join(directory, "offset.json")
+      with open(tmp, "w") as f:
+        json.dump({"version": 1, "base": base, "shift": shift}, f, allow_nan=False)
+        f.flush()
+        os.fsync(f.fileno())
+      os.replace(tmp, path)
+    # Flush the directory entry as well as the data before reporting success.
+    parent = os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+      os.fsync(parent)
+    finally:
+      os.close(parent)
     return True
   except (OSError, ValueError):
     cloudlog.exception("Could not save WK2 camera offset")
@@ -127,39 +141,58 @@ class OffsetMemory:
     self.base = base
     self.saved = None
     self.pending = None
+    self.confirming: list[float] | None = None
     self.stable = 0
     self.writer = ThreadPoolExecutor(max_workers=1)
     self.write = None
+    self.inflight = None
     try:
-      with open(path) as f:
-        state = json.load(f)
+      with open(path, "rb") as f:
+        data = f.read(MAX_STATE_BYTES + 1)
+      if len(data) > MAX_STATE_BYTES:
+        return
+      state = json.loads(data)
       shift = state["shift"]
-      if (state["version"] == 1 and state["base"] == base and type(shift) in (float, int)
-          and abs(shift) <= ADAPT_MAX and abs(base + shift) <= MAX_CAMERA_OFFSET + 1e-6):
+      if (type(state["version"]) is int and state["version"] == 1
+          and type(state["base"]) in (float, int) and state["base"] == base
+          and type(shift) in (float, int) and abs(shift) <= ADAPT_MAX
+          and abs(base + shift) <= MAX_CAMERA_OFFSET + 1e-6):
         self.saved = shift
         self.pending = shift if shift else None
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
       pass
 
-  def interrupt(self):
-    self.stable = 0
-
   def restore(self, raw: float) -> float | None:
+    if self.confirming is not None:
+      # Start immediately, then check the next second of clean observations.
+      # One coincidental match must not pin a small wrong shift below the deadband.
+      self.confirming.append(raw)
+      if len(self.confirming) >= SETTLE_FRAMES:
+        mean = sum(self.confirming) / len(self.confirming)
+        self.confirming = None
+        if mean * self.saved <= 0 or abs(self.saved) > abs(mean) + ADAPT_RELEASE:
+          return 0.
+      return None
     if self.pending is None:
       return None
     shift, self.pending = self.pending, None
-    # Start on the first usable frame. A large disagreement (e.g. a tunnel
-    # correction on an open road) calls for a fresh estimate instead.
-    if abs(raw - shift) > ADAPT_DEADBAND and (raw * shift <= 0 or abs(raw) < abs(shift)):
+    # A wrong-way restoration within the learning deadband can persist for
+    # the entire straight. Require agreement even for a small saved shift.
+    if raw * shift <= 0 or abs(raw - shift) > ADAPT_DEADBAND or abs(shift) > abs(raw) + ADAPT_RELEASE:
       return None
+    self.confirming = []
     return shift
 
   def observe(self, shift: float, settled: bool):
-    self.stable = self.stable + 1 if settled else 0
+    self.stable = self.stable + 1 if settled and self.confirming is None else 0
     if self.write is not None and self.write.done():
-      if not self.write.result():
-        self.saved = None  # retry after another stable window
-      self.write = None
+      result, self.write = self.write, None
+      try:
+        if result.result() and self.inflight[0] == self.base:
+          self.saved = self.inflight[1]
+      except Exception:
+        cloudlog.exception("WK2 offset writer failed")
+      self.inflight = None
     if self.stable < SETTLE_FRAMES or self.write is not None:
       return
     self.stable = 0
@@ -167,7 +200,7 @@ class OffsetMemory:
       return
     # Flash writes and fsync must not block the model loop.
     self.write = self.writer.submit(save_offset, self.path, self.base, shift)
-    self.saved = shift
+    self.inflight = (self.base, shift)
 
 
 class AdaptiveOffset:
@@ -194,7 +227,6 @@ class AdaptiveOffset:
       self.reset()
       self.offset = self.seen = self.seen1 = 0.
       if self.memory:
-        self.memory.interrupt()
         self.memory.base = base
         self.memory.saved = self.memory.pending = None
 
@@ -203,7 +235,18 @@ class AdaptiveOffset:
     if (self.written is None or abs(applied - self.written) > 0.002) and write_adaptive_shift(applied):
       self.written = applied
 
+  def _interrupt_memory(self):
+    if self.memory:
+      self.memory.stable = 0
+      if self.memory.confirming is not None:
+        # A seed backed by only a few observations must not persist through
+        # a dropout, an override or a lane change. The image still fades out.
+        self.memory.confirming = None
+        self.offset = self.bias = 0.
+        self.learning = False
+
   def reset(self):
+    self._interrupt_memory()
     self.bias = 0.0
     self.learning = False
     self.last_raw = None
@@ -212,12 +255,12 @@ class AdaptiveOffset:
     if CS.vEgo < ADAPT_MIN_SPEED or CS.leftBlinker or CS.rightBlinker or CS.steeringPressed:
       return None
     probs = model.laneLineProbs
-    if len(probs) < 4 or len(model.laneLines) < 4 or min(probs[1], probs[2]) < ADAPT_MIN_LANE_PROB:
+    if len(probs) < 4 or len(model.laneLines) < 4 or not all(ADAPT_MIN_LANE_PROB <= p <= 1. for p in (probs[1], probs[2])):
       return None
     left, right = model.laneLines[1], model.laneLines[2]
     if min(len(left.y), len(right.y)) < 1:
       return None
-    if not all(map(math.isfinite, (CS.vEgo, probs[1], probs[2], left.y[0], right.y[0], model.action.desiredCurvature))):
+    if not all(map(math.isfinite, (CS.vEgo, left.y[0], right.y[0], model.action.desiredCurvature))):
       return None
     if not ADAPT_LANE_WIDTH[0] < right.y[0] - left.y[0] < ADAPT_LANE_WIDTH[1]:
       return None
@@ -230,37 +273,36 @@ class AdaptiveOffset:
     (CameraOffsetHelper.actual_camera_offset - camera_offset). Returns the shift to add to CameraOffset now (m, + = left):
     the learned value, faded out in curves."""
     if not self.enabled:
-      if self.memory:
-        self.memory.interrupt()
       self.reset()
-      self.offset = 0.0
+      self.offset = self.seen = self.seen1 = 0.0
+      return 0.0
+    if not math.isfinite(applied):
+      self._interrupt_memory()
       return 0.0
     try:
       lane_change = model.meta.laneChangeState != log.LaneChangeState.off
       gated = False
-      if self.memory and (not valid or not lat_active or lane_change or CS.leftBlindspot or CS.rightBlindspot):
-        self.memory.interrupt()
+      remember = (self.memory is not None and valid and lat_active and not lane_change and
+                  not CS.leftBlindspot and not CS.rightBlindspot and abs(CS.steeringTorque) <= MEMORY_MAX_TORQUE)
       if not lat_active or lane_change:
         # another lane, or the driver steering: back to the plain CameraOffset
         self.reset()
         self.offset -= self.decay * self.offset
       else:
         raw = self._measure(model, CS) if valid or self.memory is None else None
-        if self.memory and self.memory.pending is not None and (CS.leftBlindspot or CS.rightBlindspot):
-          raw = None  # do not build an old-road bias while waiting for a clear lane
+        if self.memory and self.memory.pending is not None and not remember:
+          raw = None  # keep the one-time seed pending during driver input or a blind spot
+        if not remember or raw is None:
+          self._interrupt_memory()
         if raw is None:
-          if self.memory:
-            self.memory.interrupt()
           self.last_raw = None  # curves, blinkers, lane line dropouts: hold what was learned
           self.learning = False  # and start over from the deadband afterwards
           gated = True
         else:
           if self.last_raw is not None and abs(raw - self.last_raw) > ADAPT_JUMP:
-            if self.memory:
-              self.memory.interrupt()
+            self._interrupt_memory()
             self.bias = 0.0  # lane lines re-associated: the filtered value belongs to another pair
             self.learning = False
-          remember = self.memory is not None and not CS.leftBlindspot and not CS.rightBlindspot
           restored = self.memory.restore(raw) if remember else None
           if restored is not None:
             self.offset = restored
@@ -297,13 +339,13 @@ class AdaptiveOffset:
         # out in curves), so the prediction stays right at the exit instead of unlearning part of the shift
         self.bias -= self.seen - seen_before
     except Exception:
-      if self.memory:
-        self.memory.interrupt()
+      self._interrupt_memory()
       cloudlog.exception("adaptive camera offset failed")
     try:
-      curve_fade = float(np.interp(abs(model.action.desiredCurvature) * CS.vEgo ** 2, CURVE_FADE_BP, [1., 0.]))
+      accel = abs(model.action.desiredCurvature) * CS.vEgo ** 2
+      curve_fade = float(np.interp(accel, CURVE_FADE_BP, [1., 0.])) if math.isfinite(accel) else 0.
     except Exception:
-      curve_fade = 1.0
+      curve_fade = 0.0
     self.log_count += 1
     if self.log_count >= 100 and abs(self.offset) > 0.01:  # every 5 s while in use, for drive logs
       self.log_count = 0
@@ -336,18 +378,55 @@ class CameraOffsetHelper:
 
   def load_offset(self, params):
     offset = params.get("CameraOffset")
-    if offset is None or not np.isfinite(offset) or abs(offset) > MAX_CAMERA_OFFSET + 1e-6:  # older sunnypilot stored whole centimeters
+    if offset is None:
+      # A missing param can be transient during sunnylink restore. Don't
+      # enqueue a write that could overwrite the user's incoming value.
+      offset = 0.0
+    elif not math.isfinite(offset) or abs(offset) > MAX_CAMERA_OFFSET + 1e-6:  # older sunnypilot stored whole centimeters
       offset = 0.0
       params.put("CameraOffset", offset)
     self.set_offset(offset)
 
+  def refresh_settings(self, params, adaptive: AdaptiveOffset):
+    self.load_offset(params)
+    adaptive.enabled = read_adaptive_enabled(params)
+    if not adaptive.enabled or self.camera_offset != adaptive.camera_offset:
+      # A calibration update can run before the next model prediction.
+      # Never combine the previous adaptive target with a new user setting.
+      self.adaptive_offset = 0.
+    adaptive.set_base(self.camera_offset)
+
+  def update_adaptive(self, adaptive: AdaptiveOffset, msg, sm):
+    # modeld polls the 100 Hz car services at 20 Hz, so check freshness
+    # and validity rather than their nominal frequency.
+    services = ['carState', 'carControl', 'liveCalibration']
+    valid = (msg.valid and sm.all_alive(services) and sm.all_valid(services) and sm['carState'].canValid
+             and sm['liveCalibration'].calStatus == log.LiveCalibrationData.Status.calibrated)
+    applied = self.applied_adaptive()
+    self.adaptive_offset = adaptive.update(msg.modelV2, sm['carState'], sm['carControl'].latActive, applied, valid=valid)
+    adaptive.publish(applied)  # controlsd must see the shift in this image, not the next target
+
+  def build_transforms(self, sm, main_wide_camera: bool):
+    # Keep both cameras on the same calibration. A malformed rotation must
+    # neither advance the offset filter nor produce a valid model message.
+    rpy = np.array(sm["liveCalibration"].rpyCalib, dtype=np.float32)
+    if rpy.shape != (3,) or not np.isfinite(rpy).all():
+      return None
+    dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['roadCameraState'].sensor))]
+    main = get_warp_matrix(rpy, dc.ecam.intrinsics if main_wide_camera else dc.fcam.intrinsics, False).astype(np.float32)
+    extra = get_warp_matrix(rpy, dc.ecam.intrinsics, True).astype(np.float32)
+    return self.update(main, extra, sm, main_wide_camera)
+
   def update(self, model_transform_main, model_transform_extra, sm, main_wide_camera):
-    target = float(np.clip(self.camera_offset + self.adaptive_offset, -MAX_CAMERA_OFFSET, MAX_CAMERA_OFFSET))
+    shift = self.adaptive_offset if math.isfinite(self.adaptive_offset) else 0.
+    target = float(np.clip(self.camera_offset + shift, -MAX_CAMERA_OFFSET, MAX_CAMERA_OFFSET))
     self.actual_camera_offset = (0.9 * self.actual_camera_offset) + (0.1 * target)
     base = float(np.clip(self.camera_offset, -MAX_CAMERA_OFFSET, MAX_CAMERA_OFFSET))
     self.actual_base_offset = (0.9 * self.actual_base_offset) + (0.1 * base)
     dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['roadCameraState'].sensor))]
     height = sm["liveCalibration"].height[0] if sm['liveCalibration'].height else 1.22
+    if not math.isfinite(height) or height <= 0.:
+      height = 1.22
 
     intrinsics_main = dc.ecam.intrinsics if main_wide_camera else dc.fcam.intrinsics
     model_transform_main = self.apply_camera_offset(model_transform_main, intrinsics_main, height, self.actual_camera_offset)
