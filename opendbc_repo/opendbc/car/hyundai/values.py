@@ -267,7 +267,7 @@ class CarControllerParams:
   #    창은 STEERING_ANGLE_2 에서 잡는다.
   #  - Phase 145 클론은 이 단계를 돌리지 않는다.
   # Kill: CMD_CATCHUP = False (이 빌드에서 Phase 162 만 뺀 것과 메시지 / 제어기 상태가 프레임마다 같다;
-  #       TX_ENVELOPE_PASSIVE = False 도 함께 끄면 Phase 168 빌드와 같다).
+  #       TX_ENVELOPE_PASSIVE = False, ACCEL_YIELD_CURVE_KEEP = False 도 함께 끄면 Phase 168 빌드와 같다).
   CMD_CATCHUP              = True
   CMD_CATCHUP_D0_DEG       = 0.3            # 밴드 출력이 한 방향으로 이만큼 움직인 뒤부터(밴드 폭의 2-3 배)
   CMD_CATCHUP_MIN_FRAMES   = 30             # 같은 방향 0.3 s: 그 안에 방향을 바꾸는 흔들림(약 1.7 Hz 이상)을 거른다
@@ -1767,7 +1767,10 @@ class CarControllerParams:
   # build's (with the 43b scale); a copy of the gain path without the scale (gain, Phase 97 reference, Phase 107c shadow:
   # four scalars) runs alongside, and as the last step on the message gain - not on a hand frame, and not while a cap or
   # climb-back of the chain is engaged or changed the gain this frame - the message carries max(gain, that copy). A hand
-  # frame sends the build's message exactly. Kill: ACCEL_YIELD_CURVE_KEEP = False (= d2e16f2463).
+  # frame sends the build's message exactly. The lift is refused while any cap / climb-back of the chain is engaged
+  # (Phase 162's cc_gain_cap included) and never rises faster than the gain path's own rise cap from the last message.
+  # Kill: ACCEL_YIELD_CURVE_KEEP = False (= this build without Phase 176; with CMD_CATCHUP and TX_ENVELOPE_PASSIVE off too,
+  # d2e16f2463).
   ACCEL_YIELD_CURVE_KEEP           = True
   ACCEL_YIELD_CURVE_K              = 1.0e-3   # 1/m, op's request (the command angle)
   ACCEL_YIELD_CURVE_ALAT           = 0.3      # m/s^2, v^2 |k_req|

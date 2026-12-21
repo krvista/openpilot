@@ -88,6 +88,7 @@ LEAK_ALLOWED = frozenset({
   "ap_wheel0", "mh_wheel", "mh_gain", "fr_after_gain", "fr_after_wire", "fr_angle", "fr_frames", "fr_gain", "fr_rate",
   # frames-since counters: far past every threshold that reads them after 70 s, or saturated in the fresh controller
   "ant_quiet", "fr_quiet", "mzc_quiet", "hod_touch_clear_frames", "parking_engage_age",
+  "ay_bl_age", "ay_hand_age",   # Phase 176: read against 100 / 50 frames
   # NOT aged / cleared while lateral is off (they only count on governed frames; the torque run is read before it is
   # written): after 70 s they still say 'the driver just moved the wheel', which can only make the first wheel-outrun
   # passive frame come sooner (less authority, never more)

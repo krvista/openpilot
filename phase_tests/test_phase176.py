@@ -290,3 +290,40 @@ def test_no_lift_over_a_change_of_the_chain(monkeypatch):
   a, b = run(sc, on=False), run(sc, on=True)
   assert gains(b)[300:900].max() <= 0.4 + 1e-9
   assert [r[:3] for r in a] == [r[:3] for r in b]
+
+
+def _press_step_run(on, press_at=400, plen=40, step_at=700, step=1.0, n=1000):
+  """hands-off curve at 55 km/h under hard throttle (aEgo 2.2 from frame 300); an EPS-flag press at press_at arms the
+  Phase 104 release, and a request step at step_at starts its lead - a blocker of the lift - for a few frames"""
+  r = np.random.RandomState(3)
+  cmd = np.full(n, 6.0)
+  cmd[step_at:] += step
+  wheel = np.empty(n)
+  wheel[0] = cmd[0]
+  for k in range(1, n):
+    wheel[k] = wheel[k - 1] + 0.08 * (cmd[k - 1] - wheel[k - 1])
+  rows = []
+  with cfg(ACCEL_YIELD_CURVE_KEEP=on):
+    s = Sim()
+    v = 55.0
+    for k in range(n):
+      gas = k >= 300
+      v += (2.2 * 3.6 * 0.01) if gas else 0.0
+      s.step(v=v * KPH, tq=float(r.uniform(-15.0, 15.0)), wheel=float(wheel[k]), cmd=float(cmd[k]), a_ego=2.2 if gas else 0.0,
+             gas=gas, pressed=press_at <= k < press_at + plen, lat_active=True, cruise_enabled=True, lane_prob_min=1.0)
+      m = s.lkas_alt()
+      rows.append((int(m["LKAS_ANGLE_ACTIVE"]), float(m["ADAS_ACIAnglTqRedcGainVal"]), bool(getattr(s.cc, "ay_lifted", False))))
+  return rows
+
+
+@pytest.mark.parametrize("step", [1.0, -1.0])
+def test_lift_never_steps_the_gain_up_faster_than_the_build(step):
+  # when a blocker of the lift clears (here the Phase 104 lead after an armed press), the message climbs back from the
+  # build's gain at the gain path's rise cap; it never jumps to the kept path's gain in one frame
+  on, off = _press_step_run(True, step=step), _press_step_run(False, step=step)
+  assert any(r[2] for r in on[700:760])                       # the lift is back after the blocker
+  rise = P.ACIGAIN_RATE_UP_CAP_V[0] + 0.004 + 1e-9
+  for k in range(1, len(on)):
+    if on[k][0] == 2 and on[k - 1][0] == 2:
+      up_on, up_off = on[k][1] - on[k - 1][1], off[k][1] - off[k - 1][1]
+      assert up_on <= max(rise, up_off), (k, on[k - 1][1], on[k][1])

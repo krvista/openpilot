@@ -299,8 +299,14 @@ def test_composes_as_the_final_min():
   # nothing between the freeze and the message changes the gain (Phase 151, later: with RAIN_POSTFILTER the freeze runs
   # on the normal path's gain and its result is one more min - 'gain_tx = _g_norm' - before the store; review round 2:
   # then the rain hold ratchet on the real output, also only a min - _rain_hold_ratchet)
-  assert s[i_hold:i_send].count("gain_tx =") == 3 and "gain_tx = _g_norm" in s[i_hold:i_store]
+  # Phase 176 (later): the accel-yield lift after the store is the fourth; it is refused while the freeze holds (hcf_cap /
+  # hcf_on are in its block list), so the freeze stays the last limit wherever it is engaged
+  assert s[i_hold:i_send].count("gain_tx =") == 4 and "gain_tx = _g_norm" in s[i_hold:i_store]
   assert "gain_tx = self._rain_hold_ratchet(gain_tx," in s[i_hold:i_store]
+  i_lift = s.index("gain_tx = self._ay_lift(")
+  assert s.index("self.mzc_gain_sent = gain_tx") < i_lift < i_send
+  lift = s[s.index("def _ay_lift("):s.index("def _ey_step(")]
+  assert "'hcf_cap'" in lift and "'hcf_on'" in lift
 
 
 def test_clones_run_without_the_freeze():

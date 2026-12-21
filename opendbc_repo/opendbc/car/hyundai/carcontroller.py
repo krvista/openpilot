@@ -878,6 +878,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ay_hand_age = 0          # Phase 176: frames since the last hand frame
     self.ay_sh = None             # Phase 176: the kept path's gain state while it runs (None = equal to the build's)
     self.ay_lifted = False        # Phase 176: the message carried the kept path's gain this frame
+    self.ay_msg_last = None       # Phase 176: the message gain of the last active frame (the lift's rise limit)
     self.rain_active = False
     self.rain_w = 0.0
     # Phase 133: rain-scaled climb limit on the message gain (values.py RAIN_CLIMB_SCALE)
@@ -1587,6 +1588,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if min(caps) < 1.0 - 1e-9:
       return gain_tx
     g = min(1.0, self.ay_sh[0])
+    # a lift never raises the message faster than the gain path's own rise cap (37a, on the 0.004 grid) from the last
+    # message: when a blocker above clears, the message climbs back from the build's gain instead of jumping to the kept
+    # path's (integration review: up to +0.5 in one frame after an armed fast-return lead or a cap released)
+    if self.ay_msg_last is None:
+      return gain_tx
+    g = min(g, max(gain_tx, math.floor((self.ay_msg_last + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004))
     if g > gain_tx + 1e-9:
       self.ay_lifted = True
       self.steer_debug_flags &= ~SF_ACCEL_YIELD
@@ -4702,7 +4709,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _cc_gain, _cc_resync = gain_tx, self.mzc_resync   # (read before the shift's step lowers / clears them)
     gain_tx, bus_tx = self._mdps_zero_comp(CS, gain_tx, wire_tx, steer_angle_safe, _mz_s2, _gov_can, fr_grip, _tqa,
                                            bool(ccnc_lka_alt and wire_active and effective_lat_active))
-    # Phase 162 (values.py CMD_CATCHUP): the trend catch-up step (only the Phase 172 envelope step follows). Everything above is the build with
+    # Phase 162 (values.py CMD_CATCHUP): the trend catch-up step (then only the Phase 176 gain lift and the Phase 172 envelope
+    # step). Everything above is the build with
     # the switch off, so a hard hand frame carries at most that build's gain and gain x |bus - wheel|.
     gain_tx, bus_tx = self._cmd_catchup_bus(CS, _cc_gain, wire_tx, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can,
                                             fr_grip, _tqa, bool(ccnc_lka_alt and wire_active and effective_lat_active),
@@ -4714,6 +4722,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # frame) sends the build's message exactly.
     if CarControllerParams.ACCEL_YIELD_CURVE_KEEP:
       gain_tx = self._ay_lift(gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active))
+      self.ay_msg_last = gain_tx if (gain_tx is not None and ccnc_lka_alt and wire_active and effective_lat_active) else None
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))
       self.wire_tx_hist.append(float(_wire_norm))               # Phase 106: the relay check accepts either history
