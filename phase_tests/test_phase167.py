@@ -473,7 +473,7 @@ def test_flip_turn_exit_soft_exempt():
 # it sent: cc_wire_last_c / cc_bus_last_c / cc_gain_cap, and the Phase 172 last bus step: txl_). Everything else must be
 # HOD-blind.
 HOD_STATE_ALLOWED = ("hcf_", "rpf_", "mzc_", "aci_gain_wire", "rain_lim_", "cc_wire_last_c", "cc_bus_last_c", "cc_gain_cap",
-                     "txl_")
+                     "txl_", "ay_msg_last")   # (ay_msg_last: Phase 176's record of the message gain sent)
 
 
 def _hod_run(sc, hod, wiper=True, state=False, sites=False):
