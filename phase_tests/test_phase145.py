@@ -150,7 +150,8 @@ def test_constants():
   assert P.DRIVER_PRESSED_RAW_NM == 250.0 and P.FAST_RETURN_NM == 120.0
 
 
-def test_kill_switches_are_head_bit_for_bit():
+def test_kill_switches_are_head_bit_for_bit(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(**KILL):
     assert _trace() == HEAD_DIGEST
   with cfg(**KILL, FAST_RETURN_ARM_LAT_ONLY=False):

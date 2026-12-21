@@ -27,7 +27,8 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
 
 
-def test_kill_switch():
+def test_kill_switch(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(**P153_KILL):
     with cfg(MDPS_ZERO_COMP=False):
       assert _trace_mz() == P153_MZ_DIGEST         # the kill = the previous build exactly

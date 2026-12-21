@@ -78,12 +78,24 @@ def test_no_one_frame_gain_collapse_on_a_hold_torque_spike(add):
 
 @pytest.mark.parametrize("add", [0.8, -0.8, 0.3])
 def test_wire_toward_the_wheel_only_and_never_past_it(add):
-  r = run(add, tq=lambda i: 200.0 if 200 <= i < 260 else 10.0, wheel=np.full(420, 3.5))   # a hand holding 3.5 deg
+  def hold():
+    return run(add, tq=lambda i: 200.0 if 200 <= i < 260 else 10.0, wheel=np.full(420, 3.5))   # a hand holding 3.5 deg
+  r = hold()
   hand = r[:, 3] > 0
   wire, wheel, norm = r[:, 0], r[:, 2], r[:, 4]
   assert np.all((wire - wheel) * (norm - wheel) >= -1e-9)                                 # never past the wheel
-  assert np.all(np.abs(wire - wheel) <= np.abs(norm - wheel) + 1e-9)                      # never further away
+  assert np.all(np.abs(wire - wheel)[hand] <= np.abs(norm - wheel)[hand] + 1e-9)          # hand frames: never further away
+  # the other frames (raw 10 Nm here): the message may carry the Phase 162 trend step (values.py CMD_CATCHUP: one 0.1-deg
+  # grid step on the bus angle, hands off) - at most that one step further, and nothing further with its kill
+  assert np.all(np.abs(wire - wheel) <= np.abs(norm - wheel) + 0.1 + 1e-9)
   assert np.any(hand & (np.abs(wire - norm) > 0.05))
+  prev = P.CMD_CATCHUP
+  P.CMD_CATCHUP = False
+  try:
+    k = hold()
+  finally:
+    P.CMD_CATCHUP = prev
+  assert np.all(np.abs(k[:, 0] - k[:, 2]) <= np.abs(k[:, 4] - k[:, 2]) + 1e-9)            # the build before: never further away
 
 
 @pytest.mark.parametrize("add", [0.8, -0.8, 0.3])

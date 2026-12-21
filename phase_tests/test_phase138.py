@@ -217,6 +217,7 @@ def test_cc1_1_clear_runs_after_regrab_restart():
 
 
 def test_cc1_1_kill_switch_restores_head(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   s = _press_lat_off()
   assert not s.cc.fr_episode and not s.cc.mh_armed and s.cc.fr_restarts == 0
   monkeypatch.setattr(P, "FAST_RETURN_ARM_LAT_ONLY", False)

@@ -327,6 +327,8 @@ RAIN_SLIP_GUARD = True
 # (below) is then exactly inert (the shadow equals the integral).
 LANE_CENTER_I_CAP_FREE = 0.30e-3
 LANE_CENTER_I_CAP_WIDEN = False   # Phase 156: off with the wire compensation on (controlsd = HEAD; t216 chain check)
+# (Phase 162: carStateSP.mdpsZeroBusDeg is bus angle - wire in total, i.e. it also carries the +-0.1 deg trend catch-up
+#  step. Before this switch is ever turned on, take that step out of the value _lcb_free_bounds reads.)
 # Review r1: LANE_CENTER_I_FF_B DEFAULT OFF. Under a hand the integral's output is HEAD's (LANE_CENTER_I_HAND_HEAD below),
 # but the request it adds hands off (~1 deg of wheel on e5) is still on the wire when a hand arrives - the car controller
 # chases HEAD's request at the governor rate, and nothing there knows the feed-forward part to take it off at once. The

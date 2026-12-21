@@ -139,12 +139,14 @@ def test_constants():
   assert ccmod.GF_HOLD_FREEZE == 1 << 4
 
 
-def test_soft_off_is_phase148_bit_for_bit():
+def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   assert _SOFT_DEFAULT is True                     # Phase 150 default (test_phase150)
   assert _trace() == P148_DIGEST                   # HOLD_CLIMB_SOFT = False (this file's fixture) = Phase 148 exactly
 
 
-def test_kill_switch_is_head_bit_for_bit():
+def test_kill_switch_is_head_bit_for_bit(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(HOLD_CLIMB_FREEZE=False):
     assert _trace() == HEAD_DIGEST
   assert _trace() != HEAD_DIGEST   # the switch acts in the digest scenarios
@@ -182,9 +184,10 @@ def test_release_below_120_climbs_back_then_identical():
   assert (np.diff(g[rel:rel + 30]) <= 0.04 + 1e-6).all()
 
 
-def test_release_ramp_switch():
+def test_release_ramp_switch(monkeypatch):
   """HOLD_CLIMB_RELEASE_RAMP (owner decision, §180 1): True = the climb-back after a let-go (hands-off frames below
   HEAD for a short tail, no gain step); False = the cap is dropped on the let-go frame (hands-off frames = HEAD)"""
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   assert P.HOLD_CLIMB_RELEASE_RAMP is True
   sc = hold_sc(tq=-160.0, length=300)   # HEAD holds 1.0 through this hold, the freeze 0.3
   with cfg(HOLD_CLIMB_FREEZE=False):

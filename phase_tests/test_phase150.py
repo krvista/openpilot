@@ -68,7 +68,8 @@ def test_constants():
   assert 'hcf_ret' in ccmod._P148_HCF
 
 
-def test_kill_switches():
+def test_kill_switches(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(HOLD_CLIMB_FREEZE=False):
     assert _trace() == HEAD_DIGEST                   # Phase 147
   with cfg(HOLD_CLIMB_SOFT=False):

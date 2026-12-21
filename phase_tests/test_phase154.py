@@ -101,7 +101,8 @@ def test_constants():
   assert (cc.hcf_low, cc.hcf_floor, cc.hcf_since, cc.hcf_rg, cc.hcf_sgn) == (0, None, 0, None, 0.0)
 
 
-def test_kill_switches():
+def test_kill_switches(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(**P153_KILL):
     assert _trace() == P153_DIGEST                   # all four = Phase 153
   with cfg(HOLD_CLIMB_RATCHET=False):

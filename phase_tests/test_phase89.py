@@ -202,6 +202,7 @@ GOLDEN_CTL_SAMPLES = [
 
 
 def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   monkeypatch.setattr(P, "LFA_HANDOFF", False)                       # Phase 96 (later) pulses the LFA button below 20 km/h
   monkeypatch.setattr(P, "ACIGAIN_PRESS_RATE_DN", 0.0)                # Phase 97 (later) lowers the gain under its press
   monkeypatch.setattr(P, "CMD_HYSTERESIS_SPEEDS_MS", np.array([7.0, 12.0]))   # Phase 100 (later) narrows the band >= 70 km/h

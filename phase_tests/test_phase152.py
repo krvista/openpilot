@@ -84,7 +84,8 @@ def test_constants():
   assert Sim().cc.hcf_flat is None
 
 
-def test_kill_switches():
+def test_kill_switches(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(HOLD_CLIMB_SOFT_FLAT=False):
     assert _trace() == P150_DIGEST                   # Phase 150
   with cfg(HOLD_CLIMB_SOFT=False):

@@ -134,7 +134,8 @@ def test_constants():
   assert (cd.LANE_CENTER_I_HOLD_GAP_S, cd.LANE_CENTER_I_HOLD_MIN_KPH) == (10.0, 30.0)
 
 
-def test_kill_is_head():
+def test_kill_is_head(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   # (integrated with Phase 154: its digests are of Phase 153, so they are checked with the Phase 154 kills; Phase 154's
   # own tests check its digest). Phase 156: shipped ON; the kill MDPS_ZERO_COMP = False = Phase 153 / 154.
   from phase_tests.test_phase153 import P153_KILL

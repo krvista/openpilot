@@ -216,6 +216,70 @@ class CarControllerParams:
   # Kill: SPEEDS [7.0, 12.0], V [0.50, 0.15].
   CMD_HYSTERESIS_SPEEDS_MS = np.array([7.0, 12.0, 19.44, 22.22])
   CMD_HYSTERESIS_V         = np.array([0.50, 0.15, 0.15, 0.10])
+  # Phase 162 (report §199): 추세 따라잡기 - 버스 각도에 0.1 deg 한 칸.
+  # 위 밴드(Phase 12b / 32 / 100)는 조향 중심의 불감대가 아니라 "마지막으로 보낸 값" 둘레의 백래시다. 요청이 한 방향으로
+  # 계속 움직이면 보낸 값은 요청보다 밴드 폭만큼 뒤에서 따라간다(지연 = 밴드 폭 / 요청 속도). 직선에서는 이 뒤처짐이
+  # 계획 흔들림을 걸러 주지만 코너 진입 / 탈출에서는 그만큼 늦다.
+  # 밴드 상태(cmd_hyst)와 그 뒤의 제어 사슬 전체(평활, 손 간격 상한, LFA 밴드, 속도 제한, TX governor, 모든 이득 경로)는
+  # 그대로 둔다. 밴드 출력이 한 방향으로 CMD_CATCHUP_D0_DEG 넘게, 그 방향이 된 지 CMD_CATCHUP_MIN_FRAMES (0.3 s) 넘게
+  # 움직였으면 "확인된 추세"로 보고 앞섬 cmd_lead (deg) 를 CMD_CATCHUP_UP_DPS 로 키운다(목표 = CMD_CATCHUP_KAPPA x
+  # (움직인 거리 - D0), 밴드 폭까지). 밴드 출력이 방향을 바꾸면 거리와 목표가 0 으로 돌아가고 CMD_CATCHUP_DOWN_DPS 로
+  # 내려온다 -> 0.3 s 안에 방향을 바꾸는 흔들림(약 1.7 Hz 이상)과 반 주기에 밴드 출력이 D0 보다 적게 움직이는 흔들림
+  # (1 Hz 면 약 +-0.2 deg 이하)은 지금처럼 밴드가 흡수한다. 그보다 느리고 큰 흔들림(1 Hz +-0.5 deg, 0.5 Hz +-0.4 deg 등)은
+  # 반 주기 끝마다 추세로 확인되어 한 칸이 얹힌다: 보낸 각도의 폭이 요청의 폭까지(최대 +0.2 deg) 커지고, 1 Hz 에서는
+  # 위상이 4-9 ms 늦고 0.7 Hz 아래에서는 4-53 ms 빠르다(test_phase162 가 고정, 보고서 §199-6).
+  # |cmd_lead| >= CMD_CATCHUP_Q_ON_DEG 이면 메시지의 버스 각도만 추세 방향으로 0.1 deg 한 칸 옮긴다(q = -1 / 0 / +1).
+  # 사슬이 끝난 뒤, MDPS 영점 보정(_mdps_zero_comp) 다음의 마지막 단계다: 그 앞까지는 스위치를 끈 빌드와 프레임마다
+  # 같은 계산이므로 "끈 빌드가 보냈을 이득과 버스 각도"가 그 자리에 있고, 한 칸은 그 위에만 얹힌다.
+  #  - 속도: CMD_CATCHUP_SPEEDS_MS[0] (45 km/h) 아래는 0, [1] (50.4 km/h) 부터 전부 -> 저속은 그대로.
+  #  - 중심 영역: 밴드 출력 각도를 횡가속으로 환산해 CMD_CATCHUP_CENTRE_ALAT[0] 아래는 0, [1] 위는 전부(m/s2).
+  #    손 뗀 직선의 p95 0.16-0.21, p99 0.23-0.29 -> 직선의 중심 영역은 오늘과 같다.
+  #  - 손(약): 원시 |토크| >= CMD_CATCHUP_SOFT_NM, EPS 누름 플래그, driver_pressed -> 목표 0, 그 뒤
+  #    CMD_CATCHUP_QUIET_FRAMES (0.3 s) 조용해야 다시 허용. 원시 토크가 그보다 낮은 얹은 손(60-90 Nm 포함)은 손으로
+  #    보지 않는다: 그 프레임에는 한 칸이 버스에 있고 이득 x |버스 - 휠| 이 끈 빌드보다 최대 0.1 deg x 이득 클 수 있다.
+  #  - 손(강): 원시 |토크| >= CMD_CATCHUP_HARD_NM (FAST_RETURN_NM 120 보다 낮게: 엄격 프레임은 빠짐없이 여기에 든다),
+  #    EPS 누름 플래그, driver_pressed -> 그 프레임에 q 를 "휠 쪽으로만, 휠을 지나치지 않게"(steeringAngleDeg 와
+  #    STEERING_ANGLE_2 둘 다) 범위로 넣는다. panda 창 때문에 그 프레임에 못 빼면 메시지 이득을 힘 비율만큼 내린다
+  #    -> 엄격 프레임의 이득과 이득 x |버스 - 휠| 은 스위치를 끈 빌드보다 크지 않다. 누름 임계(350 / 280 / 5)와 HOD 는
+  #    쓰지 않는다.
+  #  - 깜빡이 / 차선 변경 유지(Phase 112), 비 모드, 순정 LFA 추종 밴드, STEERING_ANGLE_2 없음, 거부된 에코,
+  #    governor 재동기: 목표 0 (다시 0 에서 시작). 수동 프레임: q = 0.
+  #  - 한 프레임 이동: 한 칸을 얹거나 뺄 때 '송신 각도 + 한 칸' 은 한 프레임에 송신 각도 자체가 움직인 만큼(또는
+  #    0.1 deg)보다 더 움직이지 않는다. 손(강) 프레임에 그 때문에 못 빼면 위의 이득 내림이 맡고, 내린 이득은 37a 상승
+  #    한도로 돌아온다.
+  #  - 조용히 빼기(CMD_CATCHUP_HOLD_FRAMES): 송신 각도가 서 있는 프레임에 한 칸을 빼면 버스 각도가 방금 움직인 방향의
+  #    반대로 0.1 deg 물러난다(끈 빌드에는 없는 방향 바뀜; 추세가 이어지면 두 번). 그래서 밴드 출력이 아직 한 칸과 같은
+  #    방향을 가리키는데 앞섬만 사라진 경우(손(약), 조용한 시간, 앞섬이 줄어듦)에는, 손(강)도 위 조건(깜빡이 등)도
+  #    아니고 중심 영역 밖(가중 1)이면, 송신 각도가 한 칸의 방향으로 스스로 움직이는 프레임(버스 각도는 그대로 =
+  #    흡수)이나 송신 각도가 반대로 돈 다음 프레임(가던 방향으로 빠짐)까지 기다린다. 최대 HOLD_FRAMES (0.3 s)
+  #    - 다만 손(강) 프레임이 핸들 쪽 한 칸을 그대로 두면 셈이 다시 시작되어, 간헐적으로 누르는 동안에는 더 남을 수
+  #    있다(그 한 칸은 핸들 쪽이라 힘은 끈 빌드 이하).
+  #    밴드 출력이 스스로 방향을 바꾼 경우(요청이 돌아섬)는 기다리지 않는다: 한 칸이 송신 각도보다 먼저 물러난다
+  #    (기다리게 하면 코너 안 1 Hz 수정이 1-2 ms 늦어졌다). 손(강) 프레임도 기다리지 않는다(그 프레임에 범위로).
+  #    손(약, 90-115 Nm)은 기다린다: 한 칸이 최대 0.3 s 더 남을 수 있다.
+  #  - MDPS 영점 보정과 함께: 한 칸의 판단은 영점 보정을 읽지 않는다(송신 각도 기준 = 영점 보정을 끈 빌드가 보내는
+  #    값). 버스에서 합칠 때 영점 보정이 손으로 센 프레임(원시 MDPS_ZERO_COMP_HAND_NM 이상, 디바운스 뒤)은 한 칸이
+  #    보정된 버스 각도를 휠 너머로 넘기지 않고, 이득 x |버스 - 휠| 이 송신 각도 기준(영점 보정이 없을 때의 값)을
+  #    넘지 않게 이득을 내린다. 영점 보정을 끈 빌드가 자기 이득 내림에서 돌아오는 중인 프레임은 이 기준이 그 빌드보다
+  #    조금 높다: 무작위 시험에서 손 프레임 43,727 가운데 6, 최대 +0.008 deg x 이득. 엄격 프레임의 '끈 빌드 이하' 와는
+  #    별개다(그쪽은 예외가 없다).
+  #  - 거부된 에코는 판다가 기준 각도를 측정 각도로 되돌렸다는 뜻으로 읽는다(트리의 규약): 한 칸은 0 에서 다시 시작하고
+  #    창은 STEERING_ANGLE_2 에서 잡는다.
+  #  - Phase 145 클론은 이 단계를 돌리지 않는다.
+  # Kill: CMD_CATCHUP = False (Phase 168 빌드와 메시지 / 제어기 상태가 프레임마다 같다).
+  CMD_CATCHUP              = True
+  CMD_CATCHUP_D0_DEG       = 0.3            # 밴드 출력이 한 방향으로 이만큼 움직인 뒤부터(밴드 폭의 2-3 배)
+  CMD_CATCHUP_MIN_FRAMES   = 30             # 같은 방향 0.3 s: 그 안에 방향을 바꾸는 흔들림(약 1.7 Hz 이상)을 거른다
+  CMD_CATCHUP_KAPPA        = 1.0            # 앞섬 = D0 를 넘은 거리, 밴드 폭까지
+  CMD_CATCHUP_UP_DPS       = 1.0            # deg/s (5.0: 1 ms 빠르고 코너 안 1-5 Hz RMS +1-2 %)
+  CMD_CATCHUP_DOWN_DPS     = 2.0            # deg/s: 밴드 출력이 되돌면 50-75 ms 안에 0
+  CMD_CATCHUP_SPEEDS_MS    = (12.5, 14.0)   # 45 km/h 아래 0, 50.4 km/h 부터 전부
+  CMD_CATCHUP_CENTRE_ALAT  = (0.15, 0.35)   # m/s2 (밴드 출력 각도의 횡가속 환산)
+  CMD_CATCHUP_SOFT_NM      = 90.0           # 원시 |토크|: 목표 0 (60 으로 낮추면 효과가 절반)
+  CMD_CATCHUP_QUIET_FRAMES = 30             # 손(약 / 강)이 끝난 뒤 0.3 s
+  CMD_CATCHUP_HARD_NM      = 115.0          # 원시 |토크|: 그 프레임에 휠 쪽 범위로 (FAST_RETURN_NM 보다 낮아야 한다)
+  CMD_CATCHUP_Q_ON_DEG     = 0.05           # 격자 반 칸
+  CMD_CATCHUP_HOLD_FRAMES  = 30             # 조용히 빼기: 송신 각도가 흡수하거나 돌 때까지 기다리는 최대 프레임 (0 = 바로 뺀다)
   # Phase 33: blindspot-gated large-correction softening. A pending swing
   # of >= BLIND_CORR_ERR_DEG toward a side whose BSM radar reports occupied
   # (held BLIND_HOLD_FRAMES past the last active frame) recovers at the
@@ -1857,6 +1921,12 @@ class CarControllerParams:
     # Default for most HKG
     else:
       self.STEER_MAX = 384
+
+
+# Phase 162: every strict hand frame (raw |torque| >= FAST_RETURN_NM) must be a hard frame of the catch-up step,
+# and the soft range starts at or below the hard one
+assert CarControllerParams.CMD_CATCHUP_HARD_NM < CarControllerParams.FAST_RETURN_NM
+assert CarControllerParams.CMD_CATCHUP_SOFT_NM <= CarControllerParams.CMD_CATCHUP_HARD_NM
 
 
 class HyundaiSafetyFlags(IntFlag):

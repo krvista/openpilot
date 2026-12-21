@@ -23,7 +23,9 @@ LKAS_ALT (0x110) frame. Tests only - no product code.
              frames of its scenarios (a run compared with itself says nothing).
   rain     : rain gain above dry only on frames where the dry run is under the zero-offset shift's lag cut, by at most
              RAIN_OVER_DRY_MAX; never with MDPS_ZERO_COMP = False. The same runs are the shift against its kill where
-             a hand meets a learned offset (the force cut of a hand frame the panda window cannot clear).
+             a hand meets a learned offset (the force cut of a hand frame the panda window cannot clear). The dry
+             reference is the dry path without the Phase 162 step (a dry-only step on the bus angle: the rain run is
+             the same with and without it; the dry run with it is at or below the dry run without it).
   leak     : after LEAK_OFF_FRAMES of lateral-off the controller equals a fresh one except LEAK_ALLOWED.
 
 Default: 5 seeds x 2400 frames against the panda, the kills on one of them (about 20 s on an idle machine).
@@ -70,6 +72,7 @@ KILLS = {
   "RAIN_SLIP_HOLD": dict(RAIN_SLIP_HOLD=False),
   "RAIN_HOLD_RATCHET": dict(RAIN_HOLD_RATCHET=False),
   "VM_REJECT_ANCHOR": dict(VM_REJECT_ANCHOR=False),
+  "CMD_CATCHUP": dict(CMD_CATCHUP=False),            # Phase 162 (the trend catch-up step on the bus angle)
 }
 FORCE_TOL = 0.004 * 0.05 + 1e-6    # one gain step x half a CAN unit of the bus angle (deg x gain)
 RAIN_OVER_DRY_MAX = 0.06           # measured 0.052 (the normal press floor against the lag-cut dry gain)
@@ -433,7 +436,8 @@ def _strict_not_above(s, k, tag):
 # kills that change frames of the scenarios below, i.e. where the differential is a statement and not a run compared
 # with itself (checked). VM_REJECT_ANCHOR is not among them: no physical scenario reaches the VM-reject passive (it has
 # its own directed test, test_phase140), so its row only says the kill adds nothing on these scenarios.
-KILL_LIVE = ("MDPS_ZERO_COMP", "HOLD_CLIMB_FREEZE", "EARLY_YIELD", "CURVE_YIELD", "RAIN_SLIP_HOLD", "RAIN_HOLD_RATCHET")
+KILL_LIVE = ("MDPS_ZERO_COMP", "HOLD_CLIMB_FREEZE", "EARLY_YIELD", "CURVE_YIELD", "RAIN_SLIP_HOLD", "RAIN_HOLD_RATCHET",
+             "CMD_CATCHUP")
 
 
 def _slip_hold_scene(sign):
@@ -455,8 +459,11 @@ def _changed(s, k):
 @pytest.mark.parametrize("name", list(KILLS))
 def test_strict_frames_not_above_the_kill(base, shipped, name):
   both_n = changed = 0
-  for seed in KILL_SEEDS:
-    sc, s = base[seed][0], shipped[seed]
+  # (Phase 162's step is dry-only and the default kill seed is a rain scenario: the highway and city seeds as well)
+  seeds = tuple(dict.fromkeys(KILL_SEEDS + (14, 9))) if name == "CMD_CATCHUP" else KILL_SEEDS
+  for seed in seeds:
+    sc = base[seed][0]
+    s = shipped[seed] if seed in shipped else run(sc, wheel=base[seed][1]["wheel"])
     with cfg(**KILLS[name]):
       k = run(sc, wheel=s["wheel"])
     both_n += _strict_not_above(s, k, (name, seed))
@@ -527,18 +534,27 @@ def test_rain_above_dry_only_under_the_dry_lag_cut():
   both_n = flag_n = kill_n = 0
   for seed in RAIN_SEEDS:
     sc = _lag_hand(seed)
-    r, d, both = _rain_pair(sc)
-    over = both & (r["gain"] > d["gain"] + 1e-9)
-    flag = (d["mzf"] & ccmod.MZF_HAND) != 0
-    # rain above dry: only where the dry run carries the shift's hand / lag flag, and by a bounded amount
-    assert not (over & ~flag).any(), seed
-    assert not over.any() or float((r["gain"] - d["gain"])[over].max()) <= RAIN_OVER_DRY_MAX, seed
-    with cfg(MDPS_ZERO_COMP=False):
-      r0, d0, both0 = _rain_pair(sc)
-    assert not (both0 & (r0["gain"] > d0["gain"] + 1e-9)).any(), seed
-    # the same four runs are the shift against its kill where a hand meets a learned offset (the lag cut the seeded
-    # scenarios of the kill differential above hardly reach): each run at or below its own no-shift build
-    kill_n += _strict_not_above(r, r0, ("rain", seed)) + _strict_not_above(d, d0, ("dry", seed))
+    # Phase 162: the trend catch-up step is a dry-only step on the bus angle (its own gain cut can be deep: a dry run
+    # with it is no reference for the rain stage). The rain path never carries it - in rain mode the run is the same
+    # with and without it - and the comparison below is against the dry path without it.
+    r_on = run(sc, wheel=sc["wheel_ol"])
+    with cfg(CMD_CATCHUP=False):
+      r, d, both = _rain_pair(sc)
+      # (rain mode is on from the 5 s wiper debounce: the runs are compared from frame 600)
+      assert all(np.array_equal(r_on[key][600:], r[key][600:]) for key in ("act", "des", "gain")), seed
+      over = both & (r["gain"] > d["gain"] + 1e-9)
+      flag = (d["mzf"] & ccmod.MZF_HAND) != 0
+      # rain above dry: only where the dry run carries the shift's hand / lag flag, and by a bounded amount
+      assert not (over & ~flag).any(), seed
+      assert not over.any() or float((r["gain"] - d["gain"])[over].max()) <= RAIN_OVER_DRY_MAX, seed
+      with cfg(MDPS_ZERO_COMP=False):
+        r0, d0, both0 = _rain_pair(sc)
+      assert not (both0 & (r0["gain"] > d0["gain"] + 1e-9)).any(), seed
+      # the same four runs are the shift against its kill where a hand meets a learned offset (the lag cut the seeded
+      # scenarios of the kill differential above hardly reach): each run at or below its own no-shift build
+      kill_n += _strict_not_above(r, r0, ("rain", seed)) + _strict_not_above(d, d0, ("dry", seed))
+    # ... and the dry run WITH the step is at or below the dry run without it on strict frames (the step's own rule)
+    kill_n += _strict_not_above(run(dict(sc, wm=np.zeros(sc["n"], int)), wheel=sc["wheel_ol"]), d, ("dry step", seed))
     both_n += int(both.sum()); flag_n += int((both & flag).sum())
   # (totals, not per seed: single seeds of the long mode have under 100 strict frames)
   assert both_n > 300 and flag_n > 5 and kill_n > 600, (both_n, flag_n, kill_n)

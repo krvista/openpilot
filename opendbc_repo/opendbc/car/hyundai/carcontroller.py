@@ -206,6 +206,11 @@ _P148_HCF = frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound'
 # reads it, so a clone - which never runs the shift - needs none of it).
 _P155_MZC = frozenset(('mzc_bus_c', 'mzc_bus_last_c', 'mzc_quiet', 'mzc_step_age', 'mzc_gain_cap',
                        'mzc_active', 'mzc_hand', 'mzc_lag', 'mzc_resync', 'mzc_gain_sent', 'mzc_tq_run'))
+# Phase 162: the trend catch-up's own state (the trend detector reads the band output only and nothing reads it back;
+# the step is a post-step on the message only). A clone never runs either, so the convergence check skips them (with the
+# kill they never change).
+_P162_CC = frozenset(('cmd_lead', 'cmd_trend_dir', 'cmd_trend_deg', 'cmd_trend_frames', 'cmd_lead_quiet', 'cmd_trend_w',
+                      'cc_qw', 'cc_wire_last_c', 'cc_q', 'cc_bus_last_c', 'cc_gain_cap', 'cc_hold', 'cc_active', 'cc_lag'))
 # Phase 172: the last bus step's own state (values.py TX_ENVELOPE_PASSIVE; after the shift, so a clone never runs it).
 _P172_TXL = frozenset(('txl_passive', 'txl_ref_c', 'txl_meas_c', 'txl_v_blk', 'txl_v_prev', 'txl_v_n', 'txl_v_last'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
@@ -234,6 +239,7 @@ GF_RAIN_GAIN  = 1 << 7   # Phase 151: the Phase 133 rain gain limit bound this f
 # kept out of steerGuardFlags (Phase 151 uses its bits 5-7).
 MZF_ACTIVE    = 1 << 0   # Phase 155: the bus angle carries an MDPS zero-offset shift this frame (values.py MDPS_ZERO_COMP)
 MZF_HAND      = 1 << 1   # Phase 155: a hand cut the shift back toward the wheel, or lowered the message gain, this frame
+#                          (Phase 162: also when the trend catch-up step lowered the message gain under a hand)
 
 
 # Phase 72 telemetry (card.py -> carStateSP.gatewayFlags): what the vehicle's ADAS controller is doing with our request
@@ -608,6 +614,22 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.traffic_following = False
     # Phase 12b (P2): desired-angle hysteresis (backlash) filter state.
     self.cmd_hyst = 0.0
+    # Phase 162 (values.py CMD_CATCHUP): trend catch-up. The trend of the band output above (cmd_hyst itself is never
+    # changed by it) and the 0.1-deg step it puts on the bus angle as the last post-step on the message.
+    self.cmd_lead = 0.0           # the lead the trend asks for (deg, signed; never added to the request)
+    self.cmd_trend_dir = 0        # direction of the band output's last move (-1 / 0 / +1)
+    self.cmd_trend_deg = 0.0      # how far it has moved in that direction
+    self.cmd_trend_frames = 0     # frames since it took that direction
+    self.cmd_lead_quiet = 0       # frames without a hand (soft or hard), up to CMD_CATCHUP_QUIET_FRAMES
+    self.cmd_trend_w = 0.0        # the speed x centre-region weight of the last band frame (0..1)
+    self.cc_hold = 0              # frames a step that should come off has waited for the wire to absorb it
+    self.cc_qw = 0                # the step in the wire frame last frame (CAN units: -1 / 0 / +1; no zero-offset shift read)
+    self.cc_wire_last_c = None    # wire + that step last frame (CAN units)
+    self.cc_q = 0                 # the step really on the bus last frame (= cc_qw unless a hand / the window with a shift)
+    self.cc_bus_last_c = None     # the bus angle sent last frame with the step (CAN units; the panda's reference)
+    self.cc_gain_cap = None       # the message gain after a hand frame the window could not clear (climbs back)
+    self.cc_active = False        # telemetry: a step is on the bus this frame
+    self.cc_lag = False           # telemetry: a hard hand frame the panda window could not clear (gain lowered)
     # Phase 13a: low-speed scenario gate state.
     self.in_low_speed_zone = False
     # Phase 18: creep-zone latch (10/12 km/h hysteresis).
@@ -1736,8 +1758,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     return bool(CarControllerParams.MDPS_ZERO_COMP and is_ccnc_angle_platform(self.CP.flags))
 
   def mdps_zero_bus_deg(self) -> float:
-    """Phase 155 review r1: the shift on the bus at the last step (deg; card.py -> carStateSP.mdpsZeroBusDeg)."""
-    return self.mzc_bus_c / 10.0 if self.mdps_zero_comp_on() else 0.0
+    """Phase 155 review r1: the shift on the bus at the last step (deg; card.py -> carStateSP.mdpsZeroBusDeg).
+    Phase 162: bus angle - wire in total, i.e. with the trend catch-up step (cc_q; 0 with its kill)."""
+    return ((self.mzc_bus_c if self.mdps_zero_comp_on() else 0) + self.cc_q) / 10.0
 
   def _mdps_zero_comp(self, CS, gain_tx, wire_tx: float, wheel: float, s2, gov_can, grip: bool, tqa: float,
                       active: bool):
@@ -1898,14 +1921,243 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       return gain_tx, wire_tx
     return gain_tx, bus_c / 10.0
 
+  def _cmd_catchup(self, d_band: float, hyst: float, v_ego: float, raw_tq: float, pressed: bool) -> None:
+    """Phase 162 (values.py CMD_CATCHUP): the trend of the band output and the lead it asks for (self.cmd_lead, deg).
+    d_band = this frame's move of the band output cmd_hyst, hyst = this frame's band width. The band state is only read.
+    A trend = the band output has moved more than CMD_CATCHUP_D0_DEG one way and has held that direction for
+    CMD_CATCHUP_MIN_FRAMES; a move the other way restarts both. The lead goes to KAPPA x (distance - D0), at most the
+    band width, weighted by speed and by the lateral acceleration the band output stands for (0 in the centre region),
+    at CMD_CATCHUP_UP_DPS, and back down at CMD_CATCHUP_DOWN_DPS. A hand (raw |torque| >= CMD_CATCHUP_SOFT_NM, EPS
+    flag, driver_pressed): target 0 until CMD_CATCHUP_QUIET_FRAMES without one."""
+    P = CarControllerParams
+    if d_band > 0.0:
+      if self.cmd_trend_dir != 1:
+        self.cmd_trend_dir, self.cmd_trend_deg, self.cmd_trend_frames = 1, 0.0, 0
+      self.cmd_trend_deg = min(self.cmd_trend_deg + d_band, 1e3)
+    elif d_band < 0.0:
+      if self.cmd_trend_dir != -1:
+        self.cmd_trend_dir, self.cmd_trend_deg, self.cmd_trend_frames = -1, 0.0, 0
+      self.cmd_trend_deg = min(self.cmd_trend_deg - d_band, 1e3)
+    self.cmd_trend_frames = min(self.cmd_trend_frames + 1, 100000)
+    if raw_tq >= P.CMD_CATCHUP_SOFT_NM or pressed:
+      self.cmd_lead_quiet = 0
+    else:
+      self.cmd_lead_quiet = min(self.cmd_lead_quiet + 1, P.CMD_CATCHUP_QUIET_FRAMES)
+    w = float(_interp(v_ego, P.CMD_CATCHUP_SPEEDS_MS, (0.0, 1.0)))
+    if w > 0.0 and P.CMD_CATCHUP_CENTRE_ALAT[1] > 0.0:
+      a_lat = abs(self.VM.calc_curvature(math.radians(self.cmd_hyst), max(v_ego, 1.0), 0.0)) * v_ego * v_ego
+      w *= float(_interp(a_lat, P.CMD_CATCHUP_CENTRE_ALAT, (0.0, 1.0)))
+    self.cmd_trend_w = w
+    tgt = 0.0
+    if (self.cmd_lead_quiet >= P.CMD_CATCHUP_QUIET_FRAMES and self.cmd_trend_dir != 0
+        and self.cmd_trend_frames >= P.CMD_CATCHUP_MIN_FRAMES):
+      tgt = self.cmd_trend_dir * w * float(_clip(P.CMD_CATCHUP_KAPPA * (self.cmd_trend_deg - P.CMD_CATCHUP_D0_DEG), 0.0, hyst))
+    o = self.cmd_lead
+    step = (P.CMD_CATCHUP_UP_DPS if (abs(tgt) > abs(o) and tgt * o >= 0.0) else P.CMD_CATCHUP_DOWN_DPS) * DT_CTRL
+    self.cmd_lead = o + float(_clip(tgt - o, -step, step))
+
+  @staticmethod
+  def _cc_hand_range(a_c: int, wheel: float, s2, s2_ok: bool):
+    """Phase 162: the steps (CAN units) that only move the angle a_c toward the wheel in BOTH frames (steeringAngleDeg
+    and STEERING_ANGLE_2), never past either: (lo, hi); (0, 0) where the two frames disagree or one is missing."""
+    if s2_ok:
+      da, ds = wheel * 10.0 - a_c, s2 * 10.0 - a_c
+      if da > 0.0 and ds > 0.0:
+        return 0, int(math.floor(min(da, ds) + 1e-9))
+      if da < 0.0 and ds < 0.0:
+        return -int(math.floor(min(-da, -ds) + 1e-9)), 0
+    return 0, 0
+
+  @staticmethod
+  def _cc_force_gain(gain: float, ref: float, ang: float, wheel: float, s2, s2_ok: bool, side: bool) -> float:
+    """Phase 162: the largest gain on the 0.004 grid with gain x |ang - wheel| <= `gain` x |ref - wheel| in both frames
+    (side: 0 when ang is on the other side of the wheel than ref; no STEERING_ANGLE_2: 0)."""
+    if not s2_ok:
+      return 0.0
+    r = 1.0
+    for wh in (wheel, s2):
+      gn, gs = abs(ref - wh), abs(ang - wh)
+      if side and (ang - wh) * (ref - wh) < 0.0:
+        r = 0.0
+      elif gs > gn + 1e-9:
+        r = min(r, gn / gs)
+    return gain if r >= 1.0 else math.floor(max(gain * r, 0.0) / 0.004 + 1e-6) * 0.004
+
+  def _cmd_catchup_bus(self, CS, gain_w, wire_tx: float, gain_tx, bus_tx: float, wheel: float, s2, gov_can, grip: bool,
+                       tqa: float, active: bool, resync: bool):
+    """Phase 162 (values.py CMD_CATCHUP): the trend catch-up step, the LAST post-step on the message: bus angle =
+    bus_tx + q x 0.1 deg, q in {-1, 0, +1}. (gain_w, wire_tx) = the controller's gain and wire, (gain_tx, bus_tx) = the
+    same after the MDPS zero-offset shift. Everything before this call ran exactly as with the kill, so (gain_tx,
+    bus_tx) IS the message of the build with the switch off in every frame; the step and a lower gain are the only
+    things added, and with q = 0 and no cut the inputs are returned untouched.
+    (1) The step in the wire frame, qw (what goes on the bus when there is no zero-offset shift; it reads nothing of
+    the shift): toward the sign of cmd_lead while |cmd_lead| >= CMD_CATCHUP_Q_ON_DEG, one grid step per frame. A hard
+    hand (EPS flag, driver_pressed, raw |torque| >= CMD_CATCHUP_HARD_NM - below FAST_RETURN_NM, so every strict frame is
+    one - or no STEERING_ANGLE_2): qw goes at once into the range that only moves the wire toward the wheel in both
+    angle frames, never past either, and the lead restarts after CMD_CATCHUP_QUIET_FRAMES. No wire step: wire + qw never
+    moves more in one frame than the wire itself does, or one 0.1 step (so the step is put on / taken off in a frame
+    in which that does not add to the wire's own move), inside the governor's window. A hard frame in which it could
+    not come off lowers the gain by the force ratio against the wire.
+    No step is asked for (target 0, trend restarted) while a blinker is on or the Phase 112 lane-change hold is active,
+    in rain mode (the Phase 151 output stages have their own slew / hold contracts), while the factory-LFA follow band
+    binds, without STEERING_ANGLE_2, after a rejected echo and on a governor resync. A Phase 151 slip hold: the step
+    never moves the wire further out on the held side. A rejected echo is read as the tree reads it everywhere: the
+    panda has reset its reference to the measured angle, so the step restarts from 0 inside the window from
+    STEERING_ANGLE_2.
+    Quiet removal (CMD_CATCHUP_HOLD_FRAMES): a step that should come off while the band output still points its way
+    (a soft hand, the quiet time, the lead fading), with no hard hand and no gate, outside the centre region (weight
+    1), waits for a frame in which the wire's own move in the step's direction absorbs it (the bus angle stays where
+    it is) or for the wire to turn (it then comes off in the direction of travel), for at most
+    CMD_CATCHUP_HOLD_FRAMES. Taking it off while the wire stands still moves the bus one grid step back against its
+    last move - a reversal the build with the switch off does not have. A hard hand never waits, and neither does a
+    step whose band output has turned (the request is coming back: the step leaves ahead of the wire's own step back).
+    (2) On the bus, with the zero-offset shift: q = qw, except that a hard hand keeps only a step toward the wheel as
+    seen from bus_tx (both frames, never past), a hand by the shift's own test (raw >= MDPS_ZERO_COMP_HAND_NM for
+    MDPS_ZERO_COMP_HAND_DEBOUNCE frames, or its pre-fade band) no step past the wheel, and the bus stays within the
+    governor's window from the bus angle really sent last (from
+    STEERING_ANGLE_2 after a passive frame or a rejected echo; when bus_tx itself is outside it - HEAD's resync jump -
+    the step is 0). The message gain is at most gain_tx and at most the wire frame's, and
+      - hard frames: gain x |bus - wheel| <= gain_tx x |bus_tx - wheel| in both frames (never more than the build with
+        the switch off: the owner's strict-frame rule);
+      - frames the shift counts as a hand: gain x |bus - wheel| <= the wire frame's gain x |wire + qw - wheel| in both
+        frames (the shift's own hand contract, taken against the wire frame; a raw frame it has not counted yet stays
+        free, as for the shift itself). The wire frame's gain here has no memory of its own earlier cut, so while the
+        build without the shift is still climbing back from one this bound is slightly above that build: 6 of 43,727
+        fuzz hand frames, at most +0.008 deg x gain. The strict-frame rule above has no such exception.
+    After a lowered frame the gain climbs back at the 37a rise cap. Passive frames: no step. The Phase 145 clones do
+    not run it. Returns (gain, bus angle)."""
+    P = CarControllerParams
+    if not P.CMD_CATCHUP or self.p145_kind is not None:
+      return gain_tx, bus_tx
+    self.cc_active = self.cc_lag = False
+    if not active:
+      # passive: the message carries STEERING_ANGLE_2 (as with the kill), the panda's reference for the next active frame
+      self.cc_qw, self.cc_wire_last_c, self.cc_q, self.cc_bus_last_c, self.cc_gain_cap = 0, None, 0, None, None
+      self.cmd_lead, self.cc_hold = 0.0, 0
+      return gain_tx, bus_tx
+    w_c, b_c = int(round(wire_tx * 10.0)), int(round(bus_tx * 10.0))
+    s2_ok = s2 is not None and math.isfinite(s2) and math.isfinite(wheel)
+    s2_c = int(round(s2 * 10.0)) if s2_ok else None
+    rejected = bool(getattr(CS, "tx_rejected", False)) and s2_ok
+    hard = bool(grip) or tqa >= P.CMD_CATCHUP_HARD_NM or not s2_ok
+    gated = (bool(CS.out.leftBlinker or CS.out.rightBlinker) or self.lc_on or self.rain_active
+             or self.rain_w >= P.RAIN_CLIMB_MIN_W or bool(self.gw_band_prev) or not s2_ok or rejected or resync)
+    if gated:
+      self.cmd_lead = 0.0
+      self.cmd_trend_dir, self.cmd_trend_deg, self.cmd_trend_frames = 0, 0.0, 0
+    if hard:
+      self.cmd_lead, self.cmd_lead_quiet = 0.0, 0
+    qt = 0
+    if abs(self.cmd_lead) >= P.CMD_CATCHUP_Q_ON_DEG:
+      qt = 1 if self.cmd_lead > 0.0 else -1
+    if gov_can is not None:
+      _d_c, _a_c, _ = gov_can
+    # (1) the step in the wire frame
+    qw0 = int(self.cc_qw)
+    lo, hi = self._cc_hand_range(w_c, wheel, s2, s2_ok)
+    ref = self.cc_wire_last_c
+    if rejected or ref is None:                # the reference is STEERING_ANGLE_2 again (passive frames carry it)
+      ref = ref0 = s2_c if s2_ok else w_c
+    else:
+      ref0 = ref - qw0                         # the wire of last frame
+    hold = 0
+    if hard:
+      want = int(_clip(qw0, lo, hi))           # at once (the rules below); a step toward the wheel may stay
+    else:
+      want = qw0 + (1 if qt > qw0 else (-1 if qt < qw0 else 0))
+      if (qw0 != 0 and want != qw0 and not gated and self.cmd_trend_w >= 1.0 and P.CMD_CATCHUP_HOLD_FRAMES > 0
+          and self.cmd_trend_dir != -qw0):
+        # quiet removal (outside the centre region, no hard hand, no gate, the band output has NOT turned): taking the
+        # step off while the wire stands still moves the bus one grid step BACK against the move it has just made - a
+        # reversal the build with the switch off does not have. Wait for a frame in which the wire's own move in the
+        # step's direction absorbs it (the bus stays where it is), or for the wire to turn (the step then comes off in
+        # the direction of travel), at most CMD_CATCHUP_HOLD_FRAMES soft frames (a hard frame that keeps a step toward
+        # the wheel restarts the count, so intermittent presses can keep it longer - always toward the wheel). Once the
+        # band output itself has turned the step comes off at once: that is the request turning, and the bus then leads
+        # the wire's own step back.
+        _dw = (w_c - ref0) * qw0
+        if _dw < 0:
+          hold = int(P.CMD_CATCHUP_HOLD_FRAMES)   # the wire turned (this frame the no-wire-step rule keeps the step)
+        elif _dw == 0 and self.cc_hold < P.CMD_CATCHUP_HOLD_FRAMES:
+          hold, want = self.cc_hold + 1, qw0
+    self.cc_hold = hold
+    _sh = int(getattr(self, 'slip_hold', 0) or 0)
+    if _sh and (want - qw0) * _sh > 0:
+      want = qw0                               # Phase 151 slip hold: no outward motion on the held side
+    lim = max(abs(w_c - ref0), 1)
+    wlo, whi = max(ref - lim - w_c, -1), min(ref + lim - w_c, 1)
+    if gov_can is not None:
+      wlo, whi = max(wlo, max(ref - _d_c, -_a_c) - w_c), min(whi, min(ref + _d_c, _a_c) - w_c)
+    # (the window only ever holds the step back: the asked step if it fits, else last frame's, else none - it never
+    # puts a step on that nothing asked for, e.g. on a first active frame whose wire is outside the window)
+    qw = want if wlo <= want <= whi else (qw0 if wlo <= qw0 <= whi else 0)
+    lag = hard and not (lo <= qw <= hi)
+    g_w = gain_w
+    if lag and gain_w is not None:
+      g_w = self._cc_force_gain(gain_w, wire_tx, (w_c + qw) / 10.0, wheel, s2, s2_ok, True)
+    # (2) on the bus, with the zero-offset shift. counted: a hand by the shift's own test this frame (EPS flag,
+    # driver_pressed, raw >= FAST_RETURN_NM not falling; Phase 158: other raw torque from the N-th frame in a row -
+    # mzc_tq_run is only read; its pre-fade band). A raw frame it has not counted yet is no hand for it.
+    _n = int(P.MDPS_ZERO_COMP_HAND_DEBOUNCE)
+    counted = (bool(grip) or not s2_ok or (tqa >= P.FAST_RETURN_NM and not self.fr_falling)
+               or (tqa >= P.MDPS_ZERO_COMP_HAND_NM and (_n <= 1 or self.mzc_tq_run >= _n))
+               or P.MDPS_ZERO_COMP_PREFADE_NM <= tqa < P.MDPS_ZERO_COMP_HAND_NM)
+    q = qw
+    lo_b, hi_b = lo, hi
+    if b_c != w_c:
+      lo_b, hi_b = self._cc_hand_range(b_c, wheel, s2, s2_ok)
+      if hard:
+        q = int(_clip(q, lo_b, hi_b))
+      elif counted:
+        # a hand the shift counts: the step does not carry the shifted bus past the wheel
+        q = min(q, hi_b) if hi_b > 0 else (max(q, lo_b) if lo_b < 0 else 0)
+    ref_b = self.cc_bus_last_c
+    if rejected or ref_b is None:
+      ref_b = s2_c if s2_ok else b_c
+    if gov_can is not None:
+      blo, bhi = max(max(ref_b - _d_c, -_a_c) - b_c, -1), min(min(ref_b + _d_c, _a_c) - b_c, 1)
+      _q0 = int(self.cc_q)
+      q = q if blo <= q <= bhi else (_q0 if blo <= _q0 <= bhi else 0)   # as above: held back, never pushed
+    self.cc_qw, self.cc_wire_last_c = qw, w_c + qw
+    self.cc_q, self.cc_bus_last_c = q, b_c + q
+    self.cc_active = q != 0
+    gain = gain_tx
+    if gain_tx is not None:
+      if g_w is not None and g_w < gain:
+        gain = g_w                             # never above the wire frame's gain
+      bus = (b_c + q) / 10.0
+      if hard and not (lo_b <= q <= hi_b):
+        # the step a hard hand does not allow is still on the bus: force not above the incoming message's
+        gain = min(gain, self._cc_force_gain(gain_tx, bus_tx, bus, wheel, s2, s2_ok, True))
+      if g_w is not None and counted and (q != 0 or qw != 0) and (b_c != w_c or q != qw):
+        # a step together with a zero-offset shift on the bus: force not above the wire frame's (the build without the
+        # shift). Without a step in either frame the incoming message is left as the shift made it.
+        gain = min(gain, self._cc_force_gain(g_w, (w_c + qw) / 10.0, bus, wheel, s2, s2_ok, False))
+      if self.cc_gain_cap is not None:         # the climb back after a cut (as the zero-offset shift's)
+        if bool(getattr(self, 'hcf_on', False)):
+          up = 0.0
+        else:
+          up = P.ACIGAIN_RATE_UP_CAP_V[0]
+          if getattr(self, 'rain_lim_rate', None) is not None:
+            up = min(up, float(self.rain_lim_rate))
+        gain = min(gain, min(1.0, math.floor((self.cc_gain_cap + up) / 0.004 + 1e-6) * 0.004))
+      self.cc_gain_cap = gain if gain < (gain_w if gain_w is not None else gain_tx) - 1e-6 else None
+      self.cc_lag = lag or gain < gain_tx - 1e-9   # this step lowered the message gain (the cut or its climb back)
+    if q == 0:
+      return gain, bus_tx
+    return gain, (b_c + q) / 10.0
+
   def _gw_relayed(self, CS) -> bool:
     """Phase 72: True while the vehicle's ADAS controller hands OUR request to the MDPS - its request (ADAS_CMD_35_10ms)
     equals one of the angles we transmitted in the last GW_RELAY_HIST frames (it follows ours by ~30 ms)."""
     if not (getattr(CS, 'gw_req_valid', False) and int(getattr(CS, 'gw_req_lvl2', 0)) == 2 and self.gw_tx_hist):
       return False
     req = float(getattr(CS, 'gw_req_angle', 0.0))
-    if self.mzc_bus_c:
-      req -= self.mzc_bus_c / 10.0   # Phase 155: the gateway relays the bus angle; the histories are internal
+    if self.mzc_bus_c or self.cc_q:
+      # Phase 155: the gateway relays the bus angle; the histories are internal (Phase 162: both shifts on the bus; the
+      # relayed request is a few frames old while cc_q is this frame's - 0.1 deg against a 0.5 deg tolerance. The result
+      # is the GW_RELAY telemetry bit only, and a replay of a log recorded without the step differs in that bit.)
+      req -= (self.mzc_bus_c + self.cc_q) / 10.0
     _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
     return min(abs(req - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG
 
@@ -2206,8 +2458,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
   @property
   def mdps_zero_flags(self) -> int:
-    """Phase 155 review r2 telemetry (MZF_*), mirrored by card.py to carStateSP.mdpsZeroFlags."""
-    return (MZF_ACTIVE if self.mzc_active else 0) | (MZF_HAND if (self.mzc_hand or self.mzc_lag) else 0)
+    """Phase 155 review r2 telemetry (MZF_*), mirrored by card.py to carStateSP.mdpsZeroFlags. Phase 162: MZF_HAND also
+    where the trend catch-up step lowered the message gain under a hand (cc_lag; never set with its kill)."""
+    return (MZF_ACTIVE if self.mzc_active else 0) | (MZF_HAND if (self.mzc_hand or self.mzc_lag or self.cc_lag) else 0)
 
   def _p138_release(self, sh, lat_on: bool) -> None:
     """Phase 145: drop the p138 clone before it converged (time cap or a failed run). On a lateral-off frame the
@@ -2227,6 +2480,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     idle = not (self.fr_episode or self.fr_on or self.fr_hold or self.fr_after or self.mh_armed or self.mh_on)
     for k, v in self.__dict__.items():
       if k in _P145_OWN or k in _P138_SYNC or k in _P148_HCF or k in _P155_MZC or k in skip or (idle and k in _P138_DORMANT):
+        continue
+      if k in _P162_CC:
         continue
       if k in _P151_POST and CarControllerParams.RAIN_POSTFILTER:
         continue
@@ -3206,10 +3461,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if bool(CS.out.steeringPressed):
         hyst = max(hyst, CarControllerParams.CMD_HYSTERESIS_DEG)
       if CC.latActive and hyst > 0.0:
+        _hyst_prev = self.cmd_hyst
         self.cmd_hyst = float(_clip(self.cmd_hyst, desired_angle - hyst, desired_angle + hyst))
         desired_angle = self.cmd_hyst
+        # Phase 162 (values.py CMD_CATCHUP): the trend of the band output, for the bus step after the whole chain. The
+        # band state and the request stay exactly as they are (the lead is never added here).
+        if CarControllerParams.CMD_CATCHUP and self.p145_kind is None:
+          self._cmd_catchup(self.cmd_hyst - _hyst_prev, hyst, v_ego_safe, abs(steer_torque_safe),
+                            bool(CS.out.steeringPressed) or self.driver_pressed)
       else:
         self.cmd_hyst = desired_angle
+        if CarControllerParams.CMD_CATCHUP and self.p145_kind is None:
+          self.cmd_lead, self.cmd_trend_w = 0.0, 0.0
+          self.cmd_trend_dir, self.cmd_trend_deg, self.cmd_trend_frames = 0, 0.0, 0
 
       fr_target = desired_angle   # Phase 104: the lead chases the request (own smoothing, no hand-gap cap: nobody holds it)
       if abs(v_ego_safe) < CarControllerParams.SMOOTHING_ANGLE_MAX_VEGO:
@@ -4429,8 +4693,14 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.aci_gain_wire = gain_tx if gain_tx is not None else 0.0
     # Phase 155 (values.py MDPS_ZERO_COMP): the MDPS zero-offset shift, a post-step on the message only (review r1:
     # aci_gain_wire above stays HEAD's, so nothing upstream sees the shift or its gain cut)
+    _cc_gain, _cc_resync = gain_tx, self.mzc_resync   # (read before the shift's step lowers / clears them)
     gain_tx, bus_tx = self._mdps_zero_comp(CS, gain_tx, wire_tx, steer_angle_safe, _mz_s2, _gov_can, fr_grip, _tqa,
                                            bool(ccnc_lka_alt and wire_active and effective_lat_active))
+    # Phase 162 (values.py CMD_CATCHUP): the trend catch-up step, the last post-step. Everything above is the build with
+    # the switch off, so a hard hand frame carries at most that build's gain and gain x |bus - wheel|.
+    gain_tx, bus_tx = self._cmd_catchup_bus(CS, _cc_gain, wire_tx, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can,
+                                            fr_grip, _tqa, bool(ccnc_lka_alt and wire_active and effective_lat_active),
+                                            _cc_resync)
     self.mzc_gain_sent = gain_tx if gain_tx is not None else 0.0
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))

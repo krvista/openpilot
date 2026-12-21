@@ -47,7 +47,12 @@ DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_"
               "solo_mode",
               # written and used for no output; removed in Phase 165 (the digest stays comparable with a tree before it)
               "alert_vm_limit_frames", "alert_vm_limit_cooldown_frames", "alert_max_angle_frames", "mzc_target",
-              "prev_fault_lfa", "prev_lfa_icon")
+              "prev_fault_lfa", "prev_lfa_icon",
+              # Phase 162: the trend catch-up's own state (constant with CMD_CATCHUP = False; absent in a tree before it).
+              # Dropped always, so two trees that both have Phase 162 compare equal whatever this state does: compare
+              # those with the messages (the step is in the 0x110 bytes) or with phase_tests/test_phase162.py.
+              "cmd_lead", "cmd_trend_", "cc_qw", "cc_wire_last_c", "cc_q", "cc_bus_last_c", "cc_gain_cap", "cc_hold",
+              "cc_active", "cc_lag")
 DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "_lat_cmd_lp", "_klane_lp", "_absdc_slow",
                "_delay_match", "_delay_extra_eff",
                "_ant_pkey")   # holds id() values: differs between two processes of one tree

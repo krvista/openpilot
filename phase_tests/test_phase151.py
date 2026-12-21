@@ -148,13 +148,15 @@ def test_constants():
   assert ccmod.GF_RAIN_SLEW == 32 and ccmod.GF_SLIP_HOLD == 64 and ccmod.GF_RAIN_GAIN == 128
 
 
-def test_kill_is_head_bit_for_bit():
+def test_kill_is_head_bit_for_bit(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(RAIN_POSTFILTER=False):
     assert _trace(True) == HEAD_DIGEST_RAIN
     assert _trace(False) == HEAD_DIGEST_DRY
 
 
-def test_dry_is_head_bit_for_bit():
+def test_dry_is_head_bit_for_bit(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   assert _trace(False) == HEAD_DIGEST_DRY
 
 
@@ -168,8 +170,9 @@ def test_kill_keeps_the_dry_clone():
   assert not (r.gf & (ccmod.GF_RAIN_SLEW | ccmod.GF_RAIN_GAIN))[:int(0.05 * 1500)].any()
 
 
-def test_all_output_items_off_is_the_dry_path_exactly():
+def test_all_output_items_off_is_the_dry_path_exactly(monkeypatch):
   """post-filter with (A), (B) and the hold off = the dry path's messages in rain: the internal paths are dry"""
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
   for seed in (5, 6):
     sc = scen(seed, n=2500)
     with cfg(RAIN_SLEW_JERK=0.0, RAIN_SLIP_HOLD=False, RAIN_CLIMB_SCALE=False, RAIN_HOLD_RATCHET=False):
@@ -179,7 +182,8 @@ def test_all_output_items_off_is_the_dry_path_exactly():
     assert (a.rw > 0.5).any()
 
 
-def test_per_item_kills():
+def test_per_item_kills(monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
   sc = scen(7, n=2500, v=100)
   d = Run(sc, wiper=False)
   with cfg(RAIN_SLEW_JERK=0.0):                       # no slew: the wire is the normal wire, the gain still limited
@@ -197,7 +201,8 @@ def test_per_item_kills():
 
 # ====================================================================== the normal path is dry; never above it
 @pytest.mark.parametrize("seed", [11, 12, 13, 14])
-def test_internal_state_is_dry(seed):
+def test_internal_state_is_dry(seed, monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
   sc = scen(seed, n=2000)
   a = Run(sc, record_state=True)
   b = Run(sc, wiper=False, record_state=True)
@@ -211,7 +216,8 @@ def test_internal_state_is_dry(seed):
 
 
 @pytest.mark.parametrize("seed", [21, 22, 23, 24, 25, 26])
-def test_never_above_dry(seed):
+def test_never_above_dry(seed, monkeypatch):
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
   sc = scen(seed, n=2500)
   hold = np.zeros(len(sc['lat']), int)
   hold[800:1400] = 1
