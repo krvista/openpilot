@@ -17,6 +17,7 @@ from openpilot.selfdrive.controls.lib.curve_exit_lead import CurveExitLead
 from openpilot.sunnypilot.livedelay.helpers import get_model_lat_lead
 from openpilot.selfdrive.controls.lib.low_speed_reengage import LowSpeedReengage, read_toggle as read_low_speed_reengage, \
                                                                default_state_path as low_speed_state_path
+from openpilot.selfdrive.controls.lib.wk2_steering import WK2, BrakeReentry, DriverYield
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -65,6 +66,8 @@ class Controls(ControlsExt):
     self.curve_exit_lead = CurveExitLead(curve_centering_enabled(self.params, "CurveExitLead"))
     self.car_fingerprint = str(self.CP.carFingerprint)
     self.low_speed_reengage = LowSpeedReengage(self.CP, read_low_speed_reengage(self.params), low_speed_state_path())
+    self.brake_reentry = BrakeReentry() if self.car_fingerprint == WK2 else None
+    self.driver_yield = DriverYield() if self.car_fingerprint == WK2 else None
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
@@ -134,6 +137,10 @@ class Controls(ControlsExt):
     min_lat_speed = self.low_speed_reengage.min_lat_speed(CS.vEgo, CS.aEgo, self.sm['carOutput'].actuatorsOutput.torque)
     standstill = abs(CS.vEgo) <= min_lat_speed or CS.standstill
 
+    if self.brake_reentry is not None:
+      blocked = self.brake_reentry.blocked(self.low_speed_reengage, CS.vEgo, CS.aEgo, self.sm['carOutput'].actuatorsOutput.torque, min_lat_speed)
+      standstill = standstill or blocked
+
     # Get which state to use for active lateral control
     _lat_active = self.get_lat_active(self.sm)
 
@@ -179,6 +186,9 @@ class Controls(ControlsExt):
                                                        self.steer_limited_by_safety, self.desired_curvature,
                                                        self.calibrated_pose, curvature_limited, lat_delay)
     actuators.torque = float(steer) * self.low_speed_reengage.torque_scale  # 1 except just after a low-speed entry
+    if self.driver_yield is not None:
+      actuators.torque = self.driver_yield.update(CC.latActive, CS.steeringPressed, CS.steeringTorque, CS.steeringTorqueEps,
+                                                 self.sm['carOutput'].actuatorsOutput.torque, actuators.torque)
     actuators.steeringAngleDeg = float(steeringAngleDeg)
     # Ensure no NaNs/Infs
     for p in ACTUATOR_FIELDS:

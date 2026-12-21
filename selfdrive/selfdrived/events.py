@@ -135,6 +135,14 @@ def comm_issue_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaste
   return NoEntryAlert(msg, alert_text_1="Communication Issue Between Processes")
 
 
+def wk2_reserve_alert() -> Alert:
+  alert = Alert("Steering Assist Near Limit", "Be ready to steer", AlertStatus.normal, AlertSize.mid,
+                Priority.LOWER, VisualAlert.none, AudibleAlert.none, 1.5)
+  alert.alert_type = "wk2SteeringReserve/warning"
+  alert.event_type = ET.WARNING
+  return alert
+
+
 def camera_malfunction_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   all_cams = ('roadCameraState', 'driverCameraState', 'wideRoadCameraState')
   bad_cams = [s.replace('State', '') for s in all_cams if s in sm.data.keys() and not sm.all_checks([s, ])]

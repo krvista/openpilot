@@ -16,7 +16,8 @@ from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.events import Events, ET
+from openpilot.selfdrive.controls.lib.wk2_steering import WK2, SteeringReserve
+from openpilot.selfdrive.selfdrived.events import Events, ET, wk2_reserve_alert
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -141,6 +142,7 @@ class SelfdriveD(CruiseHelper):
 
     self.CS_prev = car.CarState.new_message()
     self.AM = AlertManager()
+    self.steering_reserve = SteeringReserve() if self.CP.carFingerprint == WK2 else None
     self.events = Events()
 
     self.initialized = False
@@ -629,6 +631,15 @@ class SelfdriveD(CruiseHelper):
 
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
+
+    if self.steering_reserve is not None:
+      active = (CS.canValid and self.sm['carControl'].latActive and ET.WARNING in self.state_machine.current_alert_types and
+                self.sm.all_checks(['controlsState', 'carControl', 'carOutput', 'modelV2']))
+      applied = self.sm['carOutput'].actuatorsOutput.torque
+      desired = self.sm['modelV2'].action.desiredCurvature * CS.vEgo ** 2
+      actual = self.sm['controlsState'].curvature * CS.vEgo ** 2
+      if self.steering_reserve.update(active, applied, desired, actual):
+        alerts.append(wk2_reserve_alert())
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
