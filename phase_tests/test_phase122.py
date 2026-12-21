@@ -1,5 +1,6 @@
 """Phase 122 (report t169; owner request, c4-c9 lane changes): the Phase 112 lane-change hold keeps a 10 % floor and lets
-go in 0.8 s (values.py LC_HOLD_FLOOR_FRAC / LC_HOLD_RETURN_S / LC_HOLD_GAP_DEBOUNCE_FRAMES / LC_HOLD_TIMEOUT_RAMP).
+go in 0.8 s (values.py LC_HOLD_FLOOR_FRAC / LC_HOLD_RETURN_S / LC_HOLD_GAP_DEBOUNCE_FRAMES; LC_HOLD_TIMEOUT_RAMP removed in
+Phase 170 - with the three values 0 the timeout return is off too, so the Phase 114 digest below still holds).
 
 (A) While the hold is on, the gain on the message is capped at 10 % of the gain before the push (owner-approved: the
 only frames where a pressing hand may get more than HEAD, which held 0). (B) At blinker off the cap rises linearly to
@@ -15,8 +16,7 @@ from phase_tests.harness import Sim
 from opendbc.car.hyundai.values import CarControllerParams as P
 
 KPH = 1 / 3.6
-OFF = (("LC_HOLD_FLOOR_FRAC", 0.0), ("LC_HOLD_RETURN_S", 0.0), ("LC_HOLD_GAP_DEBOUNCE_FRAMES", 0),
-       ("LC_HOLD_TIMEOUT_RAMP", False))
+OFF = (("LC_HOLD_FLOOR_FRAC", 0.0), ("LC_HOLD_RETURN_S", 0.0), ("LC_HOLD_GAP_DEBOUNCE_FRAMES", 0))
 # HEAD 16abd8dfa (Phase 114, before Phase 122; the switches absent there), every scenario below, every frame (tx, gain, lc_on)
 HEAD_DIGEST = "f9f6e2b5842762dd44b8151c4eed07cd3b58ff2ca0ae94d2ba60cd0167a0b3fe"
 
@@ -128,8 +128,9 @@ def _t_to(out, k0, level):
 
 def test_shipped_values():
   assert P.LC_HOLD_FLOOR_FRAC == 0.0 and P.LC_HOLD_RETURN_S == 0.8            # owner: hold at 0, quick return (t169)
-  assert P.LC_HOLD_GAP_DEBOUNCE_FRAMES == 50 and P.LC_HOLD_TIMEOUT_RAMP is True
-  assert P.LC_HOLD is True and P.LC_HOLD_TURN_GATE is True and P.LC_HOLD_GAIN == 0.0 and P.LC_HOLD_RATE_UP == 0.0025
+  assert P.LC_HOLD_GAP_DEBOUNCE_FRAMES == 50
+  assert not hasattr(P, "LC_HOLD_TIMEOUT_RAMP") and not hasattr(P, "LC_HOLD_TURN_GATE")      # removed in Phase 170
+  assert P.LC_HOLD is True and P.LC_HOLD_GAIN == 0.0 and P.LC_HOLD_RATE_UP == 0.0025
   assert P.LC_HOLD_MIN_KPH == 30.0 and P.LC_HOLD_PRE_FRAMES == 200 and P.LC_HOLD_MAX_FRAMES == 600   # Phase 112 / 114 untouched
   assert P.LC_HOLD_TURN_EDGE_KPH == 30.0 and P.LC_HOLD_TURN_DEG == 30.0 and P.LC_HOLD_TURN_FRAMES == 300
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0                          # press thresholds

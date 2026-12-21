@@ -742,12 +742,11 @@ class CarControllerParams:
   # counts as no hand. Target interp(|torque|, CURVE_YIELD_NM, EARLY_YIELD_GAIN). A cap on the message gain only (min with
   # the normal gain): never more authority; wire untouched. Press thresholds untouched. EARLY_YIELD = False turns it off.
   # t196: the onset needs the outward push at or above the start for CURVE_YIELD_ONSET_FRAMES frames in a row (hands-off
-  # outward spikes in curves are <= 5 frames on every HOD route; 0 = the t193 prototype CY130). Milder fallback:
-  # CURVE_YIELD_CY160 = True (start 160 Nm). Kill: CURVE_YIELD = False (= Phase 143 exactly).
+  # outward spikes in curves are <= 5 frames on every HOD route; 0 = the t193 prototype CY130). (The milder fallback
+  # CURVE_YIELD_CY160, start 160 Nm, never shipped and was removed in Phase 170.) Kill: CURVE_YIELD = False (= Phase 143
+  # exactly).
   CURVE_YIELD               = True
   CURVE_YIELD_NM            = [130.0, 400.0]  # raw |steeringTorque| pushing out of op's curve (CY130)
-  CURVE_YIELD_CY160         = False           # True: the milder fallback, start CURVE_YIELD_NM_CY160
-  CURVE_YIELD_NM_CY160      = [160.0, 400.0]
   CURVE_YIELD_ONSET_FRAMES  = 8               # frames (10 ms) of a held outward push before the machine sees it
   CURVE_YIELD_K             = [0.8e-3, 4e-3]  # 1/m, |k_req| band (above EARLY_YIELD_STRAIGHT_K)
   CURVE_YIELD_MIN_KPH       = 30.0
@@ -773,8 +772,7 @@ class CarControllerParams:
   # the blinker came on at >= LC_HOLD_TURN_EDGE_KPH and |wheel| stayed below LC_HOLD_TURN_DEG for LC_HOLD_TURN_FRAMES.
   # In strict frames (EPS flag / driver_pressed / raw |torque| >= 120 Nm not falling) the gain is capped at the ungated
   # (Phase 112 as before) machine's cap, so under a hand it is never above HEAD; out of them that cap rises at the 37a
-  # rise cap. Kill: LC_HOLD_TURN_GATE = False (= Phase 112 as before).
-  LC_HOLD_TURN_GATE         = True
+  # rise cap. (Its switch LC_HOLD_TURN_GATE was removed in Phase 170; the family's kill is LC_HOLD = False.)
   LC_HOLD_TURN_EDGE_KPH     = 30.0
   LC_HOLD_TURN_DEG          = 30.0
   LC_HOLD_TURN_FRAMES       = 300             # 3 s
@@ -785,15 +783,15 @@ class CarControllerParams:
   # still pressing gets no more than HEAD. (D1) A blinker gap shorter than LC_HOLD_GAP_DEBOUNCE_FRAMES does not end the
   # hold: the return runs from blinker off, and the same side coming back inside the gap resumes the hold (with its own
   # LC_HOLD_MAX_FRAMES) - the stalk passes through off in a double change (c4 08:08:50; c7 00:14:21, 00:59:18, 01:02:19;
-  # c8 01:45:15, 01:55:48). (D2) A hold ended by LC_HOLD_MAX_FRAMES takes the same return when LC_HOLD_TIMEOUT_RAMP (c8
+  # c8 01:45:15, 01:55:48). (D2) A hold ended by LC_HOLD_MAX_FRAMES takes the same return (c8
   # 02:18:35: the 0.25 / s rise bound the gain ~1.9 s with no press). (A) LC_HOLD_FLOOR_FRAC would hold that fraction of
   # the gain before the push instead of LC_HOLD_GAIN during the hold (an exception to "no more authority while
   # pressing"); the owner chose to keep the hold at 0, so it ships at 0.0. Kill: LC_HOLD_RETURN_S = 0.0 (0.25 / s return,
-  # D2 off too), LC_HOLD_GAP_DEBOUNCE_FRAMES = 0, LC_HOLD_TIMEOUT_RAMP = False; all off (with the floor 0) = Phase 114.
+  # D2 off too), LC_HOLD_GAP_DEBOUNCE_FRAMES = 0; all off (with the floor 0) = Phase 114. (The D2 switch
+  # LC_HOLD_TIMEOUT_RAMP was removed in Phase 170.)
   LC_HOLD_FLOOR_FRAC        = 0.0             # owner: keep the hold at LC_HOLD_GAIN (0)
   LC_HOLD_RETURN_S          = 0.8
   LC_HOLD_GAP_DEBOUNCE_FRAMES = 50            # 0.5 s (gaps seen 0.03-0.46 s)
-  LC_HOLD_TIMEOUT_RAMP      = True
   # Phase 127 (report §152, t174; t173 laneloss A, c7 00:56:10 / 00:58:50): A SOFT PUSH ARMS THE LANE-CHANGE HOLD TOO.
   # The Phase 112 hold arms only on a press (EPS flag / driver_pressed). A driver who crosses with 150-349 Nm toward the
   # blinker side never got it: c7 00:58:50 (57 km/h, right, -229..-352 Nm, no EPS flag) and c7 00:56:10 (98 km/h, right,
@@ -1134,24 +1132,26 @@ class CarControllerParams:
   #   exit   30 km/h or more for 3 s; or lane lines >= 0.5 with |wheel| < 30 deg at >= 15 km/h for 3 s (was 0.8: median
   #          time on the road until release 27 -> 10 s, no early release in 12 departures); or the driver's cruise
   #          engaged for 1 s at >= 15 km/h with |wheel| < 30 deg and the request within 10 deg of the wheel.
+  # Phase 81a (routes a7-a9, report 112): cruise engagement no longer releases. One press turns main and cruise on
+  # together on this car and on 3 of 3 departures it came inside the car park: on a9 the release was followed by 26 s
+  # of openpilot steering on unmarked ground. Release is by 30 km/h for 3 s or lane lines. Phase 81c: 3 s on the road
+  # without a latch spends the 'no GPS fix yet' signature.
+  # Phase 170 (D2): the sub-switches of this family were removed - PARKING_V2_GPS_SIGNATURE, PARKING_V2_GPS_CLEAR_ON_ROAD
+  # (both shipped True), PARKING_V2_CRUISE_FRAMES (0 since Phase 81a, with its release code) and the kill values 0 of
+  # PARKING_V2_GPS_SIG_MAX_M, PARKING_V2_ENGAGE_ROAD_FRAMES and PARKING_V2_ENGAGED_FRAMES. Kills that stay: PARKING_V2 =
+  # False (the whole parking mode) and PARKING_V2_STALE_FRAMES = 0 (Phase 116).
   PARKING_V2                   = True
   PARKING_V2_WHEEL_DEG         = 300.0
-  PARKING_V2_GPS_SIGNATURE     = True
   PARKING_V2_EXIT_MS           = 30.0 / 3.6
   PARKING_V2_EXIT_FRAMES       = 300
   PARKING_V2_LANE_PROB         = 0.5
-  # Phase 81a (routes a7-a9, report 112): 0 - cruise engagement no longer releases. One press turns main and cruise on
-  # together on this car and on 3 of 3 departures it came inside the car park: on a9 the release was followed by 26 s
-  # of openpilot steering on unmarked ground. Release is by 30 km/h for 3 s or lane lines. Phase 76 value: 100.
-  PARKING_V2_CRUISE_FRAMES     = 0
-  PARKING_V2_GPS_CLEAR_ON_ROAD = True     # Phase 81c
   # Phase 101 (report §137, routes b0-b7: the latch held steering off 15-551 s after the driver's engagement on 3 of 3
   # departures from P, and 175-239 s on 4 cold starts where only 'no GPS fix yet' armed it):
   #   101a  'no GPS fix yet' is a parking sign only for the first PARKING_V2_GPS_SIG_MAX_M driven since start; a latch it
-  #         armed alone (no P / R / 300 deg) is released once that distance is passed. Kill: 0.0 (Phase 76: no limit).
+  #         armed alone (no P / R / 300 deg) is released once that distance is passed.
   #   101b  the driver's engagement (cruise or MADS switched on) while latched opens a PARKING_V2_ENGAGE_WINDOW_FRAMES
   #         window in which the marked-road release needs PARKING_V2_ENGAGE_ROAD_FRAMES instead of 3 s (same lane >= 0.5,
-  #         >= 15 km/h, |wheel| < 30 deg, request within 10 deg). The window outlives a brake cancel. Kill: 0 frames.
+  #         >= 15 km/h, |wheel| < 30 deg, request within 10 deg). The window outlives a brake cancel.
   PARKING_V2_GPS_SIG_MAX_M         = 300.0
   PARKING_V2_ENGAGE_WINDOW_FRAMES  = 1000   # 10 s
   PARKING_V2_ENGAGE_ROAD_FRAMES    = 30     # 0.3 s
@@ -1160,7 +1160,7 @@ class CarControllerParams:
   # while latched, or up to PARKING_V2_ENGAGE_PRE_FRAMES before it armed) is released by a faint-lane road: lane
   # >= PARKING_V2_ENGAGED_LANE_PROB at PARKING_V2_ENGAGED_MIN_MS-30 km/h, |wheel| < 30 deg, request within 10 deg, for
   # PARKING_V2_ENGAGED_FRAMES. Log emulation: bc 536.7 -> 453 s, bf garage ramp held (lane <= 0.08 at >= 10 km/h),
-  # released 211.9 s at the exit (was 214). Kill: PARKING_V2_ENGAGED_FRAMES = 0.
+  # released 211.9 s at the exit (was 214).
   PARKING_V2_ENGAGED_LANE_PROB     = 0.3
   PARKING_V2_ENGAGED_MIN_MS        = 10.0 / 3.6
   PARKING_V2_ENGAGED_FRAMES        = 100    # 1 s
@@ -1200,31 +1200,8 @@ class CarControllerParams:
   LFA_HOLD_OFF_FAST_GUARD_FRAMES   = 50                 # the controller's first 0.5 s
   GW_FOLLOW_MDPS_REF             = True
   GW_FOLLOW_EXIT_TAPER           = True
-  # Phase 96 (report §135): LOW-SPEED HANDOFF to the factory LFA. Below 30 km/h the factory LFA steers better than we
-  # do (§134 L1/L2: 0.2-1 Hz wheel weave 2.1-2.4 vs 4.2-4.3 deg, straight scatter 9-11 vs 14-17 cm, steering share
-  # 73 vs 33 % at 5-15 km/h). With MADS on, below LFA_HANDOFF_ON_KPH the 72a loop aims the other way: icon 0 (off) for
-  # LFA_HOLD_OFF_CONFIRM_FRAMES with no steeringPressed -> one LFA button pulse switches it on (same waits, rate window
-  # and give-up as the hold-off). It then steers whenever it is active (icon 2; 72c keeps our request on the wheel) and
-  # our request is relayed while it is in standby (icon 1). Above LFA_HANDOFF_OFF_KPH, or with MADS off, the normal
-  # hold-off switches it off again (0.3 s confirm + 0.1 s toggle; its gain is down within ~0.4 s, icon 3 for ~1 s).
-  # Never in op's own manual-control latches (parking mode, reverse and the crawl after it): an active factory LFA is
-  # taken back there. Once it is on, the retry wait ends, so a take-back goes out after the 0.3 s confirm.
-  # Only while MADS is active: a MADS pause (e.g. its brake pause) takes it back for the rest of the visit. Not keyed
-  # on op lateral (CC.latActive), which drops while braking to a stop: route ba showed every stop taking it back.
-  # One attempt per visit below the take-back speed: at most LFA_HANDOFF_MAX_TRIES switch-on pulses, and once it has
-  # come on it is never switched on again in that visit - if it switches itself off (its own hands-off escalation or
-  # warning, a fault, the driver's button) or never comes on, we steer until the next visit. No switch-on with
-  # FAULT_LFA, at icon 3 / unknown or while the driver presses; with the switch on no pulse either way at standstill
-  # (one can be ignored there), and a switch-on leaves the last LFA_HANDOFF_RESERVE pulses of the rate window to the
-  # switch-off (so the handoff cannot make the hold-off pause).
-  # Switched OFF again after route bb (report §135.7): the factory LFA steering on its own was clean, but every take-back
-  # at ~30 km/h leaves 2-5 s where the car's controller relays nothing (gw_flags 17, cb_gain -> 0) - not removable from
-  # our side - and those take-backs land at junction launches. Kill (= HEAD before 96): LFA_HANDOFF = False.
-  LFA_HANDOFF                    = False
-  LFA_HANDOFF_ON_KPH             = 20.0
-  LFA_HANDOFF_OFF_KPH            = 30.0
-  LFA_HANDOFF_MAX_TRIES          = 2
-  LFA_HANDOFF_RESERVE            = 4
+  # Phase 96 (report §135, low-speed handoff to the factory LFA) was switched off after route bb and removed in
+  # Phase 170 (report §202).
   LOW_SPEED_SCEN_CREEP_EXIT_FRAMES = 30                 # 0.3 s
   ACIGAIN_LOWSPEED_RAISE_SPEEDS_KPH = [0.0, 10.0, 20.0]
   ACIGAIN_LOWSPEED_RAISE_V          = [0.45, 0.45, 0.60]
@@ -1385,10 +1362,10 @@ class CarControllerParams:
   ACIGAIN_GRIP_START_V           = [60.0, 50.0]
   ACIGAIN_GRIP_START_RAIN_NM     = 30.0
   # Rain mode input: front-wiper switch POSITION AUTO from ECAN 0x35c byte 18 bit 0 (CCNC_WIPER.FRONT_WIPER_ON);
-  # since Phase 147 the whole lever position (bits 0-1, AUTO / LOW / HIGH; see RAIN_WIPER_MODE below).
+  # since Phase 147 the whole lever position (bits 0-1, AUTO / LOW / HIGH; see Phase 147 below).
   # t197 wiper test (report §173): the bit is 1 exactly while the stalk is in AUTO (on the switch, +0.32-0.39 s before
   # the first AUTO wipe, 11 of 11), whether or not the rain sensor is asking for wipes; the wipes themselves are on
-  # 0x3D7. So rain mode = lever in AUTO (Phase 145) / AUTO, LOW or HIGH (Phase 147, RAIN_WIPER_MODE): debounced
+  # 0x3D7. So rain mode = lever in AUTO (Phase 145) / AUTO, LOW or HIGH (Phase 147): debounced
   # ON 5 s / OFF 60 s after it leaves them,
   # message stale > 1 s counts as OFF input (same 60 s OFF debounce), and the weight RAMPS (no step): up tau 3 s,
   # down tau 10 s.
@@ -1398,14 +1375,7 @@ class CarControllerParams:
   RAIN_STALE_NS          = int(1.0e9)
   RAIN_RAMP_UP_TAU_S     = 3.0
   RAIN_RAMP_DN_TAU_S     = 10.0
-  # Phase 143 RAIN LATCH, OFF since Phase 145 (report §173/§174). It read the bit as the wiper-OPERATING state and held
-  # rain mode for RAIN_LATCH_HOLD_FRAMES (600 s) after the bit was last 1 (a WIPER_STALK_PULSE re-arming it). The bit is
-  # the AUTO switch POSITION, so the latch only stretched rain mode 600 s past the switch leaving AUTO: de 12-11 868 s of
-  # rain mode on a dry road (0 sensor wipes) and 24 hand frames with more gain than the switch-based rule (max +0.18).
-  # Phase 145: back to the owner's switch-based rule (Phase 37a: off 60 s after the switch leaves AUTO).
-  # RAIN_LATCH = True restores the Phase 143 hold (test option only; kill = False).
-  RAIN_LATCH             = False
-  RAIN_LATCH_HOLD_FRAMES = 60000
+  # (The Phase 143 rain latch, off since Phase 145, was removed in Phase 170, report §202.)
   # Phase 147 (report §179, e4 12-16 owner wiper test with a bookmark in LOW): 0x35c byte 18 bits 0-1 together are the
   # front-wiper LEVER POSITION (CCNC_WIPER.FRONT_WIPER_MODE: 0 OFF, 1 AUTO, 2 LOW, 3 HIGH); bit 0 alone (FRONT_WIPER_ON)
   # is 1 in AUTO and HIGH but 0 in LOW, so a drive in LOW never turned rain mode on (e4: rain mode 9 s late at 17:57,
@@ -1413,8 +1383,8 @@ class CarControllerParams:
   # can never turn rain mode on; bit 3 (WIPER_AUX_BIT3, latched for whole drives on da/d9/dc) is not read. Owner rule:
   # rain mode ON after the lever has been in AUTO, LOW or HIGH for RAIN_WIPER_ON_FRAMES (5 s; also absorbs the 0.1-0.6 s
   # pass-through positions while moving the lever), OFF RAIN_WIPER_OFF_FRAMES (60 s) after it left all three (or the
-  # message went stale). Kill: RAIN_WIPER_MODE = False (= bit 0 only, Phase 145).
-  RAIN_WIPER_MODE        = True
+  # message went stale). (Its kill RAIN_WIPER_MODE = False, bit 0 only as Phase 145, was removed in Phase 170; a CarState
+  # without the field still reads bit 0.)
   # Phase 145 (report §173/§174): rain mode must never give MORE authority against a hand than the dry path. Rain mode
   # only lowers the normal path's rates and grip start (and Phase 133 is min-only), but the slower ramps leave the
   # controller in other states, from which a later hand frame can carry more (replay, latch off, rain vs dry input: cc
@@ -1518,17 +1488,17 @@ class CarControllerParams:
   # clone runs unchanged and skips the output stages (its convergence check skips their state, _P151_POST). Telemetry:
   # steerGuardFlags bit 5 slew bound, 6 slip hold bound, 7 Phase 133 bound. Dry (rain_w < RAIN_CLIMB_MIN_W, no hold, the
   # sent wire back on the normal one) is bit-identical. Kill: RAIN_POSTFILTER = False (= Phase 153 exactly: internal rain
-  # tables, dry clone, no output filter). Per item: RAIN_SLEW_JERK = 0.0, RAIN_CLIMB_SCALE = False, RAIN_SLIP_HOLD = False.
+  # tables, dry clone, no output filter). Per item: RAIN_CLIMB_SCALE = False, RAIN_SLIP_HOLD = False (the wire slew's
+  # own kill RAIN_SLEW_JERK = 0.0 was removed in Phase 170).
   RAIN_POSTFILTER          = True
-  RAIN_SLEW_JERK           = 2.0     # m/s^3 at rain_w = 1 (0.0: no wire slew)
+  RAIN_SLEW_JERK           = 2.0     # m/s^3 at rain_w = 1 (off: 10.0; 0.0 is NOT off - it blocks motion away from the wheel)
   RAIN_SLEW_OFF_JERK       = 3.4     # blended jerk at or above this: the slew is off (the rain_w decay tail)
   RAIN_SLIP_HOLD           = True
-  # (review round 1) RAIN_SLIP_HOLD_ROUND_IN: during a slip hold with no hand on, an outward step on the held side rounds
-  # the wheel bound to the inside and never goes further out than the angle sent last frame (no 0.1 deg creep outward).
-  # RAIN_FB_CLIMB: after a frame whose gain the filter limited (panda-window fallback, the hold rounding), that limit
-  # climbs back at ACIGAIN_RATE_UP_CAP_V[0] / frame (no step from 0 to the normal gain). Kills: False.
-  RAIN_SLIP_HOLD_ROUND_IN  = True
-  RAIN_FB_CLIMB            = True
+  # (review round 1) during a slip hold with no hand on, an outward step on the held side rounds the wheel bound to the
+  # inside and never goes further out than the angle sent last frame (no 0.1 deg creep outward); after a frame whose gain
+  # the filter limited (panda-window fallback, the hold rounding), that limit climbs back at ACIGAIN_RATE_UP_CAP_V[0] /
+  # frame (no step from 0 to the normal gain). (Their kill switches RAIN_SLIP_HOLD_ROUND_IN / RAIN_FB_CLIMB were removed
+  # in Phase 170.)
   # (review round 2) RAIN_HOLD_RATCHET: the Phase 148/152/153 freeze also on the real output in rain: from a hold frame
   # with rain_w >= RAIN_CLIMB_MIN_W the message gain is capped at the final gain sent the frame before, dropping to 0.8 x
   # it (as Phase 152) and following the gain down (as Phase 153), so it never rises during a hold even while the Phase

@@ -10,10 +10,10 @@ this definition of b).
     steps toward c. Under a hand only the part of the shift that moves the bus toward the wheel in both frames (SAS and
     STEERING_ANGLE_2) is kept; strict frames at once (gain lowered by the force ratio when the panda window lags).
     Passive frames send STEERING_ANGLE_2 exactly. Kill: MDPS_ZERO_COMP = False (= Phase 153 bit for bit).
-(2) controlsd: I_out = clip(I_free + I_b, LANE_CENTER_I_CAP 0.45e-3), I_free capped at HEAD's 0.30e-3, I_b = Kd(v) x
-    (mdpsZeroFastDeg - mdpsZeroCompDeg) (0 while the wire applies c), transfer of I_free when the corrected b moves (never
-    past 0), hold across short high-speed lateral-off gaps. Kills: LANE_CENTER_I_CAP = LANE_CENTER_I_CAP_FREE = 0.30e-3,
-    LANE_CENTER_I_FF_B / _TRANSFER / _HOLD = False."""
+(2) controlsd: I_out = clip(I_free, LANE_CENTER_I_CAP 0.45e-3), I_free capped at HEAD's 0.30e-3, and under a hand the
+    hand reference (HEAD's integral) blended back over 1.5 s. The switched-off parts (b feed-forward I_b, transfer, the
+    widened free range, the hold across lateral-off gaps, the hand reference's switch) were removed in Phase 170; the
+    shipped term is HEAD's whatever carStateSP says. Kill of the output cap: LANE_CENTER_I_CAP = 0.30e-3."""
 import hashlib
 import math
 import types
@@ -127,11 +127,12 @@ def test_constants():
   assert P.MDPS_ZERO_FAST_ACT_W_N == (100, 600) and P.MDPS_ZERO_FAST_MIN_BLOCKS == 5
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
   assert cd.LANE_CENTER_I_CAP == 0.45e-3 and cd.LANE_CENTER_I_CAP_FREE == 0.30e-3 and cd.LANE_CENTER_KI == 0.06e-3
-  assert not cd.LANE_CENTER_I_FF_B                     # review r1: shipped off (see controlsd.py)
-  assert not cd.LANE_CENTER_I_TRANSFER and not cd.LANE_CENTER_I_HOLD and not cd.LANE_CENTER_I_HOLD_STOP   # review r2: off
-  assert not cd.LANE_CENTER_I_CAP_WIDEN and cd.LANE_CENTER_I_HAND_HEAD   # Phase 156: off (controlsd = HEAD)
   assert (cd.LANE_CENTER_I_HAND_NM, cd.LANE_CENTER_I_HAND_BLEND_S) == (60.0, 1.5)
-  assert (cd.LANE_CENTER_I_HOLD_GAP_S, cd.LANE_CENTER_I_HOLD_MIN_KPH) == (10.0, 30.0)
+  # Phase 170: the switched-off parts are gone (I_b, transfer, widening, hold, the hand reference's switch)
+  for name in ("LANE_CENTER_I_FF_B", "LANE_CENTER_I_TRANSFER", "LANE_CENTER_I_HOLD", "LANE_CENTER_I_HOLD_STOP",
+               "LANE_CENTER_I_CAP_WIDEN", "LANE_CENTER_I_HAND_HEAD", "LANE_CENTER_I_HOLD_GAP_S", "_lcb_kd", "_lcb_transfer",
+               "_lcb_free_bounds", "_lcb_hold_on", "_lcb_hold_off"):
+    assert not hasattr(cd, name), name
 
 
 def test_kill_is_head(monkeypatch):
@@ -426,158 +427,52 @@ def ctl(b=0.0, c=0.0, k=None):
   return types.SimpleNamespace(VM=VehicleModel(make_cp()), sm=_SMz(b, c, k))
 
 
-def test_feed_forward_sign_and_no_double_correction(monkeypatch):
-  monkeypatch.setattr(cd, "LANE_CENTER_I_FF_B", True)               # (shipped off since review r1)
-  s = ctl(b=0.8, c=0.0)
-  kd = cd._lcb_kd(s, 20.0)
-  assert 0.3e-3 < kd < 0.5e-3
-  assert cd._lcb_bias(s, 0.0, 20.0) == pytest.approx(kd * 0.8)      # b > 0 -> + (left) curvature
-  assert cd._lcb_bias(ctl(b=-0.5), 0.0, 20.0) == pytest.approx(-kd * 0.5)
-  s = ctl(b=0.8, c=0.8)                                              # the wire applies it: I_b = 0, integ itself
-  assert cd._lcb_bias(s, 0.123e-3, 20.0) == 0.123e-3
-  assert cd._lcb_bias(ctl(b=1.5), 0.3e-3, 20.0) == pytest.approx(cd.LANE_CENTER_I_CAP)   # output cap 0.45e-3
-  assert cd._lcb_bias(types.SimpleNamespace(), 0.1e-3, 20.0) == 0.1e-3   # no VM / no carStateSP: as HEAD
-
-
-def test_free_range_widens_opposite_to_the_b_correction(monkeypatch):
-  monkeypatch.setattr(cd, "LANE_CENTER_I_CAP_WIDEN", True)           # (Phase 156: shipped off)
-  assert cd._lcb_free_bounds(ctl(), 20.0) == (-0.30e-3, 0.30e-3)       # no b: HEAD's range
-  s = ctl(b=-0.5, c=-0.5)
-  kd = cd._lcb_kd(s, 20.0)
-  lo, hi = cd._lcb_free_bounds(s, 20.0)
-  assert lo == -0.30e-3 and hi == pytest.approx(min(0.45e-3, 0.30e-3 + 0.5 * kd))
-  assert hi + (-0.5 * kd) <= 0.30e-3 + 1e-12                          # total on the widened side <= HEAD's cap
-  lo, hi = cd._lcb_free_bounds(ctl(b=1.5, c=1.5), 20.0)
-  assert (lo, hi) == (-0.45e-3, 0.30e-3)
-  # review r1: the widening follows the shift actually on the bus, not the target (ramping in / faded under a hand)
-  assert cd._lcb_free_bounds(ctl(b=-0.5, c=-0.5, k=0.0), 20.0) == (-0.30e-3, 0.30e-3)
-  lo, hi = cd._lcb_free_bounds(ctl(b=-0.5, c=-0.5, k=-0.2), 20.0)
-  assert hi == pytest.approx(0.30e-3 + 0.2 * kd)
-  monkeypatch.setattr(cd, "LANE_CENTER_I_CAP_WIDEN", False)
-  assert cd._lcb_free_bounds(s, 20.0) == (-0.30e-3, 0.30e-3)
-
-
-def test_hand_output_is_heads_integral_and_blends_back(monkeypatch):
-  """review r1 major: in hand frames the integral's output equals HEAD's integral on the same inputs (the widened
-  range / transfer / I_b act only hands-off); after the hand it blends back over LANE_CENTER_I_HAND_BLEND_S"""
+def test_hand_output_is_the_reference_and_blends_back():
+  """review r1: in hand frames the integral's output is the hand reference _lcb_ih (HEAD's integral) exactly; after the
+  hand it blends back to the learned integral over LANE_CENTER_I_HAND_BLEND_S (the two differ only if one of them was
+  reset alone; here the reference is set apart by hand)"""
   from phase_tests.test_phase73 import model, term
-  monkeypatch.setattr(cd, "LANE_CENTER_I_CAP_WIDEN", True)           # (Phase 156: shipped off)
-  monkeypatch.setattr(cd, "LANE_CENTER_I_TRANSFER", True)
-  base = ctl(b=-0.9, c=-0.9, k=-0.9)
-  s = types.SimpleNamespace(VM=base.VM, sm=base.sm)
-  ref = types.SimpleNamespace()                                      # HEAD: no carStateSP
+  s = types.SimpleNamespace()
   for _ in range(40):
-    term(model(centre=0.5), s=s, n=500); term(model(centre=0.5), s=ref, n=500)
-  assert ref._lc_i == pytest.approx(0.30e-3) and s._lc_i > 0.31e-3   # widened hands-off (b < 0: opposite side)
-  assert s._lcb_ih == ref._lc_i                                      # the shadow is HEAD's integral exactly
-  out_free, _ = term(model(centre=0.5), s=s, n=1)
-  out_h, _ = term(model(centre=0.5), s=ref, n=1)
-  assert out_free > out_h
+    term(model(centre=0.5), s=s, n=500)
+  assert s._lc_i == pytest.approx(0.30e-3) and s._lcb_ih == s._lc_i   # the reference follows HEAD's rule
+  ref = types.SimpleNamespace(**vars(s))
+  out_free, _ = term(model(centre=0.5), s=ref, n=1)
+  s._lcb_ih = 0.1e-3
   cd._lcb_hand_update(s, True)
-  out_n, _ = term(model(centre=0.5), s=s, n=1)
-  out_h, _ = term(model(centre=0.5), s=ref, n=1)
-  assert out_n == out_h                                              # hand: HEAD's output, bit for bit
+  out_h, _ = term(model(centre=0.5), s=s, n=1)
+  assert out_h == pytest.approx(out_free - (s._lc_i - s._lcb_ih), abs=1e-12) and out_h < out_free   # the reference
   outs = []
-  for i in range(200):
+  for _ in range(200):
     cd._lcb_hand_update(s, False)
     outs.append(term(model(centre=0.5), s=s, n=1)[0])
   assert all(b >= a - 1e-12 for a, b in zip(outs, outs[1:]))         # back monotonically ...
   assert outs[148] < outs[-1] and outs[150] == outs[-1]              # ... over 1.5 s
 
 
-def test_transfer_never_past_zero():
-  s = ctl(b=0.0)
-  assert cd._lcb_transfer(s, None, 0.25e-3, 20.0) == 0.25e-3        # first frame: reference only
-  s.sm = _SMz(0.4, 0.4)
-  kd = cd._lcb_kd(s, 20.0)
-  assert cd._lcb_transfer(s, None, 0.25e-3, 20.0) == pytest.approx(0.25e-3 - 0.4 * kd)
-  s.sm = _SMz(1.0, 1.0)
-  assert cd._lcb_transfer(s, None, 0.05e-3, 20.0) == 0.0             # never past 0
-  s.sm = _SMz(1.4, 1.4)
-  assert cd._lcb_transfer(s, None, 0.0, 20.0) == 0.0                 # a fresh integral absorbed nothing
-
-
-def _cs(v_kph, blink=False, yaw=0.0):
-  return types.SimpleNamespace(vEgo=v_kph / 3.6, leftBlinker=blink, rightBlinker=False, yawRate=yaw)
-
-
-def _mf():
-  return types.SimpleNamespace(lane_change_state=cd.LaneChangeState.off)
-
-
-@pytest.mark.parametrize("frames,v,blink,kept", [(500, 60.0, False, True), (1100, 60.0, False, False),
-                                                 (500, 20.0, False, False), (500, 60.0, True, False)])
-def test_hold_short_gaps(frames, v, blink, kept, monkeypatch):
-  monkeypatch.setattr(cd, "LANE_CENTER_I_HOLD", True)                 # the switched-on path (shipped off since review r2)
-  s = types.SimpleNamespace(_lc_i=0.2e-3)
-  for _ in range(frames):
-    cd._lcb_hold_off(s, _cs(v, blink), _mf())
-    s._lc_i = 0.0                                                    # HEAD clears it every lateral-off frame
-  cd._lcb_hold_on(s)
-  assert s._lc_i == (0.2e-3 if kept else 0.0)
-
-
-def test_hold_shipped_off_is_head():
-  """review r2: shipped config - a qualifying short gap restores nothing (HEAD: 0 after every lateral-off), so the
-  hands-off integral and the hand shadow _lcb_ih stay equal and no hand onset can step the output"""
-  s = types.SimpleNamespace(_lc_i=0.3e-3, _lcb_ih=0.3e-3)
-  for _ in range(300):
-    cd._lcb_hold_off(s, _cs(60.0), _mf())
-    s._lc_i = 0.0
-    s._lcb_ih = 0.0
-  cd._lcb_hold_on(s)
-  assert s._lc_i == 0.0 == s._lcb_ih
-
-
-def test_hold_stop_option(monkeypatch):
-  s = types.SimpleNamespace(_lc_i=0.15e-3)
-  for _ in range(6000):
-    cd._lcb_hold_off(s, _cs(0.0), _mf())
-    s._lc_i = 0.0
-  cd._lcb_hold_on(s)
-  assert s._lc_i == 0.0                                              # off by default
-  monkeypatch.setattr(cd, "LANE_CENTER_I_HOLD_STOP", True)
-  s = types.SimpleNamespace(_lc_i=0.15e-3)
-  for _ in range(6000):
-    cd._lcb_hold_off(s, _cs(0.0), _mf())
-    s._lc_i = 0.0
-  cd._lcb_hold_on(s)
-  assert s._lc_i == 0.0                                              # review r3: not without LANE_CENTER_I_HOLD
-  monkeypatch.setattr(cd, "LANE_CENTER_I_HOLD", True)
-  s = types.SimpleNamespace(_lc_i=0.15e-3)
-  for _ in range(6000):
-    cd._lcb_hold_off(s, _cs(0.0), _mf())
-    s._lc_i = 0.0
-  cd._lcb_hold_on(s)
-  assert s._lc_i == 0.15e-3
-  s = types.SimpleNamespace(_lc_i=0.15e-3)
-  for _ in range(6000):
-    cd._lcb_hold_off(s, _cs(10.0, yaw=0.2), _mf())                  # 69 deg of heading: another road
-    s._lc_i = 0.0
-  cd._lcb_hold_on(s)
-  assert s._lc_i == 0.0
+@pytest.mark.parametrize("compact", [False, True])
+def test_hand_reference_resets_with_the_filters(monkeypatch, compact):
+  """a non-finite lane filter state resets the whole term (HEAD's rule): the hand reference goes to 0 with the learned
+  integral, so a hand frame does not keep the old integral on the output (the reset is unconditional since Phase 170
+  removed the reference's switch)"""
+  from phase_tests.test_phase73 import model, term
+  monkeypatch.setattr(cd, "LANE_CENTER_COMPACT", compact)
+  s = types.SimpleNamespace(_lc_i=0.2e-3, _lcb_ih=0.2e-3, _lcb_hq=0, _lc_f=float("nan"))
+  out, _ = term(model(centre=0.3), s=s, n=1)
+  assert out == 0.0 and s._lc_i == 0.0 and s._lcb_ih == 0.0
 
 
 def test_lane_center_kill_is_head(monkeypatch):
-  """with the controlsd kills the lane-centre term is HEAD's exactly, whatever carStateSP says"""
+  """the output cap's kill (LANE_CENTER_I_CAP = 0.30e-3, HEAD's value) changes nothing while the integral stays within
+  LANE_CENTER_I_CAP_FREE: the term is HEAD's exactly, at the cap too"""
   from phase_tests.test_phase73 import model, term
-  base = ctl(b=0.9, c=0.0)
   outs = {}
-  monkeypatch.setattr(cd, "LANE_CENTER_I_FF_B", True)               # the switched-on path (shipped off since review r1)
-  for name, kill in (("new", False), ("kill", True)):
-    if kill:
-      for k, v in (("LANE_CENTER_I_CAP", 0.30e-3), ("LANE_CENTER_I_FF_B", False), ("LANE_CENTER_I_TRANSFER", False),
-                   ("LANE_CENTER_I_HOLD", False), ("LANE_CENTER_I_CAP_WIDEN", False)):   # (HAND_HEAD stays on: inert)
-        monkeypatch.setattr(cd, k, v)
-    s = types.SimpleNamespace(VM=base.VM, sm=base.sm)
-    seq = [term(model(centre=0.3), s=s, n=400)[0] for _ in range(3)]
-    s2 = types.SimpleNamespace()
-    ref = [term(model(centre=0.3), s=s2, n=400)[0] for _ in range(3)]
-    outs[name] = (seq, ref)
-  seq, ref = outs["kill"]
-  assert seq == ref                                                  # bit-identical to no carStateSP at all
-  seq, ref = outs["new"]
-  assert seq[-1] > ref[-1]                                           # I_b adds left curvature for b > 0
+  for name, cap in (("new", cd.LANE_CENTER_I_CAP), ("kill", 0.30e-3)):
+    monkeypatch.setattr(cd, "LANE_CENTER_I_CAP", cap)
+    s = types.SimpleNamespace()
+    outs[name] = [term(model(centre=0.3), s=s, n=400)[0] for _ in range(30)]
+    assert s._lc_i == pytest.approx(0.30e-3)                         # the integral reached its cap
+  assert outs["new"] == outs["kill"]
 
 
 def test_shipped_controlsd_is_head_whatever_the_learner_says():
@@ -601,7 +496,7 @@ def test_docs():
   assert "MDPS_ZERO_COMP" in entry and "LANE_CENTER_I_CAP" in entry and "+b" in entry
   rules = src("tools/i6nv3_bench/STEERING_RULES.md")
   sec9 = rules[rules.index("## 9."):rules.index("## 10.")]
-  assert "`MDPS_ZERO_COMP = False`" in sec9 and "`LANE_CENTER_I_FF_B = False`" in sec9
+  assert "`MDPS_ZERO_COMP = False`" in sec9 and "`LANE_CENTER_I_CAP = 0.30e-3`" in sec9
   assert "| 155 |" in rules
   v = src("opendbc_repo/opendbc/car/hyundai/values.py")
   assert "c ~ +b" in v

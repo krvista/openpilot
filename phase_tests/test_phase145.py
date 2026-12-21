@@ -11,8 +11,9 @@
          after lateral came back carried more than the pre-138 path (cc 07:51:14 0.08 -> 0.84-1.0). P138_SHADOW: a clone
          running the pre-138 rule from the first lateral-on frame where it differs, the same guard. Kill: P138_SHADOW =
          False.
-  All kill switches together (and RAIN_LATCH = True) are HEAD 0ee01d084 (Phase 144) bit for bit (digests below were
-  made by running _trace() on the main tree at 3bcc7235b)."""
+  All kill switches together (and RAIN_LATCH = True) were HEAD 0ee01d084 (Phase 144) bit for bit. Phase 170 removed the
+  Phase 143 latch (off since this phase), so the kills are pinned to the base build d2e16f2463 with the latch at its
+  shipped off position (BASE_* below, _trace() run on that tree)."""
 import contextlib
 import hashlib
 import os
@@ -31,10 +32,10 @@ from opendbc.car.hyundai.values import CarControllerParams as P
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KPH = 1 / 3.6
 
-# sha256 of _trace() on HEAD 0ee01d084 (main tree 3bcc7235b): defaults / with FAST_RETURN_ARM_LAT_ONLY = False
-HEAD_DIGEST = "39e2bea9d4c89d83ecbe2c0b5f95852889f936164bcb85b6d79f755bfa3c088b"
-HEAD_DIGEST_ARM_OFF = "ee9e82f47c9c6f592bcb2693dec30a787e535244a23e413abb71424c970bb153"
-KILL = dict(P138_SHADOW=False, RAIN_DRY_SHADOW=False, RAIN_LATCH=True, HOLD_CLIMB_FREEZE=False,   # (Phase 148 later)
+# Phase 170: _trace() on d2e16f2463 with KILL (latch off as shipped) / and FAST_RETURN_ARM_LAT_ONLY = False
+BASE_DIGEST = "2e41bf994566e3ce77b5d3c84cf65cc23f646e761fc78484e3a918fb84e0248a"
+BASE_DIGEST_ARM_OFF = "081428c892e36642c10a8619752ed67fe9377dad7e0d90d7817b6f2623c6d29e"
+KILL = dict(P138_SHADOW=False, RAIN_DRY_SHADOW=False, HOLD_CLIMB_FREEZE=False,   # (Phase 148 later)
             RAIN_POSTFILTER=False)                                                                # (Phase 151 later)
 
 
@@ -143,7 +144,7 @@ def _check_not_above(new, refs, hand):
 
 # ====================================================================== constants / kill switches
 def test_constants():
-  assert P.RAIN_LATCH is False and P.RAIN_WIPER_ON_FRAMES == 500 and P.RAIN_WIPER_OFF_FRAMES == 6000
+  assert not hasattr(P, "RAIN_LATCH") and P.RAIN_WIPER_ON_FRAMES == 500 and P.RAIN_WIPER_OFF_FRAMES == 6000   # (Phase 170)
   assert P.P138_SHADOW is True and P.RAIN_DRY_SHADOW is True and P.FAST_RETURN_ARM_LAT_ONLY is True
   assert P.P138_SHADOW_MAX_FRAMES == 6000 and P.RAIN_DRY_TAIL_FRAMES == 6000
   # press thresholds unchanged
@@ -153,9 +154,9 @@ def test_constants():
 def test_kill_switches_are_head_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(**KILL):
-    assert _trace() == HEAD_DIGEST
+    assert _trace() == BASE_DIGEST
   with cfg(**KILL, FAST_RETURN_ARM_LAT_ONLY=False):
-    assert _trace() == HEAD_DIGEST_ARM_OFF
+    assert _trace() == BASE_DIGEST_ARM_OFF
   # the pre-138 switch alone turns the clone off (nothing to guard against)
   with cfg(FAST_RETURN_ARM_LAT_ONLY=False):
     r = run(incident())
@@ -195,10 +196,7 @@ def test_rain_de_type_auto_switch_dry_road():
   seq = [(0, 0)] * 1000 + [(1, 0)] * 28600 + [(0, 0)] * 70000
   act, _ = _drive(seq)
   on = sum(act) * DT_CTRL
-  assert on == pytest.approx(286.0 - 5.0 + 60.0, abs=0.02)
-  with cfg(RAIN_LATCH=True):
-    act2, _ = _drive(seq)
-  assert sum(act2) * DT_CTRL == pytest.approx(286.0 - 5.0 + 600.0, abs=0.02)
+  assert on == pytest.approx(286.0 - 5.0 + 60.0, abs=0.02)   # (the Phase 143 latch held it 600 s; removed in Phase 170)
 
 
 def test_rain_stale_counts_as_off():

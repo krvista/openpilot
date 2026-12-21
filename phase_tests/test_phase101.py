@@ -5,7 +5,9 @@
       10 s, even if the brake cancels cruise meanwhile. Unmarked ground still never releases.
 101c  the same engagement prompts 'Steering Paused / Parking Mode' once after 1 s if the latch still holds, whatever the
       speed or cruise state.
-Kill: PARKING_V2_GPS_SIG_MAX_M = 0, PARKING_V2_ENGAGE_WINDOW_FRAMES = 0, lateral_info.PAUSED_PROMPT_ON_ENGAGE = False."""
+Kill: PARKING_V2 = False (the whole parking mode; the kill values 0 of PARKING_V2_GPS_SIG_MAX_M / _ENGAGE_ROAD_FRAMES /
+_ENGAGED_FRAMES were removed in Phase 170; PARKING_V2_ENGAGE_WINDOW_FRAMES = 0 still opens no window),
+lateral_info.PAUSED_PROMPT_ON_ENGAGE = False."""
 import types
 
 import pytest
@@ -37,7 +39,7 @@ def drive(s, n, mads=None, **kw):
 def test_shipped_values():
   assert P.PARKING_V2_GPS_SIG_MAX_M == 300.0
   assert P.PARKING_V2_ENGAGE_WINDOW_FRAMES == 1000 and P.PARKING_V2_ENGAGE_ROAD_FRAMES == 30
-  assert P.PARKING_V2_CRUISE_FRAMES == 0                                 # 81a unchanged: cruise alone never releases
+  assert not hasattr(P, "PARKING_V2_CRUISE_FRAMES")                     # 81a: cruise alone never releases (code removed)
 
 
 # ------------------------------------------------------------------ 101a
@@ -65,13 +67,6 @@ def test_real_signature_latch_not_released_by_distance(sig):
   assert drive(s, 12000, v=12 * KPH, gps_fix_seen=False)                # 400 m of car park, no lanes: still latched
 
 
-def test_gps_kill_switch():
-  P.PARKING_V2_GPS_SIG_MAX_M = 0.0
-  s = Sim()
-  assert drive(s, 320, v=20 * KPH, gps_fix_seen=False)
-  assert drive(s, 6000, v=20 * KPH, gps_fix_seen=False)                 # Phase 76 behaviour: held
-
-
 # ------------------------------------------------------------------ 101b
 def latched_from_park():
   s = Sim()
@@ -81,7 +76,7 @@ def latched_from_park():
 
 
 def test_cruise_press_then_brake_releases_on_marked_road():
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   s = latched_from_park()
   assert drive(s, 150, v=19 * KPH, cruise_enabled=True, lane_prob_min=0.0)   # press: window opens, no lanes yet
   assert drive(s, 10, v=19 * KPH, cruise_enabled=False, lane_prob_min=0.0)   # brake cancels cruise
@@ -89,20 +84,20 @@ def test_cruise_press_then_brake_releases_on_marked_road():
 
 
 def test_mads_engagement_also_opens_the_window():
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   s = latched_from_park()
   assert drive(s, 5, v=19 * KPH, mads=True, lane_prob_min=0.0)
   assert not drive(s, 31, v=19 * KPH, mads=True, lane_prob_min=0.7)
 
 
 def test_unmarked_ground_never_releases():
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   s = latched_from_park()
   assert drive(s, 900, v=19 * KPH, cruise_enabled=True, lane_prob_min=0.3)
 
 
 def test_window_expires():
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   s = latched_from_park()
   drive(s, 5, v=19 * KPH, cruise_enabled=True)
   assert drive(s, 1000, v=19 * KPH, cruise_enabled=True, lane_prob_min=0.0)
@@ -112,7 +107,7 @@ def test_window_expires():
 
 @pytest.mark.parametrize("kw", [dict(wheel=40.0), dict(v=12 * KPH), dict(cmd=12.0)])
 def test_window_keeps_the_road_conditions(kw):
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   s = latched_from_park()
   drive(s, 5, v=19 * KPH, cruise_enabled=True)
   args = dict(v=19 * KPH, cruise_enabled=True, lane_prob_min=0.7); args.update(kw)
@@ -120,7 +115,7 @@ def test_window_keeps_the_road_conditions(kw):
 
 
 def test_no_window_without_latch_and_kill():
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   P.PARKING_V2_ENGAGE_WINDOW_FRAMES = 0
   s = latched_from_park()
   drive(s, 5, v=19 * KPH, cruise_enabled=True)
@@ -129,7 +124,7 @@ def test_no_window_without_latch_and_kill():
 
 
 def test_engagement_before_the_latch_opens_nothing():
-  P.PARKING_V2_ENGAGED_FRAMES = 0                                        # isolate 101b from Phase 103
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                  # isolate 101b from Phase 103 (never reached)
   s = Sim()
   drive(s, 5, v=0.0, gear='park', cruise_enabled=True)                   # already enabled when the latch arms
   assert drive(s, 400, v=0.0, gear='park', cruise_enabled=True)
@@ -267,14 +262,6 @@ def test_103_not_engaged_no_release():
   assert drive(s, 320, v=12 * KPH, wheel=305.0, mads=True)
   assert not s.cc.parking_engaged
   assert drive(s, 500, v=18 * KPH, lane_prob_min=0.35, mads=True)
-
-
-def test_103_kill():
-  P.PARKING_V2_ENGAGED_FRAMES = 0
-  s = latched_from_park()
-  drive(s, 20, v=12 * KPH, cruise_enabled=True)
-  drive(s, 1100, v=12 * KPH)
-  assert drive(s, 500, v=18 * KPH, lane_prob_min=0.35)
 
 
 def test_103_prompt_when_latch_arms_after_engagement():

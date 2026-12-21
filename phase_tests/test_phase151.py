@@ -13,7 +13,8 @@ slower / softer at the output (owner 12-17), plus four safety additions.
     (1)     slip hold: CarControlSP.slipHoldSide (controlsd rain_guard.py) stops outward wire motion on that side (rain).
     (3)     controlsd rain lane-centre fade (LANE_CENTER_RAIN_FADE).
     (4)     heavy-rain notice (lateral_info.HeavyRainNotice) - informational, never over a lateral status line (B1).
-  Kill: RAIN_POSTFILTER = False (= Phase 153 bit for bit, dry clone included); per item RAIN_SLEW_JERK = 0.0,
+  Kill: RAIN_POSTFILTER = False (= Phase 153 bit for bit, dry clone included); per item RAIN_SLEW_JERK = 10.0 (any value
+  at or above the dry MAX_LATERAL_JERK: the blend never falls below RAIN_SLEW_OFF_JERK; its 0.0 branch was removed in Phase 170),
   RAIN_CLIMB_SCALE = False, RAIN_SLIP_HOLD = False, rain_guard.RAIN_SLIP_RATIO = 0.0 / RAIN_SLIP_GUARD = False,
   LANE_CENTER_RAIN_FADE = False, HEAVY_RAIN_NOTICE = False. Digests below: _trace() on the main tree 2502518b4b (HEAD, Phase 153)."""
 import ast
@@ -141,6 +142,8 @@ def test_constants():
   assert P.RAIN_HOLD_RATCHET is True
   assert P.RAIN_POSTFILTER is True and P.RAIN_SLEW_JERK == 2.0 and P.RAIN_SLEW_OFF_JERK == 3.4 and P.RAIN_SLIP_HOLD is True
   assert P.RAIN_CLIMB_SCALE is True and P.RAIN_CLIMB_MIN_W == 1e-3 and P.RAIN_DRY_SHADOW is True and P.P138_SHADOW is True
+  for k in ("RAIN_SLIP_HOLD_ROUND_IN", "RAIN_FB_CLIMB", "RAIN_WIPER_MODE"):   # sub-switches removed in Phase 170
+    assert not hasattr(P, k), k
   # press thresholds unchanged (350 / 280 / 5)
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
   from phase_tests import harness
@@ -175,7 +178,7 @@ def test_all_output_items_off_is_the_dry_path_exactly(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
   for seed in (5, 6):
     sc = scen(seed, n=2500)
-    with cfg(RAIN_SLEW_JERK=0.0, RAIN_SLIP_HOLD=False, RAIN_CLIMB_SCALE=False, RAIN_HOLD_RATCHET=False):
+    with cfg(RAIN_SLEW_JERK=10.0, RAIN_SLIP_HOLD=False, RAIN_CLIMB_SCALE=False, RAIN_HOLD_RATCHET=False):
       a = Run(sc, hold=np.ones(len(sc['lat']), int))
     b = Run(sc, wiper=False)
     assert a.rows == b.rows
@@ -186,7 +189,7 @@ def test_per_item_kills(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
   sc = scen(7, n=2500, v=100)
   d = Run(sc, wiper=False)
-  with cfg(RAIN_SLEW_JERK=0.0):                       # no slew: the wire is the normal wire, the gain still limited
+  with cfg(RAIN_SLEW_JERK=10.0):                      # no slew: the wire is the normal wire, the gain still limited
     a = Run(sc)
   assert np.array_equal(a.sent, d.sent) and (a.gain <= d.gain + 1e-9).all()
   with cfg(RAIN_CLIMB_SCALE=False):                   # no gain limit: the gain is the dry gain, the wire still slewed
@@ -499,33 +502,30 @@ def test_unit_slip_hold_wheel_creeping_out_is_not_followed():
     cc.rpf_sent, cc.rpf_diff, cc.rpf_f = 2.0 * hold, True, None
     out, _ = cc._rain_wire_filter(wn, 0.8, wheel, (50, 5000, 20 * hold), 20 * hold, False, True, 60 * KPH, hold, True)
     assert (out - wheel) * hold >= -1e-12
-  with cfg(RAIN_SLIP_HOLD_ROUND_IN=False):         # kill: the Phase 151 first-build rounding (toward the normal wire)
-    cc = _unit_cc()
-    cc.rpf_sent, cc.rpf_diff, cc.rpf_f = 2.0, True, None
-    out, _ = cc._rain_wire_filter(6.0, 0.8, 2.03, (50, 5000, 20), 20, False, True, 60 * KPH, 1, False)
-    assert out == pytest.approx(2.1)
+  # no hand: the wheel bound is rounded to the inside (the Phase 151 first build rounded toward the normal wire: 2.1;
+  # its kill switch RAIN_SLIP_HOLD_ROUND_IN was removed in Phase 170)
+  cc = _unit_cc()
+  cc.rpf_sent, cc.rpf_diff, cc.rpf_f = 2.0, True, None
+  out, _ = cc._rain_wire_filter(6.0, 0.8, 2.03, (50, 5000, 20), 20, False, True, 60 * KPH, 1, False)
+  assert out == pytest.approx(2.0)
 
 
 def test_unit_fallback_gain_climbs_back():
   """(review round 1) after a panda-window fallback frame (gain 0 across the wheel) the filter's limit climbs back at
-  ACIGAIN_RATE_UP_CAP_V[0] / frame - no step from 0 straight to the normal gain; kill RAIN_FB_CLIMB = False: one frame"""
-  for climb in (True, False):
-    with cfg(RAIN_FB_CLIMB=climb):
-      cc = _unit_cc()
-      cc.rpf_sent, cc.rpf_diff, cc.rpf_f = -10.0, True, None
-      out, g = cc._rain_wire_filter(2.0, 0.8, 1.0, (3, 5000, 20), 20, False, True, 60 * KPH, 0, True)
-      assert g == 0.0
-      gs = []
-      for _ in range(30):
-        out, g = cc._rain_wire_filter(2.0, 0.8, 1.0, (500, 5000, int(round(out * 10))), int(round(out * 10)), False, True,
-                                      60 * KPH, 0, True)
-        gs.append(g)
-      if climb:
-        lim = [x for x in gs if x is not None]
-        assert lim[0] == pytest.approx(P.ACIGAIN_RATE_UP_CAP_V[0]) and np.all(np.diff(lim) <= P.ACIGAIN_RATE_UP_CAP_V[0] + 1e-9)
-        assert gs[-1] is None and len(lim) == int(math.ceil(0.8 / P.ACIGAIN_RATE_UP_CAP_V[0] - 1e-9))
-      else:
-        assert all(x is None for x in gs)
+  ACIGAIN_RATE_UP_CAP_V[0] / frame - no step from 0 straight to the normal gain (its kill switch RAIN_FB_CLIMB, one
+  frame only, was removed in Phase 170)"""
+  cc = _unit_cc()
+  cc.rpf_sent, cc.rpf_diff, cc.rpf_f = -10.0, True, None
+  out, g = cc._rain_wire_filter(2.0, 0.8, 1.0, (3, 5000, 20), 20, False, True, 60 * KPH, 0, True)
+  assert g == 0.0
+  gs = []
+  for _ in range(30):
+    out, g = cc._rain_wire_filter(2.0, 0.8, 1.0, (500, 5000, int(round(out * 10))), int(round(out * 10)), False, True,
+                                  60 * KPH, 0, True)
+    gs.append(g)
+  lim = [x for x in gs if x is not None]
+  assert lim[0] == pytest.approx(P.ACIGAIN_RATE_UP_CAP_V[0]) and np.all(np.diff(lim) <= P.ACIGAIN_RATE_UP_CAP_V[0] + 1e-9)
+  assert gs[-1] is None and len(lim) == int(math.ceil(0.8 / P.ACIGAIN_RATE_UP_CAP_V[0] - 1e-9))
 
 
 def test_slip_hold_in_the_controller():

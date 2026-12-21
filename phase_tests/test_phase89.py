@@ -203,7 +203,6 @@ GOLDEN_CTL_SAMPLES = [
 
 def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
-  monkeypatch.setattr(P, "LFA_HANDOFF", False)                       # Phase 96 (later) pulses the LFA button below 20 km/h
   monkeypatch.setattr(P, "ACIGAIN_PRESS_RATE_DN", 0.0)                # Phase 97 (later) lowers the gain under its press
   monkeypatch.setattr(P, "CMD_HYSTERESIS_SPEEDS_MS", np.array([7.0, 12.0]))   # Phase 100 (later) narrows the band >= 70 km/h
   monkeypatch.setattr(P, "CMD_HYSTERESIS_V", np.array([0.50, 0.15]))
@@ -225,7 +224,6 @@ def test_controlsd_trace_matches_the_commit_before_the_removal(monkeypatch):
   monkeypatch.setattr(cd, "LEARN_FREEZE_HANDS", False)               # Phase 105 (later) holds the integral while pressed
   monkeypatch.setattr(cd, "PRESS_MODEL_ONLY", False)                 # Phase 106 (later) fades the lane terms on the wire
   monkeypatch.setattr(cd, "HAND_LANE_GAP", False)                    # Phase 115 (later) narrows the wire to a hand with the lines faded
-  monkeypatch.setattr(cd, "LANE_CENTER_I_HOLD", False)               # Phase 155 (later) keeps the integral over a < 10 s gap
   for k in ("ANT_PRETURN", "ANT_UNWIND", "ANT_FIRM"):                 # Phase 107 (later) anticipates corners
     monkeypatch.setattr(cd, k, False)
   digest, samples, flags = ctl_trace(H.mk_controls())

@@ -22,8 +22,9 @@ def src(rel):
 def test_constants():
   assert P.MDPS_ZERO_COMP is True and P.MDPS_ZERO_COMP_PREFADE_NM == 60.0 == P.MDPS_ZERO_COMP_HAND_NM
   assert P.MDPS_ZERO_FAST_LEARN is True and P.MDPS_ZERO_COMP_MAX_DEG == 1.5
-  assert not cd.LANE_CENTER_I_CAP_WIDEN and not cd.LANE_CENTER_I_TRANSFER
-  assert not cd.LANE_CENTER_I_FF_B and not cd.LANE_CENTER_I_HOLD and not cd.LANE_CENTER_I_HOLD_STOP
+  for name in ("LANE_CENTER_I_CAP_WIDEN", "LANE_CENTER_I_TRANSFER", "LANE_CENTER_I_FF_B", "LANE_CENTER_I_HOLD",
+               "LANE_CENTER_I_HOLD_STOP"):   # off with the wire compensation on, removed in Phase 170 (controlsd = HEAD)
+    assert not hasattr(cd, name), name
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
 
 

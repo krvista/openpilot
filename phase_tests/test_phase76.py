@@ -29,9 +29,11 @@ def drive(s, n, **kw):
 
 
 def test_shipped_values():
-  assert P.PARKING_V2 and P.PARKING_V2_WHEEL_DEG == 300.0 and P.PARKING_V2_GPS_SIGNATURE
+  assert P.PARKING_V2 and P.PARKING_V2_WHEEL_DEG == 300.0
   assert abs(P.PARKING_V2_EXIT_MS - 30 * KPH) < 1e-9 and P.PARKING_V2_EXIT_FRAMES == 300
-  assert P.PARKING_V2_LANE_PROB == 0.5 and P.PARKING_V2_CRUISE_FRAMES == 0   # Phase 81a (was 100)
+  assert P.PARKING_V2_LANE_PROB == 0.5
+  # Phase 170: the GPS-signature switch and the cruise release (0 frames since Phase 81a, was 100) were removed
+  assert not hasattr(P, "PARKING_V2_GPS_SIGNATURE") and not hasattr(P, "PARKING_V2_CRUISE_FRAMES")
 
 
 def test_boot_door_and_creep_no_longer_arm():
@@ -68,9 +70,6 @@ def test_gps_signature_until_first_fix_or_release():
   s = Sim()
   drive(s, 100, v=12 * KPH, gps_fix_seen=False)
   assert not drive(s, 600, v=12 * KPH, gps_fix_seen=True)            # fix before the 3 s: no latch
-  P.PARKING_V2_GPS_SIGNATURE = False
-  s = Sim()
-  assert not drive(s, 600, v=12 * KPH, gps_fix_seen=False)
 
 
 def latched():
@@ -98,19 +97,12 @@ def test_exit_on_lane_lines_at_half_confidence():
   assert drive(s, 600, v=20 * KPH, lane_prob_min=0.9, wheel=40.0, cmd=40.0)   # wheel not straight
 
 
-def test_cruise_engagement_releases_after_one_second():
-  P.PARKING_V2_CRUISE_FRAMES = 100                                    # the Phase 76 rule (off since Phase 81a)
-  s = latched()
-  assert drive(s, 90, v=18 * KPH, cruise_enabled=True)
-  assert not drive(s, 20, v=18 * KPH, cruise_enabled=True)
-  assert not drive(s, 600, v=18 * KPH, cruise_enabled=True)          # stays released at low speed
-  assert drive(s, 320, v=12 * KPH, wheel=305.0, cmd=305.0, cruise_enabled=True)   # a new big turn arms again
-  for kw in (dict(v=10 * KPH), dict(v=18 * KPH, wheel=45.0, cmd=45.0), dict(v=18 * KPH, wheel=0.0, cmd=15.0)):
-    s = latched()
-    assert drive(s, 400, cruise_enabled=True, **kw), kw              # too slow / wheel turned / request far from the wheel
-  P.PARKING_V2_CRUISE_FRAMES = 0
+def test_cruise_engagement_does_not_release():
+  # the Phase 76 cruise release (1 s of cruise on a straight wheel) is off since Phase 81a and its code was removed in
+  # Phase 170: cruise held on a straight wheel in the car park keeps the latch (lanes / 30 km/h release it)
   s = latched()
   assert drive(s, 400, v=18 * KPH, cruise_enabled=True)
+  assert not drive(s, 320, v=35 * KPH, cruise_enabled=True)
 
 
 def _prompts(reason, cruise, v=40.0, n=400):

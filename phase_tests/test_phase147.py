@@ -6,7 +6,8 @@
   wipe) is bit 6 alone (0x40) with the position field 0; bit 3 is an unknown latch (whole drives on d9 / da / dc).
 
   rule   rain mode ON after the lever has been in AUTO, LOW or HIGH for 5 s, OFF 60 s after it left all three (or the
-         message went stale); a mist never turns it on. Kill: RAIN_WIPER_MODE = False (= bit 0 only, Phase 145).
+         message went stale); a mist never turns it on. (Its kill RAIN_WIPER_MODE = False, bit 0 only as Phase 145, was
+         removed in Phase 170; a CarState without the field still reads bit 0.)
   cs     carstate.wiper_mode (input only, never canValid; same message / staleness as wiper_front_on).
   ext-15 route_extract v15: wiper_mode, wipe_park / wipe_auto / rain_lvl (0x3D7).
   The Phase 145 guards (RAIN_DRY_SHADOW, P138_SHADOW) are unchanged: rain mode from LOW / HIGH is still never above the
@@ -39,13 +40,13 @@ def test_dbc_lever_field():
   from opendbc import get_generated_dbcs
   dbc = get_generated_dbcs()["hyundai_canfd_generated"]
   assert "FRONT_WIPER_MODE : 144|2@1+ (1,0) [0|3]" in dbc
-  assert "FRONT_WIPER_ON : 144|1@1+" in dbc and "WIPER_STALK_PULSE : 150|1@1+" in dbc   # kept (kill switch / latch)
+  assert "FRONT_WIPER_ON : 144|1@1+" in dbc and "WIPER_STALK_PULSE : 150|1@1+" in dbc   # kept (bit 0: the kill switch; bit 6: decoded only)
   assert 'VAL_ 860 FRONT_WIPER_MODE 0 "Off" 1 "Auto" 2 "Low" 3 "High";' in dbc
 
 
 def _wiper_run(drains, t_step=10_000_000):
   """drains: per carState step, the raw byte-18 values of the CCNC_WIPER frames in that drain (None = no MDPS either)
-  -> list of (wiper_mode, wiper_front_on, wiper_mist_pulse, wiper_stale)"""
+  -> list of (wiper_mode, wiper_front_on, wiper_stale) (the mist-pulse field of the Phase 143 latch was removed in Phase 170)"""
   CP = make_cp()
   cs = CarState(CP, structs.CarParamsSP())
   ps = cs.get_can_parsers(CP, structs.CarParamsSP())
@@ -61,7 +62,7 @@ def _wiper_run(drains, t_step=10_000_000):
     for p in ps.values():
       p.update([(t, msgs)])
     cs.update(ps)
-    out.append((cs.wiper_mode, cs.wiper_front_on, cs.wiper_mist_pulse, cs.wiper_stale))
+    out.append((cs.wiper_mode, cs.wiper_front_on, cs.wiper_stale))
   return out
 
 
@@ -70,17 +71,16 @@ def test_carstate_decodes_the_lever_position():
   r = _wiper_run([[0x00], [0x01], [0x02], [0x03], [0x40], [0x08], [0x09], [0x4B]])
   assert [x[0] for x in r] == [0, 1, 2, 3, 0, 0, 1, 3]
   assert [x[1] for x in r] == [False, True, False, True, False, False, True, True]   # bit 0: LOW reads OFF
-  assert [x[2] for x in r] == [False, False, False, False, True, False, False, True]
-  assert not any(x[3] for x in r)
+  assert not any(x[2] for x in r)
   assert all(isinstance(x[0], int) for x in r)
 
 
 def test_carstate_stale_and_never_seen():
   r = _wiper_run([[]] + [[0x02]] + [[]] * 120)
-  assert r[0][3] is True and r[0][0] == 0                  # never seen: stale, field reads 0
-  assert r[1][:1] == (2,) and r[1][3] is False
-  assert r[50][0] == 2 and r[50][3] is False                # 5 Hz gaps: held, not stale
-  assert r[-1][0] == 2 and r[-1][3] is True                 # > 1 s silent: stale (the controller treats it as OFF)
+  assert r[0][2] is True and r[0][0] == 0                  # never seen: stale, field reads 0
+  assert r[1][:1] == (2,) and r[1][2] is False
+  assert r[50][0] == 2 and r[50][2] is False                # 5 Hz gaps: held, not stale
+  assert r[-1][0] == 2 and r[-1][2] is True                 # > 1 s silent: stale (the controller treats it as OFF)
 
 
 def test_carstate_wiper_not_in_can_valid():
@@ -122,7 +122,9 @@ def _first_on(a):
 
 
 def test_constants_and_kill():
-  assert P.RAIN_WIPER_MODE is True and ON == 500 and OFF == 6000 and P.RAIN_LATCH is False and P.RAIN_DRY_SHADOW is True
+  assert ON == 500 and OFF == 6000 and P.RAIN_DRY_SHADOW is True
+  assert not hasattr(P, "RAIN_WIPER_MODE")                    # its kill (bit 0 only) was removed in Phase 170
+  assert not hasattr(P, "RAIN_LATCH")                         # the Phase 143 latch (off since 145) was removed in Phase 170
 
 
 @pytest.mark.parametrize("pos", [1, 2, 3])
@@ -133,11 +135,10 @@ def test_each_position_turns_rain_on_after_5s_off_60s_after(pos):
   assert a[200 + 3000 + OFF - 2] and not a[200 + 3000 + OFF - 1]   # off on the 6000th frame out of all three
 
 
-def test_low_was_missed_by_bit0_and_kill_restores_it(monkeypatch):
+def test_low_was_missed_by_bit0():
   seq = _runs((0, 2), (2, 30), (0, 2))
   assert _first_on(_drive(seq)) == 200 + ON - 1
-  monkeypatch.setattr(P, "RAIN_WIPER_MODE", False)
-  assert not _drive(seq).any()
+  assert not _drive(seq, field=False).any()                  # bit 0 alone (Phase 145) never sees LOW
 
 
 def test_short_positions_do_not_turn_it_on():
@@ -175,28 +176,27 @@ def test_stale_counts_as_off():
   assert not _drive(_runs((2, 30, True))).any()
 
 
-def test_field_absent_is_bit0(monkeypatch):
-  """a CarState without wiper_mode (older harnesses / non-CCNC) reads bit 0 exactly as Phase 145"""
+def test_field_absent_is_bit0():
+  """a CarState without wiper_mode (older harnesses / non-CCNC) reads bit 0 exactly as Phase 145 (the Phase 37a
+  debounce on bit 0)"""
+  from phase_tests.test_phase143 import _old_reference
   rng = np.random.default_rng(7)
   vals = [0, 1, 2, 3, 0x40, 0x08, 0x09]
   seq = []
   for _ in range(60):
     seq += [(int(rng.choice(vals)), bool(rng.random() < 0.05))] * int(rng.integers(50, 900))
-  bit0 = _drive(seq, field=False)
-  monkeypatch.setattr(P, "RAIN_WIPER_MODE", False)
-  assert (bit0 == _drive(seq)).all()
+  ref = [a for a, _ in _old_reference([(b & 1, s, b & 0x40) for b, s in seq])]
+  assert (np.array(ref) == _drive(seq, field=False)).all()
 
 
-def test_kill_is_the_phase_37a_reference(monkeypatch):
+def test_lever_rule_is_the_phase_37a_debounce():
   from phase_tests.test_phase143 import _old_reference
   rng = np.random.default_rng(11)
   seq = []
   for _ in range(80):
     seq += [(int(rng.choice([0, 1, 2, 3, 0x40, 0x09])), bool(rng.random() < 0.05))] * int(rng.integers(50, 1200))
-  monkeypatch.setattr(P, "RAIN_WIPER_MODE", False)
   ref = [a for a, _ in _old_reference([(b & 1, s, b & 0x40) for b, s in seq])]
-  assert (np.array(ref) == _drive(seq)).all()
-  monkeypatch.setattr(P, "RAIN_WIPER_MODE", True)
+  assert (np.array(ref) == _drive(seq, field=False)).all()   # no field: bit 0 (Phase 145)
   ref = [a for a, _ in _old_reference([((b & 3) != 0, s, b & 0x40) for b, s in seq])]
   assert (np.array(ref) == _drive(seq)).all()     # the new rule is the same debounce on the lever field
 
@@ -278,7 +278,7 @@ def test_ext_15_old_log_defaults():
 # ====================================================================== docs
 def test_docs():
   v = src("opendbc_repo/opendbc/car/hyundai/values.py")
-  assert "Kill: RAIN_WIPER_MODE = False" in v and "0 OFF, 1 AUTO, 2 LOW, 3 HIGH" in v
+  assert "RAIN_WIPER_MODE = False, bit 0 only as Phase 145, was removed in Phase 170" in v and "0 OFF, 1 AUTO, 2 LOW, 3 HIGH" in v
   c = src("CHANGELOG.md")
   assert c.index("* Phase 147 (12-16, t203, 보고서 §179)") < c.index("* Phase 145 (")
   rules = src("tools/i6nv3_bench/STEERING_RULES.md")
@@ -286,7 +286,7 @@ def test_docs():
   assert "LOW" in sec6 and "HIGH" in sec6 and "미스트" in sec6 and "FRONT_WIPER_MODE" in sec6
   assert "시험하지 않음(소유자 결정 12-12)" not in sec6
   sec9 = rules[rules.index("## 9."):rules.index("## 10.")]
-  assert "RAIN_WIPER_MODE = False" in sec9
+  assert "`RAIN_WIPER_MODE = False`" not in sec9 and "`RAIN_WIPER_ON_FRAMES = 10**9`" in sec9   # (kill row removed, Phase 170)
   # the entry runs to the next "* Phase " line (a Phase 146 entry merged from t202 may sit between 147 and 145)
   _i147 = c.index("* Phase 147 (")
   entry = c[_i147:c.index("\n* Phase ", _i147 + 1)]

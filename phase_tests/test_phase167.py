@@ -422,42 +422,16 @@ def test_flip_hand_lane_gap_press():
     cd.HAND_LANE_GAP_PRESS = keep
 
 
-def test_flip_curve_advisory_ratio():
-  assert cd.CURVE_ADVISORY_RATIO is False
-  def go(flag):
-    keep, lw, ki, el = cd.CURVE_ADVISORY_RATIO, cd.LANE_CENTER_WEIGHT, cd.LANE_CENTER_KI, cd.ENTRY_LEAD_S
-    cd.CURVE_ADVISORY_RATIO, cd.LANE_CENTER_WEIGHT, cd.LANE_CENTER_KI, cd.ENTRY_LEAD_S = flag, 0.0, 0.0, 0.0
-    try:
-      s = mk_controls()
-      out = [cd_run(s, 1, mk_model()) for _ in range(150)]
-      return out, s.predicted_lat_accel_ratio
-    finally:
-      cd.CURVE_ADVISORY_RATIO, cd.LANE_CENTER_WEIGHT, cd.LANE_CENTER_KI, cd.ENTRY_LEAD_S = keep, lw, ki, el
-  off, r_off = go(False)
-  on, r_on = go(True)
-  assert r_off == 0.0 and r_on > 0.0                             # computed only when on ...
-  assert on == off and abs(off[-1][0]) > 0.5 * K                 # ... and the command does not read it
-
-
-def _i_step(hand_head):
-  keep = cd.LANE_CENTER_I_HAND_HEAD
-  cd.LANE_CENTER_I_HAND_HEAD = hand_head
-  try:
-    s = types.SimpleNamespace(_lc_wa=0.0, _lcb_ih=0.25e-4, _lcb_hq=0)
-    upd = cd._update_lane_integrals(s, 1e-4, 25.0, False, 1.0, 0.0, 0.3, True, 0.0, False)
-    return upd, s._lcb_ih, cd._lcb_bias(s, upd, 25.0)
-  finally:
-    cd.LANE_CENTER_I_HAND_HEAD = keep
-
-
-def test_flip_lane_center_i_hand_head():
-  assert cd.LANE_CENTER_I_HAND_HEAD is True
-  upd, ih, out = _i_step(True)
-  # shipped: the hand reference integral runs beside the learned one and, with a hand just on (hq 0), IS the output
+def test_lane_center_hand_reference():
+  # (its switch LANE_CENTER_I_HAND_HEAD, whose kill was inert, was removed in Phase 170; the reference ships as before)
+  assert not hasattr(cd, "LANE_CENTER_I_HAND_HEAD")
+  s = types.SimpleNamespace(_lc_wa=0.0, _lcb_ih=0.25e-4, _lcb_hq=0)
+  upd = cd._update_lane_integrals(s, 1e-4, False, 1.0, 0.0, 0.3, True, 0.0)
+  ih, out = s._lcb_ih, cd._lcb_bias(s, upd)
+  # the hand reference integral runs beside the learned one and, with a hand just on (hq 0), IS the output
   assert upd > 1e-4 and 0.25e-4 < ih < upd and out == ih
-  upd0, ih0, out0 = _i_step(False)
-  # kill: one integral - the reference is not stepped and the output is the learned integral
-  assert upd0 == upd and ih0 == 0.25e-4 and out0 == upd0
+  s._lcb_hq = 10 ** 6
+  assert cd._lcb_bias(s, upd) == upd                             # no hand: the learned integral
 
 
 def _turn_exit_run(flag):

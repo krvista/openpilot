@@ -66,7 +66,7 @@ def test_conditions(kw):
 
 
 def test_departure_latch_not_released():
-  P.PARKING_V2_ENGAGED_FRAMES = 0
+  P.PARKING_V2_ENGAGED_FRAMES = 10 ** 9                                   # no Phase 103 release (never reached)
   s = Sim()
   assert drive(s, 400, v=0.0, gear='park')                                # departure from P: no road context
   assert not s.cc.parking_road_armed

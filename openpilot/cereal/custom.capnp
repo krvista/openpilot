@@ -541,17 +541,19 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # (steerGuardFlags since Phase 151: bit 5 rain wire slew bound, bit 6 slip hold bound, bit 7 Phase 133 rain gain bound)
   wiperMode @18 :Int8 = -1;
   # i6n Phase 155 (report §191): the fast per-ignition MDPS zero offset (opendbc hyundai mdps_zero.py MdpsZeroFast) and what
-  # the wire applies of it, mirrored by card.py every frame (controlsd reads them). mdpsZeroFastDeg: the learner's target c
+  # the wire applies of it, mirrored by card.py every frame (logged; controlsd no longer reads them since Phase 170).
+  # mdpsZeroFastDeg: the learner's target c
   # (deg, + = left; 0 until confident; computed even when the wire compensation is off). mdpsZeroCompDeg: the part the
-  # wire applies (= mdpsZeroFastDeg with values.py MDPS_ZERO_COMP on, else 0). controlsd's lane-centre b feed-forward
-  # uses their difference, so it is 0 while the wire applies the offset. mdpsZeroCompBlocks: the learner's confidence
+  # wire applies (= mdpsZeroFastDeg with values.py MDPS_ZERO_COMP on, else 0). (controlsd's lane-centre b feed-forward,
+  # switched off and removed in Phase 170, used their difference.) mdpsZeroCompBlocks: the learner's confidence
   # (1-s blocks with enough samples).
   mdpsZeroFastDeg @19 :Float32;
   mdpsZeroCompDeg @20 :Float32;
   mdpsZeroCompBlocks @21 :UInt16;
   # i6n Phase 155 review r1: the shift actually on the bus last step (deg; carcontroller mzc_bus_c / 10: 0 while ramping
-  # in from 0, under a hand, or with the compensation off). controlsd widens the integral's free range by this, not by
-  # the target. Phase 162: bus angle - wire in total, i.e. plus the trend catch-up step (cc_q / 10: -0.1 / 0 / +0.1).
+  # in from 0, under a hand, or with the compensation off). (controlsd's widened integral range, switched off and removed in
+  # Phase 170, followed this, not the target.)
+  # Phase 162: bus angle - wire in total, i.e. plus the trend catch-up step (cc_q / 10: -0.1 / 0 / +0.1).
   mdpsZeroBusDeg @22 :Float32;
   # i6n Phase 155 review r2: the wire shift's telemetry (moved out of steerGuardFlags, whose bits 5-7 Phase 151 uses;
   # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),

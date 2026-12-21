@@ -35,21 +35,23 @@ CODE_FILES = ("opendbc_repo/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc", "o
 # (roadsim_cal presets CAL_HI_G1 / CAL_SMALL_G1 with the step input)
 DOC_ONLY = frozenset({"CAL_HI_G1_STEP", "CAL_SMALL_G1_STEP"})
 
-# boolean switches without a line in STEERING_RULES.md, by the reason. (33 of 93 at Phase 168.)
+# boolean switches without a line in STEERING_RULES.md, by the reason. (33 of 93 at Phase 168; 32 of 88 at Phase 170, which
+# removed LFA_HANDOFF, RAIN_LATCH, CURVE_YIELD_CY160, LC_HOLD_TURN_GATE and LC_HOLD_TIMEOUT_RAMP; 29 of 76 after its part 2,
+# which removed twelve more, three of them listed here: CURVE_ADVISORY_RATIO, PARKING_V2_GPS_CLEAR_ON_ROAD and
+# PARKING_V2_GPS_SIGNATURE.)
 LEFT_OUT = {
   # CAN / relay plumbing of the solo profile (Phase 72-75): not a steering rule the driver can feel as a rule
   "plumbing": ("ACI_HOLD_ZERO_UNRELAYED", "FIRST_FRAME_ANCHOR", "GW_FOLLOW_EXIT_TAPER", "GW_FOLLOW_MDPS_REF", "LAT_GRANT_GATE",
-               "LFA_HANDOFF", "PASSIVE_INDICATE_CAM_FAULT", "TX_GOVERNOR_MIRROR", "WHEEL_OUTRUN_NEEDS_DRIVER",
+               "PASSIVE_INDICATE_CAM_FAULT", "TX_GOVERNOR_MIRROR", "WHEEL_OUTRUN_NEEDS_DRIVER",
                "WHEEL_OUTRUN_PASSIVE"),
   # inputs and parsing (no output of their own)
   "inputs": ("BLINKERS_ALT_STATE", "HOD_PARSE", "MDPS_ZERO_FAST_HOD_GRIP_GATE", "LEARN_FREEZE_HOD"),
   # sub-switches of a feature whose main switch is in the document
   "sub-switch": ("ANT_FIRM", "ANT_GAIN_SHADOW", "ANT_JERK", "ANT_UNWIND", "BSM_BLINKER_NO_CONCESSION", "CONF_BLEND_LC_EXEMPT",
                  "GRIP_FLOOR_EPS_PRESSED", "HAND_LANE_GAP_PRESS", "LANE_AVOID_RELEASE", "LANE_DROPOUT_EXIT_ON_ONE_LINE",
-                 "LANE_DROPOUT_HANDS_OFF", "PARKING_STALE_SIGNATURE_CLEAR", "PARKING_V2_GPS_CLEAR_ON_ROAD",
-                 "PARKING_V2_GPS_SIGNATURE", "ROAD_STOP_NO_PARKING", "TURN_EXIT_SOFT_EXEMPT"),
+                 "LANE_DROPOUT_HANDS_OFF", "PARKING_STALE_SIGNATURE_CLEAR", "ROAD_STOP_NO_PARKING", "TURN_EXIT_SOFT_EXEMPT"),
   # structure / efficiency / robustness switches: outputs identical or a guard for inputs that do not occur
-  "structure": ("CURVE_ADVISORY_RATIO", "LANE_CENTER_NONFINITE_GUARD", "LANE_STATE_RESET"),
+  "structure": ("LANE_CENTER_NONFINITE_GUARD", "LANE_STATE_RESET"),
 }
 _LEFT = frozenset(n for names in LEFT_OUT.values() for n in names)
 
@@ -119,14 +121,14 @@ def test_every_name_in_the_document_exists_in_the_code():
 
 def test_values_the_document_marks_as_shipped_match_the_code():
   marked = re.findall(r"`([A-Z][A-Z0-9_]{3,})\s*=\s*([^`]+)`\s*\(출하 값", _read(DOC))
-  assert len(marked) >= 4
+  assert len(marked) >= 1   # (4 until Phase 170, which removed the LANE_CENTER_I_* switches shipped at their kill value)
   for name, val in marked:
     assert _value(name) == ast.literal_eval(val.strip()), f"{DOC}: `{name} = {val}` is marked as the shipped value; the code has {_value(name)!r}"
 
 
 def test_every_boolean_switch_is_in_the_document_or_left_out_on_purpose():
   sw = switches()
-  assert len(sw) >= 90
+  assert len(sw) >= 73   # the scan finds them (76 since Phase 170 part 2 removed twelve more; 88 after part 1)
   doc = _doc_words()
   undocumented = sorted(n for n in sw if n not in doc and n not in _LEFT)
   assert not undocumented, f"boolean switches with no line in {DOC}: document them or add them to LEFT_OUT: {undocumented}"

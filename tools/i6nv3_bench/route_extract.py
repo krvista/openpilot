@@ -87,7 +87,7 @@ Saved (carState-rate grid, T relative to the first log message):
   v14 (12-10, t192 Phase 143 rain latch): wiper_b18 = the whole CCNC_WIPER byte 18 (bit 0 FRONT_WIPER_ON = the front-wiper
   switch in AUTO (report §173 wiper test; Phase 143 had read it as the wiper-OPERATING state - wrong, the wipes are on
   0x3D7); bit 6 WIPER_STALK_PULSE, a ~0.3 s mist / single-wipe flick, read only by the Phase 143 latch (off since Phase
-  145); bit 3 an unknown latch held for whole drives on d8-dc / de, not a lever position (v15); bits 0-1 together are
+  145, removed in Phase 170); bit 3 an unknown latch held for whole drives on d8-dc / de, not a lever position (v15); bits 0-1 together are
   the lever position, v15 wiper_mode), wiper_cnt = byte 2 (a change counter: +1 only when the payload changes); both -1
   before the first frame. rain_w / rain_act = carStateSP.rainWeight (Phase 142) / rainActive (Phase 143): the car
   controller's rain weight and flag; logs before those phases read 0 / False - reconstruct them from wiper / wiper_b18

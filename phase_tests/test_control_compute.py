@@ -14,8 +14,8 @@ from openpilot.selfdrive.controls.lib import drive_helpers as dh
 def test_lane_preview_reuses_only_fixed_geometry(monkeypatch):
   frame = cd._ModelFrame(mk_model(), 1)
   assert frame._pos is None
-  x, coeffs = frame.fit24
-  assert coeffs is not None and np.shares_memory(x, frame.position[0])
+  px = frame.position[0]
+  assert frame.position[0] is px
   interp = np.interp
   calls = []
 

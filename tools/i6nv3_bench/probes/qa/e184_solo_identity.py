@@ -48,14 +48,22 @@ DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_"
               # written and used for no output; removed in Phase 165 (the digest stays comparable with a tree before it)
               "alert_vm_limit_frames", "alert_vm_limit_cooldown_frames", "alert_max_angle_frames", "mzc_target",
               "prev_fault_lfa", "prev_lfa_icon",
+              # constant at the shipped switches and removed with them in Phase 170 (Phase 96 handoff, Phase 143 latch)
+              "lfa_handoff", "wiper_stale_frames",
+              # constant 0 at the shipped switches (PARKING_V2_CRUISE_FRAMES = 0) and removed with it in Phase 170
+              "parking_cruise_frames",
               # Phase 162: the trend catch-up's own state (constant with CMD_CATCHUP = False; absent in a tree before it).
               # Dropped always, so two trees that both have Phase 162 compare equal whatever this state does: compare
               # those with the messages (the step is in the 0x110 bytes) or with phase_tests/test_phase162.py.
               "cmd_lead", "cmd_trend_", "cc_qw", "cc_wire_last_c", "cc_q", "cc_bus_last_c", "cc_gain_cap", "cc_hold",
-              "cc_active", "cc_lag")
+              "cc_active", "cc_lag",
+              # Phase 172: the last bus step's own state (constant with TX_ENVELOPE_PASSIVE = False; absent before it)
+              "txl_")
 DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "_lat_cmd_lp", "_klane_lp", "_absdc_slow",
                "_delay_match", "_delay_extra_eff",
-               "_ant_pkey")   # holds id() values: differs between two processes of one tree
+               "_ant_pkey",   # holds id() values: differs between two processes of one tree
+               # constant at the shipped switches and removed with them in Phase 170 (Phase 155 b feed-forward I_b)
+               "_lcb_ib")
 DROPPED_LAC = ("_fb_integ", "_des_slow", "_fb_err_lp", "_trim_7a6", "direct")
 
 
@@ -604,13 +612,21 @@ def cc_update_pass(out):
   out["cc/update/0000"] = h.hexdigest(); out["cc/update/frames"] = n
 
 
+# Phase 170: the kills of the families whose sub-switches were removed (not part of "all"; --kill NAME only)
+FAMILY_KILLS = {
+  "LC_HOLD": False, "LC_HOLD_SOFT_ARM_NM": 0.0, "RAIN_WIPER_ON_FRAMES": 10**9, "RAIN_POSTFILTER": False,
+  "CURVE_YIELD": False, "EARLY_YIELD": False, "CURVE_YIELD_ONSET_FRAMES": 0, "PARKING_V2_STALE_FRAMES": 0,
+  "RAIN_HOLD_RATCHET": False, "RAIN_SLIP_HOLD": False, "RAIN_CLIMB_SCALE": False, "RAIN_DRY_SHADOW": False,
+}
+
+
 def apply_kill(name):
   from opendbc.car.hyundai.values import CarControllerParams as P
   names = list(CC_KILLS) if name == "all" else ([] if name in (None, "", "none") else [name])
   for k in names:
     if not hasattr(P, k):
       raise SystemExit(f"no such switch {k}")
-    setattr(P, k, CC_KILLS[k])
+    setattr(P, k, CC_KILLS[k] if k in CC_KILLS else FAMILY_KILLS[k])
 
 
 def run_cc(a, out, dump=None, only=None):
@@ -723,7 +739,7 @@ def mk_controls(real_vm=True):
   s.get_request_paused = lambda sm: False
   s.calibrated_pose = None
   s.steer_limited_by_safety = False
-  s.curvature = s.desired_curvature = s.predicted_lat_accel_ratio = 0.0
+  s.curvature = s.desired_curvature = 0.0
   s.bsm_guard = cd.BsmLaneGuard(DT)
   s.lowconf_cap = cd.LowConfRateCap(DT)
   s.lane_dropout = False; s.lane_dropout_clear_frames = 0; s.lane_dropout_frames = 0
@@ -748,7 +764,8 @@ def ctl_fill(s, CC, lg):
     ser(h, [float(a.curvature), float(a.steeringAngleDeg), float(a.torque), float(a.accel), float(s.desired_curvature),
             float(s.curvature), int(s.steer_flags), bool(s.lane_dropout), bool(CC.latActive), bool(CC.longActive),
             bool(CC.leftBlinker), bool(CC.rightBlinker), bool(lg.active), bool(lg.saturated), float(lg.steeringAngleDeg),
-            float(lg.steeringAngleDesiredDeg), float(getattr(s.LaC, "_fb_integ", 0.0)), float(s.predicted_lat_accel_ratio)])
+            float(lg.steeringAngleDesiredDeg), float(getattr(s.LaC, "_fb_integ", 0.0)),
+            float(getattr(s, "predicted_lat_accel_ratio", 0.0))])   # removed in Phase 170 (always 0.0 before it)
     ser_vars(h, s, DROPPED_CTL)
     ser_vars(h, s.LaC, DROPPED_LAC)
     ser_vars(h, s.lowconf_cap, ())

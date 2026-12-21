@@ -4,7 +4,9 @@
 The hold arms only if the blinker came on at >= 30 km/h (A) and |wheel| stayed below 30 deg for the 3 s before the arm
 (B). In strict frames (EPS flag / driver_pressed / raw |torque| >= 120 Nm not falling) the message gain is capped at the
 ungated Phase 112 machine's cap, so under a hand it is never above HEAD; out of them that cap rises at the 37a rise cap.
-Kill: LC_HOLD_TURN_GATE = False (= Phase 112 as before, HEAD 0f1d254)."""
+Its own switch LC_HOLD_TURN_GATE was removed in Phase 170 (the family's kill is LC_HOLD = False). The tests compare the
+shipped gate with the gate held open (test only: LC_HOLD_TURN_EDGE_KPH = LC_HOLD_TURN_FRAMES = -1, every blinker edge and
+every wheel history passes), which is HEAD 0f1d254 (Phase 112 without the gate) bit for bit (HEAD_DIGEST)."""
 import hashlib
 
 import numpy as np
@@ -22,8 +24,7 @@ HEAD_DIGEST = "19dc3fd69df977f3844ca7dfb89a24bca10dd06e94e1969c415990209913d4e0"
 def _phase122_off(monkeypatch):
   # Phase 122 (later) keeps a 10 % floor in the hold, returns in 0.8 s and debounces blinker gaps: this file pins the
   # Phase 114 design (its HEAD digests and the ~0 hold), so the Phase 122 switches are off here (test_phase122.py covers them)
-  for k, v in (("LC_HOLD_FLOOR_FRAC", 0.0), ("LC_HOLD_RETURN_S", 0.0), ("LC_HOLD_GAP_DEBOUNCE_FRAMES", 0),
-               ("LC_HOLD_TIMEOUT_RAMP", False)):
+  for k, v in (("LC_HOLD_FLOOR_FRAC", 0.0), ("LC_HOLD_RETURN_S", 0.0), ("LC_HOLD_GAP_DEBOUNCE_FRAMES", 0)):
     monkeypatch.setattr(P, k, v)
 
 
@@ -61,12 +62,12 @@ def blinker_below_30(i):
 SCEN = (lane_change, junction_turn, wheel_before_arm, blinker_below_30)
 
 
-def run(scen, gate=None, n=1500, lc=True):
-  """Open loop through the real CarController. gate None leaves LC_HOLD_TURN_GATE as it is (HEAD has none)."""
-  keep = {k: getattr(P, k) for k in ('EARLY_YIELD', 'LC_HOLD', 'LC_HOLD_TURN_GATE') if hasattr(P, k)}
+def run(scen, gate=True, n=1500, lc=True):
+  """Open loop through the real CarController. gate False holds the gate open (= HEAD 0f1d254, no gate)."""
+  keep = {k: getattr(P, k) for k in ('EARLY_YIELD', 'LC_HOLD', 'LC_HOLD_TURN_EDGE_KPH', 'LC_HOLD_TURN_FRAMES')}
   P.EARLY_YIELD, P.LC_HOLD = False, lc
-  if gate is not None:
-    P.LC_HOLD_TURN_GATE = gate
+  if not gate:
+    P.LC_HOLD_TURN_EDGE_KPH, P.LC_HOLD_TURN_FRAMES = -1.0, -1
   try:
     s = Sim()
     out = []
@@ -84,7 +85,7 @@ def run(scen, gate=None, n=1500, lc=True):
       setattr(P, k, v)
 
 
-def digest(gate=None):
+def digest(gate=True):
   h = hashlib.sha256()
   for sc in SCEN:
     for r in run(sc, gate):
@@ -97,14 +98,14 @@ def _arms(out):
 
 
 def test_shipped_values():
-  assert P.LC_HOLD is True and P.LC_HOLD_TURN_GATE is True          # owner instruction: ship ON if it passes (t165)
+  assert P.LC_HOLD is True and not hasattr(P, "LC_HOLD_TURN_GATE")   # shipped ON (t165); its switch removed (Phase 170)
   assert P.LC_HOLD_TURN_EDGE_KPH == 30.0 and P.LC_HOLD_TURN_DEG == 30.0 and P.LC_HOLD_TURN_FRAMES == 300
   assert P.LC_HOLD_TURN_STRICT_NM == 120.0
   assert P.LC_HOLD_MIN_KPH == 30.0 and P.LC_HOLD_PRE_FRAMES == 200 and P.LC_HOLD_LETGO_FRAMES == 50   # Phase 112 untouched
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0                            # press thresholds
 
 
-def test_kill_switch_identical_to_head(monkeypatch):
+def test_open_gate_is_head(monkeypatch):
   monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
   assert digest(gate=False) == HEAD_DIGEST
 

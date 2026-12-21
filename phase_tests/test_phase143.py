@@ -9,8 +9,9 @@
           the blind-spot indicator or the eGPU model icon (same corner) is up
   ext-14  route_extract v14: wiper_b18, wiper_cnt, rain_w, rain_act
 
-Phase 145 (report §173/§174): the bit is the AUTO switch POSITION, so RAIN_LATCH is OFF by default (the switch-based
-Phase 37a rule; test_phase145). The latch tests below switch it on (fixture `latch`) and keep checking the latch itself.
+Phase 145 (report §173/§174): the bit is the AUTO switch POSITION, so RAIN_LATCH was OFF by default (the switch-based
+Phase 37a rule; test_phase145). Phase 170 removed the latch, its switch and the carstate mist-pulse field (report §202);
+what stays here: rain mode is exactly the Phase 37a logic, card / capnp rainActive, the droplet (ui-7) and the extractor.
 """
 import math
 import os
@@ -20,15 +21,12 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from phase_tests.harness import Sim, make_cp, run_signal
-from opendbc.can import CANPacker
-from opendbc.car import DT_CTRL, structs, Bus
+import phase_tests.harness  # noqa: F401 (sys.path for opendbc)
+from opendbc.car import DT_CTRL
 from opendbc.car.hyundai.carcontroller import CarController
-from opendbc.car.hyundai.carstate import CarState
-from opendbc.car.hyundai.values import DBC, CarControllerParams as P
+from opendbc.car.hyundai.values import CarControllerParams as P
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KPH = 1 / 3.6
 
 
 def src(rel):
@@ -36,12 +34,7 @@ def src(rel):
     return f.read()
 
 
-# ====================================================================== rain-1: the latch (real CarController._update_rain)
-@pytest.fixture
-def latch(monkeypatch):
-  monkeypatch.setattr(P, "RAIN_LATCH", True)
-
-
+# ====================================================================== rain-1: rain mode = Phase 37a (real CarController._update_rain)
 def _state():
   return types.SimpleNamespace(wiper_on_frames=0, wiper_off_frames=0, wiper_stale_frames=0, rain_active=False, rain_w=0.0)
 
@@ -82,63 +75,8 @@ def _seg(n, on=False, stale=False, mist=False):
 
 
 def test_rain_1_constants():
-  assert P.RAIN_LATCH is False and P.RAIN_LATCH_HOLD_FRAMES == 60000                # Phase 145: off by default
+  assert not hasattr(P, "RAIN_LATCH") and not hasattr(P, "RAIN_LATCH_HOLD_FRAMES")   # Phase 170: removed
   assert P.RAIN_WIPER_ON_FRAMES == 500 and P.RAIN_WIPER_OFF_FRAMES == 6000       # owner: 5 s on, 60 s off kept
-  assert P.RAIN_LATCH_HOLD_FRAMES * DT_CTRL >= 3 * 195                          # longest in-rain AUTO gap seen (cc)
-
-
-def test_rain_1_on_debounce_unchanged(latch):
-  act, _, _ = _drive(_seg(P.RAIN_WIPER_ON_FRAMES - 1, on=True))
-  assert not any(act)
-  act, _, _ = _drive(_seg(P.RAIN_WIPER_ON_FRAMES, on=True))
-  assert act[-1] and not act[-2]
-
-
-def test_rain_1_auto_pause_holds_until_the_latch_expires(latch):
-  """AUTO with the rain sensor not asking for wipes (bit 0 = 0): held for 600 s, not 60 s"""
-  seq = _seg(1000, on=True) + _seg(P.RAIN_LATCH_HOLD_FRAMES - 1) + _seg(1)
-  act, w, _ = _drive(seq)
-  assert all(act[P.RAIN_WIPER_ON_FRAMES - 1:-1])                 # through the old 60 s point and 195 / 297 s gaps
-  assert act[1000 + P.RAIN_WIPER_OFF_FRAMES + 10] and w[1000 + 30000] > 0.99
-  assert not act[-1]                                             # 600 s after the last ON frame
-
-
-def test_rain_1_any_on_frame_restarts_the_hold(latch):
-  seq = _seg(600, on=True) + _seg(50000) + _seg(1, on=True) + _seg(P.RAIN_LATCH_HOLD_FRAMES - 1)
-  act, _, _ = _drive(seq)
-  assert all(act[600:])
-
-
-def test_rain_1_mist_pulse_rearms_but_never_starts(latch):
-  # active: a 0.3 s mist flick 500 s into a pause re-arms the hold (600 s from the flick)
-  seq = _seg(600, on=True) + _seg(50000) + _seg(30, mist=True) + _seg(P.RAIN_LATCH_HOLD_FRAMES - 1)
-  act, _, _ = _drive(seq)
-  assert all(act[600:])
-  act2, _, _ = _drive(seq + _seg(1))
-  assert not act2[-1]
-  # dry: a washer / mist flick alone never starts rain mode, nor do repeated ones
-  act, w, _ = _drive((_seg(30, mist=True) + _seg(200)) * 20)
-  assert not any(act) and max(w) == 0.0
-  # a mist bit on a stale message is not evidence
-  act, _, _ = _drive(_seg(600, on=True) + _seg(55000) + _seg(30, stale=True, mist=True) + _seg(5000))
-  assert not act[-1]
-
-
-def test_rain_1_lost_message_still_ends_after_60_s(latch):
-  """unknown input keeps the old 'not rain' fallback: stale for RAIN_WIPER_OFF_FRAMES (60 s) ends rain mode"""
-  act, _, _ = _drive(_seg(600, on=True) + _seg(P.RAIN_WIPER_OFF_FRAMES - 1, stale=True))
-  assert act[-1]
-  act, _, _ = _drive(_seg(600, on=True) + _seg(P.RAIN_WIPER_OFF_FRAMES, stale=True))
-  assert not act[-1]
-  # identical to the old logic for a message lost straight from ON
-  seq = _seg(600, on=True) + _seg(8000, stale=True)
-  assert [a for a, _ in _old_reference(seq)] == _drive(seq)[0]
-  # a short dropout inside an AUTO pause does not end it (stale run < 60 s, latch still running)
-  act, _, _ = _drive(_seg(600, on=True) + _seg(20000) + _seg(3000, stale=True) + _seg(20000))
-  assert act[-1]
-  # stale ON never counts as ON (as before)
-  act, w, _ = _drive(_seg(2000, on=True, stale=True))
-  assert not any(act) and max(w) == 0.0
 
 
 def _mixed_seq(seed=7, n=150000):
@@ -151,8 +89,7 @@ def _mixed_seq(seed=7, n=150000):
   return seq[:n]
 
 
-def test_rain_1_kill_switch_restores_phase_37a_exactly(monkeypatch):
-  monkeypatch.setattr(P, "RAIN_LATCH", False)
+def test_rain_1_is_phase_37a_exactly():
   seq = _mixed_seq()
   act, w, _ = _drive(seq)
   ref = _old_reference(seq)
@@ -160,68 +97,7 @@ def test_rain_1_kill_switch_restores_phase_37a_exactly(monkeypatch):
   assert sum(1 for a, b in zip(act, act[1:]) if a and not b) >= 2         # the sequence does exercise releases
 
 
-def test_rain_1_latch_only_ever_holds_longer(latch):
-  """the latch only adds rain-mode frames (rain mode lowers authority): every old-active frame is new-active"""
-  seq = _mixed_seq(seed=11)
-  new, wn, _ = _drive(seq)
-  old = _old_reference(seq)
-  assert all(n or not o for n, (o, _) in zip(new, old))
-  assert all(a >= b - 1e-12 for a, (_, b) in zip(wn, old))
-
-
-# cc 12-07 morning (rain) FRONT_WIPER_ON runs from the extracted route (state, seconds), t192
-CC_RUNS = [(0, 730.1), (1, 14.9), (0, 91.6), (1, 783.9), (0, 195.3), (1, 26.3), (0, 297.0)]
-CD_RUNS = [(0, 138.0), (1, 1504.6), (0, 82.5)]
-
-
-def _from_runs(runs):
-  seq = []
-  for s, ln in runs:
-    seq += _seg(round(ln / DT_CTRL), on=bool(s))
-  return seq
-
-
-@pytest.mark.parametrize("runs,old_rel", [(CC_RUNS, 3), (CD_RUNS, 1)])
-def test_rain_1_rainy_routes(runs, old_rel, latch):
-  seq = _from_runs(runs)
-  new, _, _ = _drive(seq)
-  old = [a for a, _ in _old_reference(seq)]
-  rel = lambda a: sum(1 for x, y in zip(a, a[1:]) if x and not y)   # noqa: E731
-  first = new.index(True)
-  assert rel(old) == old_rel and rel(new) == 0
-  assert all(new[first:])                                       # on from the first 5 s of wiping to the end of the drive
-  assert old.index(True) == first                               # the same start: nothing before the first wipe
-
-
 # ====================================================================== rain-2: carstate / card / capnp
-def _wiper_run(drains):
-  """drains: per carState step, the byte-18 values of the CCNC_WIPER frames in that drain -> (front_on, mist, stale)"""
-  CP = make_cp()
-  cs = CarState(CP, structs.CarParamsSP())
-  ps = cs.get_can_parsers(CP, structs.CarParamsSP())
-  pk = CANPacker(DBC['HYUNDAI_IONIQ_6_N'][Bus.pt])
-  bus = ps[Bus.pt].bus
-  t, out = 0, []
-  for vals in drains:
-    msgs = [pk.make_can_msg("MDPS", bus, {})]
-    for b in vals:
-      msgs.append(pk.make_can_msg("CCNC_WIPER", bus, {"FRONT_WIPER_ON": b & 1, "WIPER_STALK_PULSE": (b >> 6) & 1}))
-    t += 10_000_000
-    for p in ps.values():
-      p.update([(t, msgs)])
-    cs.update(ps)
-    out.append((cs.wiper_front_on, cs.wiper_mist_pulse, cs.wiper_stale))
-  return out
-
-
-def test_rain_2_carstate_mist_pulse_inside_one_drain():
-  r = _wiper_run([[0x00]] * 3 + [[0x40, 0x00]] + [[0x00], [], [0x01]])
-  assert [m for _, m, _ in r] == [False, False, False, True, False, False, False]
-  assert r[-1][0] is True and r[0][2] is False
-  r = _wiper_run([[0x41]])
-  assert r[0][:2] == (True, True)
-
-
 def test_rain_2_card_and_capnp():
   c = src("openpilot/selfdrive/car/card.py")
   assert "CS_SP.rainActive = bool(getattr(self.CI.CC, 'rain_active', False))" in c
@@ -232,14 +108,6 @@ def test_rain_2_card_and_capnp():
   with custom.CarStateSP.from_bytes(m.to_bytes()) as r:
     assert r.rainActive is True
   assert "rainActive @16 :Bool;" in src("openpilot/cereal/custom.capnp")
-
-
-def test_rain_2_controller_runs_the_latch(latch):
-  s = Sim()
-  run_signal(s, P.RAIN_WIPER_ON_FRAMES + 100, v=60 * KPH, wiper=True)
-  assert s.cc.rain_active
-  run_signal(s, P.RAIN_WIPER_OFF_FRAMES + 500, v=60 * KPH, wiper=False)   # an AUTO pause longer than 60 s
-  assert s.cc.rain_active and s.cc.rain_w > 0.99
 
 
 # ====================================================================== ui-7: the droplet
@@ -430,8 +298,6 @@ def test_ext_14_old_log_defaults():
 # ====================================================================== docs / kill switches
 def test_docs_and_kill_switches():
   v = src("opendbc_repo/opendbc/car/hyundai/values.py")
-  assert "RAIN_LATCH             = False" in v and "RAIN_LATCH = True restores the Phase 143 hold" in v
-  assert "Kill: RAIN_LATCH = False -> exactly the Phase 37a logic." in src("opendbc_repo/opendbc/car/hyundai/carcontroller.py")
-  rules = src("tools/i6nv3_bench/STEERING_RULES.md")
-  assert "RAIN_LATCH = False" in rules and "Phase 143" in rules
+  assert "RAIN_LATCH " not in v and "rain latch, off since Phase 145, was removed in Phase 170" in v
+  assert "wiper_mist_pulse" not in src("opendbc_repo/opendbc/car/hyundai/carstate.py")
   assert "Phase 143" in src("CHANGELOG.md")

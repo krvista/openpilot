@@ -125,7 +125,7 @@ def mk_controls():
   s.get_lat_active = lambda sm: True
   s.calibrated_pose = None
   s.steer_limited_by_safety = False
-  s.curvature = s.desired_curvature = s.predicted_lat_accel_ratio = 0.0
+  s.curvature = s.desired_curvature = 0.0
   s.bsm_guard = cd.BsmLaneGuard(0.01)   # Phase 37b (Controls built via __new__)
   s.lowconf_cap = cd.LowConfRateCap(0.01)   # Phase 41
   s.lane_dropout = False; s.lane_dropout_clear_frames = 0; s.lane_dropout_frames = 0   # Phase 39

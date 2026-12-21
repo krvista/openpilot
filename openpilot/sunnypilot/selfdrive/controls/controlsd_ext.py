@@ -137,20 +137,6 @@ class ControlsExt(ModelStateBase):
     return int(getattr(sm['carStateSP'], 'handFlags', 0))
 
   @staticmethod
-  def get_mdps_zero_fast(sm: messaging.SubMaster) -> tuple[float, float, float]:
-    """Phase 155: carStateSP (mdpsZeroFastDeg, mdpsZeroCompDeg, mdpsZeroBusDeg) - the fast MDPS zero offset learned this
-    ignition, the wire compensation's target and the shift actually on the bus last step (deg, + = left); zeros when
-    missing / stale / non-finite."""
-    if not _fresh(sm, 'carStateSP'):
-      return 0.0, 0.0, 0.0
-    cs_sp = sm['carStateSP']
-    b, c = float(getattr(cs_sp, 'mdpsZeroFastDeg', 0.0)), float(getattr(cs_sp, 'mdpsZeroCompDeg', 0.0))
-    k = float(getattr(cs_sp, 'mdpsZeroBusDeg', 0.0))
-    if not (math.isfinite(b) and math.isfinite(c) and math.isfinite(k)):
-      return 0.0, 0.0, 0.0
-    return b, c, k
-
-  @staticmethod
   def get_fcam_lines(sm: messaging.SubMaster) -> tuple[float, float, int, int]:
     """Phase 130: the factory camera's lane lines from carStateSP (left y, right y, left quality, right quality; m, + =
     right); qualities -1 when missing / stale."""

@@ -1,11 +1,10 @@
 """controlsd helpers — _lookahead_curvature (the model's action with the non-finite
-hold; its bounded-additive lookahead lead was removed in Phase 89) and
-_predicted_lat_accel_excess, exercised as the real unbound methods on a minimal
-stub self."""
+hold; its bounded-additive lookahead lead was removed in Phase 89), exercised as the
+real unbound method on a minimal stub self (the curve-advisory ratio
+_predicted_lat_accel_excess was removed in Phase 170)."""
 import math
 import types
 
-import numpy as np
 import pytest
 
 from phase_tests.harness_noncontrol import FakeParams  # noqa: F401 (stub install side effect)
@@ -90,41 +89,3 @@ class TestLookaheadCurvature:
     m.position.y[7] = float('nan')
     assert lookahead(StubSelf(), m) == 0.003
     assert lookahead(StubSelf(), parabola_model(k=-0.05, fallback=-0.002)) == -0.002
-
-
-class TestPredictedLatAccelExcess:
-  def pred(self, m, v, look=1.5):
-    return cd.Controls._predicted_lat_accel_excess(StubSelf(), m, v, lookahead_s=look)
-
-  def test_low_speed_zero(self):
-    m = parabola_model()
-    assert self.pred(m, 1.9) == 0.0
-
-  def test_short_trajectory_zero(self):
-    m = mk_model([0, 1], [0, 0])
-    assert self.pred(m, 15.0) == 0.0
-
-  def test_nan_trajectory_zero(self):
-    m = parabola_model()
-    m.position.x[3] = float('nan')
-    assert self.pred(m, 15.0) == 0.0
-
-  def test_sane_trajectory_matches_geometry(self):
-    k = 0.005
-    v = 10.0
-    m = parabola_model(k=k, n=24, dx=2.0)
-    out = self.pred(m, v)
-    # cubic fit of a parabola: curvature at dist d is exactly k (2nd deriv)
-    expected = v * v * k / cd.LAT_ACCEL_ENVELOPE
-    assert out == pytest.approx(expected, rel=0.05)
-    assert out >= 0.0
-
-  def test_result_finite_random_noise(self):
-    rng = np.random.default_rng(0)
-    for _ in range(50):
-      n = int(rng.integers(0, 30))
-      xs = np.sort(rng.uniform(0, 60, n))
-      ys = rng.normal(0, 1.0, n)
-      m = mk_model(xs.tolist(), ys.tolist())
-      out = self.pred(m, float(rng.uniform(0, 40)))
-      assert math.isfinite(out) and out >= 0.0

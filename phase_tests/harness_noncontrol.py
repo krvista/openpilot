@@ -4,7 +4,7 @@ The device native modules (params_pyx / msgq ipc_pyx) are aarch64 builds that
 cannot load on a development host, and cereal.messaging drags them in — so the
 few leaf modules the code under test only touches at *runtime* are stubbed at
 import time.  Everything under test (LaneDepartureWarning, the MADS event/state
-machines, controlsd's _lookahead_curvature / _predicted_lat_accel_excess) is
+machines, controlsd's _lookahead_curvature) is
 the real code.
 """
 import os

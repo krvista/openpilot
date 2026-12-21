@@ -18,8 +18,7 @@ KPH = 1 / 3.6
 def _phase122_off(monkeypatch):
   # Phase 122 (later) keeps a 10 % floor in the hold, returns in 0.8 s and debounces blinker gaps: this file pins the
   # Phase 112 design (its HEAD digests and the ~0 hold), so the Phase 122 switches are off here (test_phase122.py covers them)
-  for k, v in (("LC_HOLD_FLOOR_FRAC", 0.0), ("LC_HOLD_RETURN_S", 0.0), ("LC_HOLD_GAP_DEBOUNCE_FRAMES", 0),
-               ("LC_HOLD_TIMEOUT_RAMP", False)):
+  for k, v in (("LC_HOLD_FLOOR_FRAC", 0.0), ("LC_HOLD_RETURN_S", 0.0), ("LC_HOLD_GAP_DEBOUNCE_FRAMES", 0)):
     monkeypatch.setattr(P, k, v)
 
 

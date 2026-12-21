@@ -742,7 +742,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 37a rain mode: wiper debounce counters and the ramped weight 0..1
     self.wiper_on_frames = 0
     self.wiper_off_frames = 0
-    self.wiper_stale_frames = 0   # Phase 143: consecutive frames with the CCNC_WIPER message lost (stale / never seen)
     # Phase 51: HOD-touch debounce (frames of continuous driver torque above the yield start), refractory and arm
     self.hod_touch_frames = 0
     self.hod_touch_clear_frames = 10**6
@@ -889,7 +888,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.rpf_hold_bound = False   # telemetry: the slip hold stopped outward motion this frame
     self.rpf_tx_hist = deque(maxlen=CarControllerParams.GW_RELAY_HIST)   # the angles really sent (the relay check)
     self.hcf_norm_last = 0.0      # the normal path's final message gain last frame (the freeze's own reference)
-    self.rpf_gcap = None          # the filter's gain limit last frame while it was below the gain (RAIN_FB_CLIMB climb-back)
+    self.rpf_gcap = None          # the filter's gain limit last frame while it was below the gain (_rpf_climb climb-back)
     self.rpf_hcf_r = None         # RAIN_HOLD_RATCHET: the cap on the final message gain (a rain hold and its let-go), None = off
     self.rpf_hcf_flat = None      # ... its fixed level (0.8 x the final gain sent before the onset, as Phase 152)
     self.rpf_hcf_ret = 0          # ... frames of its climb-back since the let-go
@@ -938,9 +937,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lfa_hold_clears = deque()    # 75b: frame numbers at which a retry wait was cleared, inside the rate window
     self.lfa_fast_left = 0            # 75f: frames left of the fast-confirm window after a cruise-engagement edge
     self.cruise_enabled_prev = None   # 75f: cruiseState.enabled of the previous frame (None = no frame yet)
-    self.lfa_handoff = False          # Phase 96: below the handoff speed - the factory LFA is to be switched on
-    self.lfa_handoff_tries = 0        # Phase 96: switch-on pulses sent in this visit below the handoff speed
-    self.lfa_handoff_done = False     # Phase 96: this visit is settled (it came on once, or the tries ran out)
     self.first_ctrl_frame = True      # 75d
     self.lat_ungranted = False        # 75e: lateral on but not granted by the panda (CarControlSP.latGranted False)
     self.tx_rej_run = 0               # 75e: consecutive frames the panda rejected
@@ -976,7 +972,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.parking_road_frames = 0     # Phase 45: consecutive marked-road frames while latched
     self.parking_creep_holdoff = 0   # Phase 45 review: frames left in which the creep signature cannot arm
     self.parking_exit_frames = 0
-    self.parking_cruise_frames = 0   # Phase 76: cruise-engaged frames that qualify for the release
     self.parking_gps_sig = True      # Phase 76: no GPS fix yet since start (cleared by the first fix / release)
     self.parking_gps_only = False    # Phase 101a: the latch was armed by 'no GPS fix yet' alone
     self.dist_since_start = 0.0      # Phase 101a: metres driven since the controller started
@@ -991,15 +986,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 14-4 S1b: cold-start-at-low-speed departure signature (decided once).
     self.boot_parking_pending = True
 
-  def _lfa_hold_off(self, lfa_state: int, fast_confirm: bool = False, want_on: bool = False, pressed: bool = False,
-                    standstill: bool = False, fault: bool = False) -> bool:
+  def _lfa_hold_off(self, lfa_state: int, fast_confirm: bool = False) -> bool:
     """Phase 72a: keep the factory LFA switched off (values.py LFA_HOLD_OFF_*). Returns True on the frames the LFA
     button bit of LKAS_ALT must be high. lfa_state = LFAHDA_CLUSTER.LFA_ICON (0 off, 1 on / standby, 2 active,
     3 releasing, -1 unknown). One pulse = LFA_SYNC_PULSE_FRAMES frames; the controller toggles ~0.1 s later.
-    fast_confirm (Phase 75f): inside the window after a cruise-engagement edge - the short confirm time, for one pulse.
-    want_on (Phase 96 handoff): the same loop aimed at 'on' - icon 0 without a press for the confirm time -> a pulse.
-    standstill (Phase 96, only with LFA_HANDOFF): no pulse either way while stopped - it can be ignored there and would
-    only use up the rate window; it goes out once the car moves (the confirm time has run by then)."""
+    fast_confirm (Phase 75f): inside the window after a cruise-engagement edge - the short confirm time, for one pulse."""
     P = CarControllerParams
     if self.lfa_sync_pulse_remaining > 0:        # rest of a pulse already started
       self.lfa_sync_pulse_remaining -= 1
@@ -1010,8 +1001,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.lfa_hold_give_up -= 1
     while self.lfa_hold_pulses and self.frame - self.lfa_hold_pulses[0] >= P.LFA_HOLD_OFF_WINDOW_FRAMES:
       self.lfa_hold_pulses.popleft()
-    if want_on:
-      return self._lfa_handoff_on(lfa_state, pressed, standstill, fault)
     if lfa_state == 0:
       self.lfa_hold_on_frames = 0
       self.lfa_hold_tries = 0
@@ -1034,12 +1023,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if fast_confirm and 0 < P.LFA_HOLD_OFF_FAST_CONFIRM_FRAMES < confirm:
       confirm = P.LFA_HOLD_OFF_FAST_CONFIRM_FRAMES
     self.lfa_hold_on_frames = min(self.lfa_hold_on_frames + 1, P.LFA_HOLD_OFF_CONFIRM_FRAMES)
-    if self.lfa_hold_on_frames < confirm or self.lfa_hold_wait > 0 or self.lfa_hold_give_up > 0 or standstill:
+    if self.lfa_hold_on_frames < confirm or self.lfa_hold_wait > 0 or self.lfa_hold_give_up > 0:
       return False
     return self._lfa_hold_pulse()
 
   def _lfa_hold_pulse(self) -> bool:
-    """One LFA button pulse under the 72a rate limit (shared by the hold-off and the Phase 96 handoff)."""
+    """One LFA button pulse under the 72a rate limit."""
     P = CarControllerParams
     if len(self.lfa_hold_pulses) >= P.LFA_HOLD_OFF_MAX_PULSES:   # the car keeps switching it back on: stop for a while
       self.lfa_hold_give_up = P.LFA_HOLD_OFF_GIVE_UP_FRAMES
@@ -1053,38 +1042,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lfa_fast_left = 0                       # Phase 75f: one fast pulse per cruise edge
     return True
 
-  def _lfa_handoff_on(self, lfa_state: int, pressed: bool, standstill: bool, fault: bool) -> bool:
-    """Phase 96: the 72a loop aimed at 'on' (called from _lfa_hold_off after the pulse / timer bookkeeping).
-    lfa_hold_on_frames counts frames of icon 0 here. One attempt per visit below the handoff speed: at most
-    LFA_HANDOFF_MAX_TRIES pulses, and once the factory LFA has come on (icon 1 / 2) it is never switched on again in
-    the same visit - if it switches itself off (its own hands-off escalation, a fault, the driver's button) or never
-    comes on, it stays off and we steer. Icon 3 / unknown / a steering press / FAULT_LFA = no pulse."""
-    P = CarControllerParams
-    self.lfa_hold_off_seen = 0
-    if lfa_state in (1, 2):
-      self.lfa_hold_on_frames = 0
-      self.lfa_hold_tries = 0
-      self.lfa_hold_wait = 0                     # the toggle has happened: a take-back need not wait out the retry time
-      self.lfa_handoff_done = True
-      return False
-    if lfa_state != 0 or pressed or fault or self.lfa_handoff_done:
-      self.lfa_hold_on_frames = 0
-      return False
-    if self.lfa_handoff_tries >= P.LFA_HANDOFF_MAX_TRIES:
-      self.lfa_handoff_done = True
-      return False
-    self.lfa_hold_on_frames = min(self.lfa_hold_on_frames + 1, P.LFA_HOLD_OFF_CONFIRM_FRAMES)
-    if (self.lfa_hold_on_frames < P.LFA_HOLD_OFF_CONFIRM_FRAMES or self.lfa_hold_wait > 0 or self.lfa_hold_give_up > 0
-        or standstill):
-      return False
-    # a switch-on leaves the last LFA_HANDOFF_RESERVE pulses of the rate window to the switch-off, so the handoff
-    # itself cannot make the hold-off pause (and leave the factory LFA on above the take-back speed)
-    if len(self.lfa_hold_pulses) + 1 > P.LFA_HOLD_OFF_MAX_PULSES - P.LFA_HANDOFF_RESERVE:
-      return False
-    pulse = self._lfa_hold_pulse()
-    self.lfa_handoff_tries += pulse
-    return pulse
-
   def _update_rain(self, CS) -> None:
     """Phase 37a / 143 / 145 rain mode: CCNC_WIPER -> debounced flag rain_active -> ramped weight rain_w (tau up 3 s, down 10 s).
 
@@ -1093,22 +1050,17 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     Phase 145 (report §173 wiper test): the bit is the front-wiper switch POSITION AUTO (1 from the moment the stalk is
     put in AUTO, wipes or not; the wipes themselves are on 0x3D7), so this is the owner's switch-based rule: rain mode
     5 s after the switch goes to AUTO, off 60 s after it leaves AUTO (Phase 145; since Phase 147 AUTO, LOW or HIGH,
-    below). The default (RAIN_LATCH = False) is exactly the Phase 37a logic.
-    Phase 143 RAIN_LATCH (off by default since Phase 145): it took the bit for the wiper-OPERATING state and held rain
-    mode until the bit had been not-ON for RAIN_LATCH_HOLD_FRAMES (600 s), a mist pulse (bit 6) re-arming the hold, a
-    lost message still ending it after RAIN_WIPER_OFF_FRAMES (60 s). As the bit is the switch position, that only
-    stretched rain mode 600 s past the switch leaving AUTO (de 12-11: 868 s on a dry road).
-    Kill: RAIN_LATCH = False -> exactly the Phase 37a logic.
-    Phase 147 (values.py RAIN_WIPER_MODE, report §179): the input is the whole lever position FRONT_WIPER_MODE (byte 18
-    bits 0-1: 1 AUTO, 2 LOW, 3 HIGH) instead of bit 0 (which LOW leaves 0): rain mode 5 s after the lever is put in
-    AUTO, LOW or HIGH, off 60 s after it leaves all three; a mist (0x40) reads OFF. Kill: RAIN_WIPER_MODE = False.
+    below): the Phase 37a debounce. (The Phase 143 600 s latch, off since Phase 145, was removed in Phase 170.)
+    Phase 147 (report §179): the input is the whole lever position FRONT_WIPER_MODE (byte 18 bits 0-1: 1 AUTO, 2 LOW,
+    3 HIGH) instead of bit 0 (which LOW leaves 0): rain mode 5 s after the lever is put in AUTO, LOW or HIGH, off 60 s
+    after it leaves all three; a mist (0x40) reads OFF. (Its kill switch RAIN_WIPER_MODE was removed in Phase 170.)
     Phase 145 (values.py RAIN_DRY_SHADOW): the dry clone sees no rain (flag off, weight 0); the controller is unchanged.
     """
     stale = bool(getattr(CS, "wiper_stale", True))
-    # Phase 147 (values.py RAIN_WIPER_MODE): the lever in AUTO, LOW or HIGH (FRONT_WIPER_MODE != 0; a mist reads 0);
-    # a CarState without the field (older harnesses) or the kill switch: bit 0 only (AUTO / HIGH, Phase 145)
+    # Phase 147: the lever in AUTO, LOW or HIGH (FRONT_WIPER_MODE != 0; a mist reads 0); a CarState without the field
+    # (older harnesses): bit 0 only (AUTO / HIGH, Phase 145)
     _mode = getattr(CS, "wiper_mode", None)
-    if CarControllerParams.RAIN_WIPER_MODE and _mode is not None:
+    if _mode is not None:
       wiper_on = int(_mode) != 0 and not stale
     else:
       wiper_on = bool(getattr(CS, "wiper_front_on", False)) and not stale
@@ -1116,17 +1068,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.wiper_on_frames = min(self.wiper_on_frames + 1, 10**6); self.wiper_off_frames = 0
     else:
       self.wiper_off_frames = min(self.wiper_off_frames + 1, 10**6); self.wiper_on_frames = 0
-    if CarControllerParams.RAIN_LATCH:
-      self.wiper_stale_frames = min(self.wiper_stale_frames + 1, 10**6) if stale else 0
-      if self.rain_active and not stale and bool(getattr(CS, "wiper_mist_pulse", False)):
-        self.wiper_off_frames = 0                      # mist / single-wipe flick in rain: re-arm the hold
-      release = (self.wiper_off_frames >= CarControllerParams.RAIN_LATCH_HOLD_FRAMES
-                 or self.wiper_stale_frames >= CarControllerParams.RAIN_WIPER_OFF_FRAMES)
-    else:
-      release = self.wiper_off_frames >= CarControllerParams.RAIN_WIPER_OFF_FRAMES
     if self.wiper_on_frames >= CarControllerParams.RAIN_WIPER_ON_FRAMES:
       self.rain_active = True
-    elif release:
+    elif self.wiper_off_frames >= CarControllerParams.RAIN_WIPER_OFF_FRAMES:
       self.rain_active = False
     _rt = CarControllerParams.RAIN_RAMP_UP_TAU_S if self.rain_active else CarControllerParams.RAIN_RAMP_DN_TAU_S
     self.rain_w += (DT_CTRL / (_rt + DT_CTRL)) * ((1.0 if self.rain_active else 0.0) - self.rain_w)
@@ -1201,7 +1145,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         is not followed (up to 0.1 deg across the wheel to the inside, the gain then scaled so gain x |wire - wheel| is
         not above the normal one)
       - after a gain limit (fallback / hold rounding) the limit climbs back at ACIGAIN_RATE_UP_CAP_V[0] / frame from the
-        limited gain (RAIN_FB_CLIMB; filter state only, the normal chain is untouched)
+        limited gain (_rpf_climb; filter state only, the normal chain is untouched)
     A clone, the kill switch, an inactive wire, or no governor: the normal wire (and the chain is reset)."""
     P = CarControllerParams
     self.rpf_on = self.rpf_fb = self.rpf_hold_bound = False
@@ -1214,7 +1158,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     w = min(self.rain_w, 1.0)
     rain = w >= P.RAIN_CLIMB_MIN_W
     jmax = self.params.ANGLE_LIMITS.MAX_LATERAL_JERK
-    J = jmax + w * (P.RAIN_SLEW_JERK - jmax) if (rain and P.RAIN_SLEW_JERK > 0.0) else math.inf
+    J = jmax + w * (P.RAIN_SLEW_JERK - jmax) if rain else math.inf
     if J >= P.RAIN_SLEW_OFF_JERK:
       J = math.inf                    # the rain_w decay tail: no slew (the VM conversion is stricter than the panda's)
     hold = int(hold_side) if (rain and P.RAIN_SLIP_HOLD and hold_side in (-1, 1)) else 0
@@ -1236,7 +1180,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if hold != 0 and step * hold > 0.0:
         lim = 0.0                     # slip hold: no further out on the held side
         self.rpf_hold_bound = True
-        hold_in = bool(P.RAIN_SLIP_HOLD_ROUND_IN and not hand)
+        hold_in = not hand
       elif not hand and prev * wire_n > 0.0 and abs(wire_n) < abs(prev):
         lim = math.inf                # R5: unwinding toward straight with no hand on is never slowed
       elif J < math.inf:
@@ -1291,13 +1235,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     return out, self._rpf_climb(g_lim, gain_tx)
 
   def _rpf_climb(self, g_lim, gain_tx):
-    """Phase 151 (RAIN_FB_CLIMB): after a frame whose gain the rain wire filter limited, the limit climbs back at
+    """Phase 151: after a frame whose gain the rain wire filter limited, the limit climbs back at
     ACIGAIN_RATE_UP_CAP_V[0] / frame from the limited gain (one more min; no step from 0 to the normal gain). Filter
-    state only (rpf_gcap); None when nothing limits."""
+    state only (rpf_gcap); None when nothing limits. (Its kill switch RAIN_FB_CLIMB was removed in Phase 170.)"""
     P = CarControllerParams
-    if not P.RAIN_FB_CLIMB:
-      self.rpf_gcap = None
-      return g_lim
     if self.rpf_gcap is not None:
       cap = math.floor((self.rpf_gcap + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004
       g_lim = cap if g_lim is None else min(g_lim, cap)
@@ -1338,7 +1279,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         on, fast = False, True
       elif fr > P.LC_HOLD_MAX_FRAMES:
         on, fast = False, False
-        if ret > 0 and P.LC_HOLD_TIMEOUT_RAMP:   # Phase 122 (D2): the timeout takes the quick return too
+        if ret > 0:            # Phase 122 (D2): the timeout takes the quick return too
           rate = max(1.0 - cap, 0.0) / ret
       elif not blinker_on:
         if deb > 0:            # Phase 122 (D1): a short gap does not end the hold; the return runs from blinker off
@@ -1608,8 +1549,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           cap = min(tgt, cap + P.EARLY_YIELD_RATE_UP)
     return (cap, hold, quiet, post)
 
-  def _lc_soft_arm_step(self, CS, tq_raw: float, letgo: bool, blinker_on: bool, side: int, v_kph: float, gain, active: bool,
-                        ext: bool) -> None:
+  def _lc_soft_arm_step(self, CS, tq_raw: float, letgo: bool, blinker_on: bool, side: int, v_kph: float, gain,
+                        active: bool) -> None:
     """Phase 127 (values.py LC_HOLD_SOFT_ARM_*): a separate copy of the gated Phase 112 / 114 / 122 machine, armed by a
     soft push toward the blinker side instead of a press. Its cap (self.lc_sa[0]) only enters the final min() of
     _gain_caps, so it can only lower the gain; nothing else reads it."""
@@ -1628,9 +1569,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # the push counts only on a frame that may arm: once per episode, fast enough, wheel near centre (no junction turn)
     push = (self.lc_sa_cnt >= P.LC_HOLD_SOFT_ARM_FRAMES and not self.lc_sa_done and v_kph >= P.LC_HOLD_SOFT_ARM_MIN_KPH
             and math.isfinite(_w) and abs(_w) < P.LC_HOLD_SOFT_ARM_MAX_DEG)
-    ok = (self.lc_edge_kph >= P.LC_HOLD_TURN_EDGE_KPH and self.lc_turn_age > P.LC_HOLD_TURN_FRAMES) if P.LC_HOLD_TURN_GATE else True
+    ok = self.lc_edge_kph >= P.LC_HOLD_TURN_EDGE_KPH and self.lc_turn_age > P.LC_HOLD_TURN_FRAMES
     st, xt = self._lc_hold_step(self.lc_sa, push, letgo, blinker_on, v_kph, gain, active, ok,
-                                self.lc_sa_xt if ext else None, side, self.lc_g_ref)
+                                self.lc_sa_xt, side, self.lc_g_ref)
     if not st[1]:
       st = st[:3] + (False,) + st[4:]   # no pending arm: it arms on the push frame or not at all
     else:
@@ -1670,33 +1611,29 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       letgo = self.lc_letgo >= P.LC_HOLD_LETGO_FRAMES
       st = (self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames)
       strict = press or (a >= P.LC_HOLD_TURN_STRICT_NM and not bool(getattr(self, 'fr_falling', False)))
-      # Phase 122: floor / quick return / gap debounce on the gated machine (values.py LC_HOLD_FLOOR_FRAC ...)
-      ext = P.LC_HOLD_FLOOR_FRAC > 0.0 or P.LC_HOLD_RETURN_S > 0.0 or P.LC_HOLD_GAP_DEBOUNCE_FRAMES > 0
-      xt = self.lc_xt if ext else None
+      # Phase 122: floor / quick return / gap debounce on the gated machine (values.py LC_HOLD_FLOOR_FRAC ...; all three
+      # 0 = Phase 114). Phase 170 removed the switches LC_HOLD_TURN_GATE and LC_HOLD_TIMEOUT_RAMP and the Phase 112
+      # path without the gate and without Phase 122 (the ungated machine lc_sh still runs as the strict-frame cap).
+      xt = self.lc_xt
       side = (1 if CS.out.leftBlinker else 0) | (2 if CS.out.rightBlinker else 0)
-      if ext and not self.lc_on and not press and a < P.LC_HOLD_LETGO_NM and gain is not None and active:
+      if not self.lc_on and not press and a < P.LC_HOLD_LETGO_NM and gain is not None and active:
         self.lc_g_ref = float(gain)   # the gain before the push (light hand, no press, out of a hold)
-      if P.LC_HOLD_TURN_GATE or ext:
-        # Phase 114: no arm on a junction turn - the blinker came on below LC_HOLD_TURN_EDGE_KPH, or |wheel| >=
-        # LC_HOLD_TURN_DEG in the last LC_HOLD_TURN_FRAMES. In strict frames (press, or raw |torque| >= 120 Nm not
-        # falling) the gain is capped at the ungated (HEAD) machine's, so it is never above HEAD under a hand.
-        # Phase 122: that machine stays Phase 112 as before; only while the gated hold is on with the blinker on (not in
-        # a blinker gap) is the strict cap raised to its floor (the owner-approved 10 %), so the quick return and the gap
-        # never give a pressing hand more than HEAD.
-        ok = (self.lc_edge_kph >= P.LC_HOLD_TURN_EDGE_KPH and self.lc_turn_age > P.LC_HOLD_TURN_FRAMES) if P.LC_HOLD_TURN_GATE else True
-        self.lc_sh = self._lc_hold_step(self.lc_sh, press, letgo, blinker_on, v_kph, gain, active, True)[0]
-        st, xt = self._lc_hold_step(st, press, letgo, blinker_on, v_kph, gain, active, ok, xt, side, self.lc_g_ref)
-        if strict:
-          self.lc_tg_cap = max(self.lc_sh[0], xt[0]) if (xt is not None and st[1] and xt[2] == 0) else self.lc_sh[0]
-        else:
-          self.lc_tg_cap = min(1.0, self.lc_tg_cap + P.ACIGAIN_RATE_UP_CAP_V[0])
+      # Phase 114: no arm on a junction turn - the blinker came on below LC_HOLD_TURN_EDGE_KPH, or |wheel| >=
+      # LC_HOLD_TURN_DEG in the last LC_HOLD_TURN_FRAMES. In strict frames (press, or raw |torque| >= 120 Nm not
+      # falling) the gain is capped at the ungated (HEAD) machine's, so it is never above HEAD under a hand.
+      # Phase 122: that machine stays Phase 112 as before; only while the gated hold is on with the blinker on (not in
+      # a blinker gap) is the strict cap raised to its floor (the owner-approved 10 %), so the quick return and the gap
+      # never give a pressing hand more than HEAD.
+      ok = self.lc_edge_kph >= P.LC_HOLD_TURN_EDGE_KPH and self.lc_turn_age > P.LC_HOLD_TURN_FRAMES
+      self.lc_sh = self._lc_hold_step(self.lc_sh, press, letgo, blinker_on, v_kph, gain, active, True)[0]
+      st, xt = self._lc_hold_step(st, press, letgo, blinker_on, v_kph, gain, active, ok, xt, side, self.lc_g_ref)
+      if strict:
+        self.lc_tg_cap = max(self.lc_sh[0], xt[0]) if (xt is not None and st[1] and xt[2] == 0) else self.lc_sh[0]
       else:
-        st = self._lc_hold_step(st, press, letgo, blinker_on, v_kph, gain, active, True)[0]
-        self.lc_sh, self.lc_tg_cap = st, 1.0
-      if xt is not None:
-        self.lc_xt = xt
+        self.lc_tg_cap = min(1.0, self.lc_tg_cap + P.ACIGAIN_RATE_UP_CAP_V[0])
+      self.lc_xt = xt
       self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames = st
-      self._lc_soft_arm_step(CS, tq_raw, letgo, blinker_on, side, v_kph, gain, active, ext)
+      self._lc_soft_arm_step(CS, tq_raw, letgo, blinker_on, side, v_kph, gain, active)
     else:
       self.lc_cap, self.lc_on, self.lc_tg_cap = 1.0, False, 1.0
       self.lc_sa, self.lc_sa_cnt, self.lc_sa_done, self.lc_sa_off = (1.0, False, False, False, 10**6, 0), 0, False, 0
@@ -1732,7 +1669,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Cap on the message gain.
     cy = 1.0
     if P.EARLY_YIELD and P.CURVE_YIELD:
-      nm_c = P.CURVE_YIELD_NM_CY160 if P.CURVE_YIELD_CY160 else P.CURVE_YIELD_NM
+      nm_c = P.CURVE_YIELD_NM
       _t = tq_raw if math.isfinite(tq_raw) else 0.0
       _k = k_req if math.isfinite(k_req) else 0.0
       a_out = abs(_t) if _t * _k < 0.0 else 0.0
@@ -3244,9 +3181,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if math.isfinite(v_ego_safe):
       self.dist_since_start = min(self.dist_since_start + max(v_ego_safe, 0.0) * DT_CTRL, 1e9)
     gps_max_m = CarControllerParams.PARKING_V2_GPS_SIG_MAX_M
-    if park_v2 and gps_max_m > 0.0 and self.dist_since_start >= gps_max_m:
+    if park_v2 and self.dist_since_start >= gps_max_m:
       self.parking_gps_sig = False
-    park_gps_now = park_v2 and CarControllerParams.PARKING_V2_GPS_SIGNATURE and self.parking_gps_sig   # level, not latched
+    park_gps_now = park_v2 and self.parking_gps_sig   # level, not latched
     if (self.parking_low_speed_frames >= PARKING_MODE_ENTER_SUSTAIN_FRAMES
         and (self.parking_signature_seen or park_gps_now)):
       if not self.parking_mode_active:
@@ -3259,7 +3196,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_mode_active = True
     if self.parking_signature_seen:
       self.parking_gps_only = False
-    if (park_v2 and gps_max_m > 0.0 and self.parking_mode_active and self.parking_gps_only
+    if (park_v2 and self.parking_mode_active and self.parking_gps_only
         and self.dist_since_start >= gps_max_m and not self.parking_signature_seen):
       self.road_context = True
       self.parking_mode_active = False
@@ -3283,26 +3220,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if (v_ego_safe >= CarControllerParams.PARKING_V2_EXIT_MS) if park_v2 else (v_ego_safe > PARKING_MODE_EXIT_MS):
       self.parking_exit_frames = min(self.parking_exit_frames + 1, park_exit_sustain)
       # Phase 81c: on the road for 3 s without a latch - 'no fix yet' is no parking sign any more (a start above 30 km/h
-      # kept it live until the first fix, ~190 s offline, and the first 3 s below 30 km/h would then latch). Kill: False.
-      if (park_v2 and CarControllerParams.PARKING_V2_GPS_CLEAR_ON_ROAD and self.parking_exit_frames >= park_exit_sustain
-          and not self.parking_mode_active):
+      # kept it live until the first fix, ~190 s offline, and the first 3 s below 30 km/h would then latch).
+      if park_v2 and self.parking_exit_frames >= park_exit_sustain and not self.parking_mode_active:
         self.parking_gps_sig = False
     else:
       self.parking_exit_frames = 0
-    # Phase 76: the driver's cruise engagement on a straight wheel releases the latch
-    park_cruise_n = CarControllerParams.PARKING_V2_CRUISE_FRAMES if park_v2 else 0
-    if (park_cruise_n > 0 and self.parking_mode_active and CS.out.cruiseState.enabled
-        and v_ego_safe >= PARKING_RELEASE_MIN_MS and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
-        and math.isfinite(op_curv_raw) and abs(op_curv_raw - steer_angle_safe) < PARKING_RELEASE_CMD_GAP_DEG):
-      self.parking_cruise_frames += 1
-    else:
-      self.parking_cruise_frames = 0
-    if park_cruise_n > 0 and self.parking_cruise_frames >= park_cruise_n:
-      self.road_context = True
-      self.parking_mode_active = False
-      self.parking_signature_seen = False
-      self.parking_gps_sig = False
-      self.parking_cruise_frames = 0
     if self.parking_exit_frames >= park_exit_sustain:
       self.road_context = True        # Phase 73a: above the latch's exit speed for its sustain time = on the road
       # Phase 75c: a signature that never armed the latch is stale here (none can be set above the entry speed)
@@ -3325,7 +3247,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_road_frames = 0
     # Phase 103: engaged latch, faint-lane road release
     eng_n = CarControllerParams.PARKING_V2_ENGAGED_FRAMES
-    if (eng_n > 0 and self.parking_mode_active and self.parking_engaged and math.isfinite(lane_p)
+    if (self.parking_mode_active and self.parking_engaged and math.isfinite(lane_p)
         and lane_p >= CarControllerParams.PARKING_V2_ENGAGED_LANE_PROB
         and CarControllerParams.PARKING_V2_ENGAGED_MIN_MS <= v_ego_safe <= CarControllerParams.PARKING_V2_EXIT_MS
         and math.isfinite(CS.out.steeringAngleDeg) and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
@@ -3333,7 +3255,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_engaged_frames += 1
     else:
       self.parking_engaged_frames = 0
-    if eng_n > 0 and self.parking_engaged_frames >= eng_n:
+    if self.parking_engaged_frames >= eng_n:
       self.parking_engaged_frames = 0
       self.parking_road_frames = PARKING_RELEASE_FRAMES      # released below through the marked-road path
     # Phase 116: a road latch whose wheel has been quiet for a long time is released by a straight road-speed drive
@@ -3354,7 +3276,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_stale_frames = 0
       self.parking_road_frames = PARKING_RELEASE_FRAMES      # released below through the marked-road path
     road_need = PARKING_RELEASE_FRAMES
-    if self.parking_engage_window > 0 and CarControllerParams.PARKING_V2_ENGAGE_ROAD_FRAMES > 0:
+    if self.parking_engage_window > 0:
       road_need = min(road_need, CarControllerParams.PARKING_V2_ENGAGE_ROAD_FRAMES)   # Phase 101b
     if PARKING_RELEASE_FRAMES > 0 and self.parking_road_frames >= road_need:
       self.road_context = True        # Phase 73a: the marked-road release counts as well
@@ -3610,33 +3532,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       elif self.lfa_fast_left > 0:
         self.lfa_fast_left -= 1
       self.cruise_enabled_prev = _cruise_on
-      # Phase 96: low-speed handoff - below LFA_HANDOFF_ON_KPH (MADS on and active) the loop switches the factory LFA
-      # on, above LFA_HANDOFF_OFF_KPH, with MADS off or paused the hold-off switches it off again
-      _handoff = CarControllerParams.LFA_HANDOFF
-      if _handoff:
-        _kph = CS.out.vEgo * CV.MS_TO_KPH
-        # out of the zone: MADS off, above the take-back speed, a non-finite speed, or op's own manual-control latches
-        # (parking mode, reverse and the crawl after it), where op leaves the wheel to the driver on purpose
-        if (not mads_enabled or not math.isfinite(_kph) or _kph > CarControllerParams.LFA_HANDOFF_OFF_KPH
-            or self.parking_mode_active or self.was_in_reverse):
-          if self.lfa_handoff and lfa_state in (1, 2):   # leaving with it on: the toggle has happened, so the switch-off
-            self.lfa_hold_wait = 0                       # need not wait out a switch-on's retry time
-          self.lfa_handoff = False
-          self.lfa_handoff_tries = 0                # the next visit starts a fresh attempt
-          self.lfa_handoff_done = False
-        elif not getattr(self._cc_sp.mads, 'active', True):  # MADS paused (e.g. its brake pause): no switch-on, and one
-          if self.lfa_handoff and lfa_state in (1, 2):
-            self.lfa_hold_wait = 0
-          self.lfa_handoff_done |= self.lfa_handoff           # already on is taken back and not switched on this visit
-          self.lfa_handoff = False                            # (not CC.latActive: op lateral drops at every stop, where
-                                                              # the factory LFA should stay on and hold the wheel)
-        elif _kph < CarControllerParams.LFA_HANDOFF_ON_KPH:
-          self.lfa_handoff = True
       lfa_sync_pulse = self._lfa_hold_off(lfa_state, self.lfa_fast_left > 0
-                                          and self.frame >= CarControllerParams.LFA_HOLD_OFF_FAST_GUARD_FRAMES,
-                                          want_on=self.lfa_handoff, pressed=bool(CS.out.steeringPressed),
-                                          standstill=bool(_handoff and CS.out.standstill),
-                                          fault=bool(getattr(CS, 'fault_lfa', 0)))
+                                          and self.frame >= CarControllerParams.LFA_HOLD_OFF_FAST_GUARD_FRAMES)
     else:
       lfa_sync_pulse = False
 

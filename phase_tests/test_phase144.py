@@ -22,13 +22,11 @@ from opendbc.car.hyundai.values import CarControllerParams as P
 HEAD_DIGEST = "1273086bfbff0f963aba9f76b7abbdd12c46e892b3f58bcae85de40ad9ff3d55"
 
 
-def run(cy, onset=None, cy160=None, **kw):
-  keep = {k: getattr(P, k) for k in ('CURVE_YIELD', 'CURVE_YIELD_ONSET_FRAMES', 'CURVE_YIELD_CY160')}
+def run(cy, onset=None, **kw):
+  keep = {k: getattr(P, k) for k in ('CURVE_YIELD', 'CURVE_YIELD_ONSET_FRAMES')}
   P.CURVE_YIELD = cy
   if onset is not None:
     P.CURVE_YIELD_ONSET_FRAMES = onset
-  if cy160 is not None:
-    P.CURVE_YIELD_CY160 = cy160
   try:
     return drive(True, **kw)
   finally:
@@ -63,7 +61,8 @@ def scenario_trace():
 def test_shipped():
   assert P.CURVE_YIELD is True
   assert P.CURVE_YIELD_NM == [130.0, 400.0] and P.CURVE_YIELD_K == [0.8e-3, 4e-3] and P.CURVE_YIELD_MIN_KPH == 30.0
-  assert P.CURVE_YIELD_ONSET_FRAMES == 8 and P.CURVE_YIELD_CY160 is False and P.CURVE_YIELD_NM_CY160 == [160.0, 400.0]
+  assert P.CURVE_YIELD_ONSET_FRAMES == 8
+  assert not hasattr(P, "CURVE_YIELD_CY160") and not hasattr(P, "CURVE_YIELD_NM_CY160")   # Phase 170: removed
   assert P.EARLY_YIELD_NM == [80.0, 400.0] and P.EARLY_YIELD_MADS_NM == [110.0, 400.0] and P.EARLY_YIELD_GAIN == [1.0, 0.2]
   assert P(make_cp()).STEER_THRESHOLD == 350 and P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
 
@@ -148,15 +147,6 @@ def test_held_push_yields_after_the_onset(cruise):
   assert abs(g_on[650] - g_p0[650]) <= 0.02
 
 
-@pytest.mark.parametrize("nm,lower", [(-150.0, False), (-250.0, True)])
-def test_cy160_fallback_switch(nm, lower):
-  tq = lambda i: nm if 300 <= i < 700 else 0.0
-  on, off = run(True, cy160=True, cmd=8.0, tq=tq), run(False, cmd=8.0, tq=tq)
-  g_on, g_off = np.array([r['g'] for r in on]), np.array([r['g'] for r in off])
-  assert (g_on <= g_off + 1e-9).all() and [r['tx'] for r in on] == [r['tx'] for r in off]
-  assert ((g_off - g_on).max() >= 0.03) == lower
-
-
 # ---------------------------------------------------------------------------------- evaluation standard: roadsim_cal
 SIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "i6nv3_bench", "roadsim_cal")
 
@@ -178,7 +168,7 @@ def test_roadsim_cal_reproduces_stored_head_margins():
 def test_docs():
   root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
   rules = open(os.path.join(root, "tools/i6nv3_bench/STEERING_RULES.md"), encoding="utf-8").read()
-  assert "CURVE_YIELD = False" in rules and "CURVE_YIELD_CY160 = True" in rules and "Phase 144" in rules
+  assert "CURVE_YIELD = False" in rules and "Phase 144" in rules
   assert "CAL_HI_G1" in rules and "CAL_SMALL_G1" in rules and "roadsim_cal" in rules
   assert "Phase 144" in open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8").read()
   assert "Kill: CURVE_YIELD = False" in open(os.path.join(root, "opendbc_repo/opendbc/car/hyundai/values.py"), encoding="utf-8").read()

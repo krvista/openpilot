@@ -1,5 +1,6 @@
 """Phase 161: bit-identical efficiency changes - CAN packer write plans, CAN-FD checksum via binascii.crc_hqx, plain-int
-flag tests, Phase 145 clones skip packing LKAS_ALT, and the unused curve-advisory ratio not computed."""
+flag tests, Phase 145 clones skip packing LKAS_ALT, and the unused curve-advisory ratio not computed (Phase 170 removed it:
+its switch CURVE_ADVISORY_RATIO, _predicted_lat_accel_excess and the plan fit _ModelFrame.fit24)."""
 import math
 import random
 
@@ -80,5 +81,7 @@ def test_int_flag_helper():
     assert is_ccnc_angle_platform(f) == want and is_ccnc_angle_platform(HyundaiFlags(f)) == want
 
 
-def test_curve_advisory_ratio_off():
-  assert cd.CURVE_ADVISORY_RATIO is False
+def test_curve_advisory_ratio_removed():
+  for name in ("CURVE_ADVISORY_RATIO", "PRED_RATIO_TAU", "LAT_ACCEL_ENVELOPE"):
+    assert not hasattr(cd, name), name
+  assert not hasattr(cd.Controls, "_predicted_lat_accel_excess") and not hasattr(cd._ModelFrame, "fit24")
