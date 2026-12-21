@@ -950,7 +950,9 @@ class CarControllerParams:
   MDPS_ZERO_COMP_UP_DPS = 1.0          # 0.1 deg per MDPS_ZERO_COMP_STEP_FRAMES
   MDPS_ZERO_COMP_STEP_FRAMES = 10
   MDPS_ZERO_COMP_DOWN_DEG = 0.1        # per frame in the pre-fade band (MDPS_ZERO_COMP_PREFADE_NM .. HAND_NM)
-  MDPS_ZERO_COMP_HAND_NM = 60.0        # = HAND_ON_NM: at and above it the shift a hand does not allow comes off at once
+  # (raw |torque|, op's hold torque included. The same number as HAND_ON_NM, but that one is tested on the
+  # hold-compensated driver torque: two different thresholds - Phase 165 comment correction)
+  MDPS_ZERO_COMP_HAND_NM = 60.0        # raw: at and above it the shift a hand does not allow comes off at once
   MDPS_ZERO_COMP_PREFADE_NM = 60.0     # Phase 156: = HAND_NM (no pre-fade; review r1 offered 35 = fewer gain dips, small effect)
   MDPS_ZERO_COMP_QUIET_FRAMES = 30
   # Phase 158 (t226, report §198): the raw-torque part of the shift's hand test (|tq| >= MDPS_ZERO_COMP_HAND_NM) counts

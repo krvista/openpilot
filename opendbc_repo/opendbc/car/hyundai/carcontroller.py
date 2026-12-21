@@ -182,7 +182,7 @@ SF_ENTRY_BOOST        = 1 << 31   # (logs before Phase 89 only) Phase 63b corner
 # Phase 145 (values.py P138_SHADOW): what CarController.update() and the sunnypilot mixins (MADS, lead data, longitudinal,
 # ESCC, ICBM) set before create_canfd_msgs - inputs only; the pre-138 clone takes them from the controller every frame
 _P138_SYNC = frozenset((
-  'frame', '_cc_sp', 'apply_torque_last', 'angle_limit_counter', 'alert_max_angle_frames', 'alert_vm_limit_cooldown_frames',
+  'frame', '_cc_sp', 'apply_torque_last', 'angle_limit_counter',
   'cancel_counter', 'last_button_frame',
   'mads', 'lat_disengage_blink', 'lat_disengage_init', 'prev_lat_active', 'lkas_icon', 'lfa_icon', 'main_cruise_enabled',
   'lead_one', 'lead_two', 'lead_distance', 'lead_rel_speed', 'lead_visible', '_lead_on_counter', '_lead_off_counter',
@@ -204,7 +204,7 @@ _P148_HCF = frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound'
                        'hcf_low', 'hcf_floor', 'hcf_since', 'hcf_rg', 'hcf_sgn', 'hcf_regrab'))   # (Phase 154)
 # Phase 155: the MDPS zero-offset wire shift's own state (a post-step on the message only; review r1: nothing upstream
 # reads it, so a clone - which never runs the shift - needs none of it).
-_P155_MZC = frozenset(('mzc_bus_c', 'mzc_bus_last_c', 'mzc_quiet', 'mzc_step_age', 'mzc_gain_cap', 'mzc_target',
+_P155_MZC = frozenset(('mzc_bus_c', 'mzc_bus_last_c', 'mzc_quiet', 'mzc_step_age', 'mzc_gain_cap',
                        'mzc_active', 'mzc_hand', 'mzc_lag', 'mzc_resync', 'mzc_gain_sent', 'mzc_tq_run'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 # Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
@@ -537,6 +537,23 @@ def sp_smooth_angle(v_ego_raw: float, apply_angle: float, apply_angle_last: floa
   return (apply_angle * adjusted_alpha_limited) + (apply_angle_last * (1 - adjusted_alpha_limited))
 
 
+def _after_cap_step(gain_tx, cap, open_, strict_hand):
+  """Phase 165: the message-gain cap of the Phase 121 / 140 / 124 aftermath windows (one rule, three states): 0 on a strict
+  hand frame while the window is open, back up at the 37a rise cap on the 0.004 grid, dropped once the gain is at or
+  below it outside the window. Returns (gain_tx, cap)."""
+  if gain_tx is None or not (open_ or cap is not None):
+    return gain_tx, cap
+  if open_ and strict_hand:
+    cap = 0.0
+  elif cap is not None:
+    cap = min(1.0, math.floor((cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004)
+  if cap is not None:
+    if gain_tx <= cap + 1e-9:
+      cap = None if not open_ else cap
+    gain_tx = min(gain_tx, cap) if cap is not None else gain_tx
+  return gain_tx, cap
+
+
 def process_hud_alert(enabled, fingerprint, hud_control):
   sys_warning = (hud_control.visualAlert in (VisualAlert.steerRequired, VisualAlert.ldw))
 
@@ -628,8 +645,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.vmr_after_cap = None     # aftermath cap on the message gain (0 in a hand frame, then up at the 37a rise cap)
     self.vmr_prev_persistent = False
     self.vmr_head_stuck = False   # HEAD would still be stuck in PR_VM_REJECT (cleared only by a HEAD anchor / lat off)
-    # Diagnostic: log CCNC_0x161.LFA_ICON transitions.
-    self.prev_lfa_icon = -1
     # CCNC angle-control vehicle models.
     # VM uses the on-device i6n CP. BASELINE_VM uses KIA_SPORTAGE_HEV_2026
     # CarSpecs as a second, safety-baseline check after the i6n VM in
@@ -827,7 +842,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.mzc_quiet = 10 ** 6      # frames without a hand (the shift returns after MDPS_ZERO_COMP_QUIET_FRAMES)
     self.mzc_step_age = 0         # frames since the last hands-off 0.1-deg step
     self.mzc_gain_cap = None      # after a strict frame the window could not clear: the message gain's climb-back cap
-    self.mzc_target = 0.0         # this frame's learned target (deg, CarState.mdps_zero_fast[0])
     self.mzc_active = False       # telemetry: bus != internal wire this frame
     self.mzc_hand = False         # telemetry: a hand cut the shift this frame
     self.mzc_lag = False          # telemetry: hand frame, window short of the allowed shift -> message gain lowered
@@ -875,7 +889,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Owned by openpilot so ADAS DRV sees a clean +1 sequence regardless of
     # camera-TX rate vs our frame%5==0 downsample.
     self.suppress_lfa_counter = 0
-    self.prev_fault_lfa = 0
     # frames left of an LFA_BUTTON=1 pulse on LKAS_ALT (LFA_SYNC_PULSE_FRAMES each; sent by the hold-off loop)
     self.lfa_sync_pulse_remaining = 0
     # Phase 72 (values.py LFA_HOLD_OFF_* / GW_*): factory-LFA hold-off loop, relay check, follow band
@@ -906,11 +919,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lowv_creep_open = False      # 75h: the scenario gate is re-opening because the creep zone was left
     self.lowv_creep_prev = False
     self.lat_passive_reason = 0       # 75i: PR_* of the last control step (card.py -> carStateSP.lateralPausedReason)
-    # Phase 138 (audit cc1-3/cc2-5): legacy write-only counters (nothing reads the VM-limit / max-angle ones; no
-    # card.py alert). alert_cam_stale_frames feeds cam_stale_tripped below.
-    self.alert_vm_limit_frames = 0
-    self.alert_vm_limit_cooldown_frames = 0
-    self.alert_max_angle_frames = 0
+    # Phase 138 (audit cc1-3/cc2-5) / Phase 165: the write-only VM-limit / max-angle counters are gone (no card.py
+    # alert ever read them). alert_cam_stale_frames feeds cam_stale_tripped below.
     self.alert_cam_stale_frames = 0
     self.was_in_reverse = False
     # Phase 5e failsafe: persistent VM rate-limit rejection counter.
@@ -1179,7 +1189,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       J = math.inf                    # the rain_w decay tail: no slew (the VM conversion is stricter than the panda's)
     hold = int(hold_side) if (rain and P.RAIN_SLIP_HOLD and hold_side in (-1, 1)) else 0
     self.slip_hold = hold
-    d_c, a_c, ref_c = gov_can
+    d_c, a_c, _ = gov_can
     # the panda's reference: the angle really sent last frame (a rejected echo: the measured angle, as the normal chain)
     l_c = int(round(self.rpf_sent * 10.0)) if (self.rpf_diff and not tx_rejected) else int(l_norm)
     if J == math.inf and hold == 0 and l_c == int(l_norm):
@@ -1543,8 +1553,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     return gain_tx
 
   def _ey_step(self, st, a: float, press: bool, gate: bool, nm):
-    """Phase 129: one frame of the Phase 111 early-yield machine on st = (cap, hold, quiet, post) with the start table nm
-    (the same rules and rates as the Phase 111 block in _gain_caps)."""
+    """Phase 111 / 129: one frame of the early-yield machine on st = (cap, hold, quiet, post) with the start table nm.
+    Since Phase 165 the one implementation: the Phase 111 block of _gain_caps (nm = EARLY_YIELD_NM) calls it too."""
     P = CarControllerParams
     cap, hold, quiet, post = st
     quiet = min(quiet + 1, 10**6) if a < nm[0] else 0
@@ -1552,14 +1562,17 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       post = True
     elif quiet >= P.EARLY_YIELD_QUIET_FRAMES:
       post = False
+    # after a press, a let-go (Phase 104's: raw below FAST_RETURN_NM or falling) is Phase 104 / 108's release: the cap
+    # gets out of the way at the 37a rise cap. A hand that stays heavy after the press keeps the normal tracking (a
+    # fast rise there pumps against a hand hovering at the flag).
     letgo_post = post and not press and (a < P.FAST_RETURN_NM or bool(getattr(self, 'fr_falling', False)))
     if quiet >= P.EARLY_YIELD_QUIET_FRAMES or letgo_post:
-      hold, cap = 0, min(1.0, cap + P.EARLY_YIELD_RATE_FAST)
+      hold, cap = 0, min(1.0, cap + P.EARLY_YIELD_RATE_FAST)   # the hand is gone / letting go after a press
     else:
       tgt = math.floor(float(_interp(a, nm, P.EARLY_YIELD_GAIN)) / 0.004 + 1e-6) * 0.004 if gate else 1.0
       if tgt < cap:
         cap, hold = max(tgt, cap - P.EARLY_YIELD_RATE_DN), 0
-      else:
+      else:                                  # peak hold, then the slow rise (also out of the gate: no gate-edge pumping)
         hold += 1
         if hold >= P.EARLY_YIELD_HOLD_FRAMES:
           cap = min(tgt, cap + P.EARLY_YIELD_RATE_UP)
@@ -1659,33 +1672,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.lc_sa, self.lc_sa_cnt, self.lc_sa_done, self.lc_sa_off = (1.0, False, False, False, 10**6, 0), 0, False, 0
     # Phase 111: early yield
     if P.EARLY_YIELD:
-      self.ey_quiet = min(self.ey_quiet + 1, 10**6) if a < P.EARLY_YIELD_NM[0] else 0
-      if press:
-        self.ey_post = True
-      elif self.ey_quiet >= P.EARLY_YIELD_QUIET_FRAMES:
-        self.ey_post = False
       # (Phase 122: a hold kept through a blinker gap counts as ended here, as before Phase 122, so the early-yield cap
       # under a hand after the change is HEAD's)
       lc_hold_bl = self.lc_on and self.lc_xt[2] == 0
       gate = (bool(CS.out.cruiseState.enabled) and v_kph >= P.EARLY_YIELD_MIN_KPH and not blinker_on and not lc_hold_bl
               and math.isfinite(k_req) and abs(k_req) <= P.EARLY_YIELD_STRAIGHT_K)
-      # after a press, a let-go (Phase 104's: raw below FAST_RETURN_NM or falling) is Phase 104 / 108's release: the cap
-      # gets out of the way at the 37a rise cap. A hand that stays heavy after the press keeps the normal tracking (a
-      # fast rise there pumps against a hand hovering at the flag).
-      letgo_post = self.ey_post and not press and (a < P.FAST_RETURN_NM or bool(getattr(self, 'fr_falling', False)))
-      if self.ey_quiet >= P.EARLY_YIELD_QUIET_FRAMES or letgo_post:
-        self.ey_hold = 0                       # the hand is gone / letting go after a press
-        self.ey_cap = min(1.0, self.ey_cap + P.EARLY_YIELD_RATE_FAST)
-      else:
-        tgt = 1.0
-        if gate:
-          tgt = math.floor(float(_interp(a, P.EARLY_YIELD_NM, P.EARLY_YIELD_GAIN)) / q + 1e-6) * q
-        if tgt < self.ey_cap:
-          self.ey_cap, self.ey_hold = max(tgt, self.ey_cap - P.EARLY_YIELD_RATE_DN), 0
-        else:                                  # peak hold, then the slow rise (also out of the gate: no gate-edge pumping)
-          self.ey_hold += 1
-          if self.ey_hold >= P.EARLY_YIELD_HOLD_FRAMES:
-            self.ey_cap = min(tgt, self.ey_cap + P.EARLY_YIELD_RATE_UP)
+      self.ey_cap, self.ey_hold, self.ey_quiet, self.ey_post = self._ey_step(
+        (self.ey_cap, self.ey_hold, self.ey_quiet, self.ey_post), a, press, gate, P.EARLY_YIELD_NM)
     else:
       self.ey_cap, self.ey_post = 1.0, False
     # Phase 129: MADS-only (lateral on, cruise off) runs its own copy of the Phase 111 machine from its own start
@@ -1770,7 +1763,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if not (math.isfinite(tgt) and s2_ok):
       tgt = 0.0
     tgt = float(_clip(tgt, -P.MDPS_ZERO_COMP_MAX_DEG, P.MDPS_ZERO_COMP_MAX_DEG))
-    self.mzc_target = tgt
     strict = bool(grip) or (tqa >= P.FAST_RETURN_NM and not self.fr_falling)
     strict = strict or not s2_ok
     # Phase 158 (values.py MDPS_ZERO_COMP_HAND_DEBOUNCE): the raw-torque part of the hand test counts only after N
@@ -1966,7 +1958,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       apply_torque = 0
       apply_steer_req = bool(CC.latActive)
       torque_fault = False
-      self.alert_max_angle_frames = max(self.alert_max_angle_frames - 2, 0)
     else:
       new_torque = int(round(actuators.torque * self.params.STEER_MAX))
       apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params)
@@ -1975,15 +1966,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.angle_limit_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringAngleDeg) >= MAX_ANGLE, CC.latActive,
                                                                          self.angle_limit_counter, MAX_ANGLE_FRAMES,
                                                                          MAX_ANGLE_CONSECUTIVE_FRAMES)
-
-      # steerAngleLimit alert hysteresis: count up while fault-avoidance has
-      # actually cut the request bit, decay when active again. Threshold
-      # 5 frames (=50 ms) so transient single-frame cuts during normal
-      # lock-to-lock sweeps don't raise the alert.
-      if CC.latActive and abs(CS.out.steeringAngleDeg) >= MAX_ANGLE and not apply_steer_req:
-        self.alert_max_angle_frames = min(self.alert_max_angle_frames + 1, 100)
-      else:
-        self.alert_max_angle_frames = max(self.alert_max_angle_frames - 2, 0)
 
       if not CC.latActive:
         apply_torque = 0
@@ -2051,9 +2033,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # Phase 38: report what the CAR received (the governed wire value), not the internal anchor
       new_actuators.steeringAngleDeg = self.tx_angle_last
     new_actuators.accel = self.tuning.actual_accel
-
-    if self.alert_vm_limit_cooldown_frames > 0:
-      self.alert_vm_limit_cooldown_frames -= 1
 
     self.frame += 1
     return new_actuators, can_sends
@@ -2478,6 +2457,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.fr_fall_run = self.fr_fall_run + 1 if (_slope <= -CarControllerParams.FAST_RETURN_FALL_NM and _now_falling) else 0
     self.fr_falling = bool(CarControllerParams.FAST_RETURN_NM <= _tqa < CarControllerParams.FAST_RETURN_TOP_NM
                            and self.fr_fall_run >= CarControllerParams.FAST_RETURN_FALL_RUN)
+    # Phase 165: the strict hand predicate of this tick, typed out once (EPS flag, driver_pressed, or raw |torque| >=
+    # FAST_RETURN_NM - _hand_strict: and not falling). fr_grip, _tqa and fr_falling are final from here on. Locals only.
+    _hand_any = fr_grip or _tqa >= CarControllerParams.FAST_RETURN_NM
+    _hand_strict = fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)
     fr_clean = (CarControllerParams.FAST_RETURN and solo and not fr_grip and not blinker_on
                 and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling))
     # Phase 145: a pre-138 clone runs the pre-138 rule (arming while lateral is off too)
@@ -3216,13 +3199,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # VM rate limiter rejected the command (lateral accel limit violated
         # while rate limit can't pull back fast enough). Hold the previous
         # compliant angle (apply_angle_last unchanged) and count frames; after VM_REJECT_FORCE_PASSIVE_FRAMES the
-        # wire goes passive and the user sees PR_VM_REJECT (lateralPausedReason 8, Phase 75o/119). alert_vm_limit_*
-        # are internal diagnostics, read nowhere (Phase 138, audit cc2-5).
+        # wire goes passive and the user sees PR_VM_REJECT (lateralPausedReason 8, Phase 75o/119). The alert_vm_limit_*
+        # counters that were read nowhere (Phase 138, audit cc2-5) are gone since Phase 165.
         self.vm_reject_consecutive_frames += 1
-        if v_ego_safe > 8.0:
-          self.alert_vm_limit_frames = min(self.alert_vm_limit_frames + 1, 100)
-          if self.alert_vm_limit_frames == 50 and self.alert_vm_limit_cooldown_frames == 0:
-            self.alert_vm_limit_cooldown_frames = 1000
       else:
         self.vm_reject_consecutive_frames = 0
         # Phase 10a: extra low-speed angle-rate taper to kill the felt "grab" on
@@ -3278,7 +3257,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           if self.engage_tail:
             apply_angle = float(_clip(apply_angle, self.apply_angle_last - _er, self.apply_angle_last + _er))
         self.apply_angle_last = apply_angle
-        self.alert_vm_limit_frames = max(self.alert_vm_limit_frames - 2, 0)
 
       if not CC.latActive:
         self.apply_angle_last = float(_clip(steer_angle_safe,
@@ -3341,13 +3319,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     else:
       lfa_sync_pulse = False
 
-    # FAULT_LFA edge state kept so we can decide cam_invalid without the
-    # original cloudlog diagnostics.
     if ccnc_lka_alt:
-      self.prev_fault_lfa = int(getattr(CS, 'fault_lfa', 0))
-      lfa_icon = int(getattr(CS, 'msg_161', {}).get('LFA_ICON', 0)) if getattr(CS, 'msg_161', None) else 0
-      self.prev_lfa_icon = lfa_icon
-
       # Reverse gear latch — used by the LKAS_ALT active gate so op stays
       # passive across a reverse-gear maneuver and through the subsequent
       # forward crawl, unless the driver shifts to a clear forward gear or
@@ -3513,7 +3485,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     elif self.vmr_after_left > 0:
       # a hand frame restarts the window: HEAD stays passive (gain 0) for as long as the stuck state lasts, so a hand that
       # stays on the wheel never gets more than that; the window ends VM_REJECT_AFTER_FRAMES after the last hand frame
-      _vmr_hand = fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)
+      _vmr_hand = _hand_strict
       self.vmr_after_left = CarControllerParams.VM_REJECT_AFTER_FRAMES if _vmr_hand else self.vmr_after_left - 1
     self.vmr_prev_persistent = bool(vm_reject_persistent and bool(CC.latActive))
     # Phase 6e-2 + Phase 6f-1: clamp apply_angle_last to the actual
@@ -3952,7 +3924,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     fr_want = self.fr_angle if (self.fr_on or self.fr_hold) else self.apply_angle_last
     _gov_can = None                 # Phase 106: the governor's (delta, max) in CAN units this frame
     wire_active = effective_lat_active
-    if effective_lat_active and CarControllerParams.TX_GOVERNOR:
+    # Phase 165: CCNC angle platform only - BASELINE_VM exists only there (__init__), and the governor mirrors that
+    # platform's panda angle limits. Other CAN-FD cars raised AttributeError here on their first lateral-active frame.
+    if effective_lat_active and CarControllerParams.TX_GOVERNOR and ccnc_lka_alt:
       # Phase 38-2: a rejected echo means the panda's reference is now the
       # measured angle — realign ours before the next frame (exact mirror)
       if bool(getattr(CS, "tx_rejected", False)):
@@ -4311,57 +4285,29 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # exit. From the early end until ANGLE_PASSIVE_EARLY_AFTER_FRAMES after the latch has ended, a hand frame (EPS flag,
     # driver_pressed, raw |torque| >= FAST_RETURN_NM not falling) carries gain 0 on the message (never above HEAD's,
     # whatever HEAD's state), and the gain climbs back at the 37a rise cap (no step). Message gain only.
-    if gain_tx is not None and (self.ap_after_armed or self.ap_after_left > 0 or self.ap_after_cap is not None):
-      if (self.ap_after_armed or self.ap_after_left > 0) and \
-         (fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)):
-        self.ap_after_cap = 0.0
-      elif self.ap_after_cap is not None:
-        self.ap_after_cap = min(1.0, math.floor((self.ap_after_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004
-                                                + 1e-6) * 0.004)
-      if self.ap_after_cap is not None:
-        if gain_tx <= self.ap_after_cap + 1e-9:
-          self.ap_after_cap = None if not (self.ap_after_armed or self.ap_after_left > 0) else self.ap_after_cap
-        gain_tx = min(gain_tx, self.ap_after_cap) if self.ap_after_cap is not None else gain_tx
+    gain_tx, self.ap_after_cap = _after_cap_step(gain_tx, self.ap_after_cap, bool(self.ap_after_armed or self.ap_after_left > 0),
+                                                 _hand_strict)
     # Phase 140 aftermath (audit cc2-1, values.py VM_REJECT_AFTER_FRAMES): while a VM-reject passive in which op anchored
     # where HEAD would not is held, while HEAD would still be stuck in it (vmr_head_stuck: no time limit, cleared only by
     # a HEAD anchor or lat off), and until VM_REJECT_AFTER_FRAMES after that anchor / the last hand frame, a hand frame
     # (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM not falling) carries gain 0 on the message (HEAD's gain in
     # that stuck state), and the gain climbs back at the 37a rise cap. Message gain only (as Phase 121 / 124).
     _vmr_open = bool(self.vmr_after_armed or self.vmr_head_stuck or self.vmr_after_left > 0)
-    if gain_tx is not None and (_vmr_open or self.vmr_after_cap is not None):
-      if _vmr_open and \
-         (fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)):
-        self.vmr_after_cap = 0.0
-      elif self.vmr_after_cap is not None:
-        self.vmr_after_cap = min(1.0, math.floor((self.vmr_after_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004
-                                                 + 1e-6) * 0.004)
-      if self.vmr_after_cap is not None:
-        if gain_tx <= self.vmr_after_cap + 1e-9:
-          self.vmr_after_cap = None if not _vmr_open else self.vmr_after_cap
-        gain_tx = min(gain_tx, self.vmr_after_cap) if self.vmr_after_cap is not None else gain_tx
+    gain_tx, self.vmr_after_cap = _after_cap_step(gain_tx, self.vmr_after_cap, _vmr_open, _hand_strict)
     # Phase 124 aftermath (values.py LOW_SPEED_GRIP_AFTER_FRAMES): once the grip latch has been held past HEAD's
     # release or re-entered by the re-grab, the gain ramp / Phase 104 lead / wire may differ from HEAD's. From that frame
     # until LOW_SPEED_GRIP_AFTER_FRAMES after the latch has ended, a hand frame (EPS flag, driver_pressed, raw |torque|
     # >= FAST_RETURN_NM not falling) carries gain 0 on the message (never above HEAD's whatever HEAD's state), and the
     # gain climbs back at the 37a rise cap. Message gain only (as Phase 121).
-    if gain_tx is not None and (self.lsg_after_armed or self.lsg_after_left > 0 or self.lsg_after_cap is not None):
-      if (self.lsg_after_armed or self.lsg_after_left > 0) and \
-         (fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)):
-        self.lsg_after_cap = 0.0
-      elif self.lsg_after_cap is not None:
-        self.lsg_after_cap = min(1.0, math.floor((self.lsg_after_cap + CarControllerParams.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004
-                                                 + 1e-6) * 0.004)
-      if self.lsg_after_cap is not None:
-        if gain_tx <= self.lsg_after_cap + 1e-9:
-          self.lsg_after_cap = None if not (self.lsg_after_armed or self.lsg_after_left > 0) else self.lsg_after_cap
-        gain_tx = min(gain_tx, self.lsg_after_cap) if self.lsg_after_cap is not None else gain_tx
+    gain_tx, self.lsg_after_cap = _after_cap_step(gain_tx, self.lsg_after_cap, bool(self.lsg_after_armed or self.lsg_after_left > 0),
+                                                  _hand_strict)
     # Phase 133 (report §159, t182): in rain the message gain climbs back no faster than the rain-scaled rate (every
     # overlay climb-back above: Phase 104 / 106 / 108 / 111 / 112 / 114 / 121 / 122 / 124 / 129). Kill: RAIN_CLIMB_SCALE = False.
     # Phase 145 (values.py P138_SHADOW): in a hand frame (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM) not
     # more than the pre-138 clone: wire distance from the wheel, gain, gain x distance. Kill: P138_SHADOW = False.
     # (not gated on TX_GOVERNOR: with that kill the gain caps still apply; only the wire bound needs the governor's window)
     _p138_on = bool(ccnc_lka_alt and wire_active and effective_lat_active)
-    gain_tx, _wire_p = self._p145_guard(gain_tx, wire_tx, fr_grip or _tqa >= CarControllerParams.FAST_RETURN_NM,
+    gain_tx, _wire_p = self._p145_guard(gain_tx, wire_tx, _hand_any,
                                         steer_angle_safe, _gov_can, _ws_prev, _wf_prev,
                                         bool(getattr(CS, "tx_rejected", False)), _p138_on)
     if _wire_p != wire_tx:
@@ -4383,7 +4329,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         _l_norm = _gov_can[2] if (not _wf_prev or bool(getattr(CS, "tx_rejected", False))) else int(round(_ws_prev * 10.0))
       _gs_dry = float(_interp(v_ego_safe * CV.MS_TO_KPH, CarControllerParams.ACIGAIN_GRIP_START_SPEEDS_KPH,
                               CarControllerParams.ACIGAIN_GRIP_START_V))
-      _rpf_hand = bool(fr_grip or 1 <= _hod_in <= 4 or driver_tq >= _gs_dry or _tqa >= CarControllerParams.FAST_RETURN_NM)
+      _rpf_hand = bool(_hand_any or 1 <= _hod_in <= 4 or driver_tq >= _gs_dry)
       _hs = getattr(self._cc_sp, 'slipHoldSide', 0)
       try:
         _hs = int(_hs)

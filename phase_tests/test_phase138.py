@@ -233,7 +233,9 @@ _HEAD_ENGAGE_SHA = "51a26d9bc63621789442b0c1744a42f37f4962bbc2816db5434aa605ce5b
 
 
 # ------------------------------------------------------------------ cc1-3 / cc2-5
-_DEAD = ("alert_vm_limit_frames", "alert_vm_limit_cooldown_frames", "alert_max_angle_frames")
+# Phase 165: written and never read - removed from the controller (the first three were only listed here before)
+_DEAD = ("alert_vm_limit_frames", "alert_vm_limit_cooldown_frames", "alert_max_angle_frames", "mzc_target", "prev_fault_lfa",
+         "prev_lfa_icon")
 
 
 def _readers(name):
@@ -253,6 +255,7 @@ def test_cc1_3_alert_comments_match_the_code():
   assert "~0.55 s after the last" in c
   for n in _DEAD:
     assert _readers(n) == []
+    assert "self." + n not in c
 
 
 def test_cc2_5_vm_reject_comment_names_the_real_notice():
