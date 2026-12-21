@@ -26,10 +26,12 @@ from opendbc.car.lateral import get_max_angle_delta_vm
 # the state Phase 162 adds (left out of the kill digest: it does not exist in the build before)
 NEW = ('cmd_lead', 'cmd_trend_dir', 'cmd_trend_deg', 'cmd_trend_frames', 'cmd_lead_quiet', 'cmd_trend_w',
        'cc_qw', 'cc_wire_last_c', 'cc_q', 'cc_bus_last_c', 'cc_gain_cap', 'cc_hold', 'cc_active', 'cc_lag')
-# sha256 of _kill_trace() on the build before Phase 162 (a41f017a63, which has no CMD_CATCHUP at all)
-# recorded on the build before this phase as it ships with it (Phases 169-172 in, this phase absent): the same value
-# as the switch-off run of this build
-KILL_DIGEST = "6fb45fb94914356422869da2946f15dcc0ada0c3f139b7a99d03557488295079"
+# state Phase 170 removed (constant at the shipped switches): left out so the digest compares across that removal
+P170_REMOVED = ("lfa_handoff", "lfa_handoff_tries", "lfa_handoff_done", "wiper_stale_frames", "parking_cruise_frames")
+# sha256 of _kill_trace() on the build this phase ships in, without this phase (Phase 172 in): the same value as the
+# switch-off run of this build. With Phase 172's switch off too, the build is the road build d2e16f2463
+# (test_phase172.test_both_kills_are_the_road_build).
+KILL_DIGEST = "8631881ef2aa3e4505b670c52e4bd52a9d25e83b19523599ce4ec477f327bb58"
 STRICT_NM = 120.0   # values.py FAST_RETURN_NM
 PRE = 40            # lateral-off frames at the start of a scripted scenario
 
@@ -184,15 +186,17 @@ def _kill_scenarios():
 
 
 def _kill_trace():
-  """sha256 over every message and every plain controller attribute (the Phase 162 ones left out) per frame, with the
-  switch off. Runs on the build before as it is (the switch does not exist there)."""
+  """sha256 over every message and every plain controller attribute (the Phase 162 ones and the state Phase 170 removed
+  left out) per frame, with the switch off. Runs on a build without this phase as it is (the switch does not exist
+  there)."""
   h = hashlib.sha256()
 
   def state(k, s):
     for m in s.last_msgs:
       h.update(repr((m[0], m[1], sorted(m[2].items()))).encode())
     h.update(repr(sorted((a, v) for a, v in vars(s.cc).items()
-                         if a not in NEW and (v is None or isinstance(v, (bool, int, float, str))))).encode())
+                         if a not in NEW and a not in P170_REMOVED and (v is None or isinstance(v, (bool, int, float, str)))
+                         )).encode())
   for sc, b, c in _kill_scenarios():
     run(sc, on=False, b=b, c=c, state=state)
   return h.hexdigest()

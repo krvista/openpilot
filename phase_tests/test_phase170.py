@@ -256,7 +256,10 @@ FNS = (_lfa, _rain, _lc, _curve, _park, _rain2)
 
 
 def digest(kill=None, fns=FNS):
-  keep = {k: getattr(P, k) for k in KILLS}
+  # pinned against the road build d2e16f2463 (BASE, RAIN2_BASE): the switches of Phases 162 and 172, which ship in the
+  # same build and change messages in these scenarios, are held off (each is pinned by its own tests)
+  keep = {k: getattr(P, k) for k in tuple(KILLS) + ("CMD_CATCHUP", "TX_ENVELOPE_PASSIVE")}
+  P.CMD_CATCHUP, P.TX_ENVELOPE_PASSIVE = False, False
   if kill is not None:
     setattr(P, kill, KILLS[kill])
   try:

@@ -129,6 +129,7 @@ def test_shipped_values():
 
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
+  monkeypatch.setattr(P, "TX_ENVELOPE_PASSIVE", False)   # Phase 172 (later): a frame the panda must drop goes out passive
   monkeypatch.setattr(P, "EARLY_YIELD", False)   # Phase 111 (later) caps the message gain under a hand on straights
   monkeypatch.setattr(P, "LC_HOLD", False)       # Phase 112 (later) holds the gain low through a blinker lane change
   monkeypatch.setattr(P, "VM_REJECT_ANCHOR", False)  # Phase 140 (later)

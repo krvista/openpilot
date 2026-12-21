@@ -615,7 +615,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 12b (P2): desired-angle hysteresis (backlash) filter state.
     self.cmd_hyst = 0.0
     # Phase 162 (values.py CMD_CATCHUP): trend catch-up. The trend of the band output above (cmd_hyst itself is never
-    # changed by it) and the 0.1-deg step it puts on the bus angle as the last post-step on the message.
+    # changed by it) and the 0.1-deg step it puts on the bus angle as a post-step on the message (before Phase 172's).
     self.cmd_lead = 0.0           # the lead the trend asks for (deg, signed; never added to the request)
     self.cmd_trend_dir = 0        # direction of the band output's last move (-1 / 0 / +1)
     self.cmd_trend_deg = 0.0      # how far it has moved in that direction
@@ -1691,7 +1691,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
   def mdps_zero_comp_on(self) -> bool:
     """Phase 155: True when the wire carries the learned MDPS zero offset (values.py MDPS_ZERO_COMP, CCNC angle
     platform). card.py then publishes carStateSP.mdpsZeroCompDeg = the learner's target, so controlsd's b feed-forward
-    (LANE_CENTER_I_FF_B) is exactly 0 - the two never correct the same offset twice."""
+    (LANE_CENTER_I_FF_B, removed in Phase 170) was exactly 0 - the two never corrected the same offset twice."""
     return bool(CarControllerParams.MDPS_ZERO_COMP and is_ccnc_angle_platform(self.CP.flags))
 
   def mdps_zero_bus_deg(self) -> float:
@@ -1922,7 +1922,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
   def _cmd_catchup_bus(self, CS, gain_w, wire_tx: float, gain_tx, bus_tx: float, wheel: float, s2, gov_can, grip: bool,
                        tqa: float, active: bool, resync: bool):
-    """Phase 162 (values.py CMD_CATCHUP): the trend catch-up step, the LAST post-step on the message: bus angle =
+    """Phase 162 (values.py CMD_CATCHUP): the trend catch-up step, the last post-step on the message before the Phase 172
+    envelope step (which only turns a frame the panda must drop passive): bus angle =
     bus_tx + q x 0.1 deg, q in {-1, 0, +1}. (gain_w, wire_tx) = the controller's gain and wire, (gain_tx, bus_tx) = the
     same after the MDPS zero-offset shift. Everything before this call ran exactly as with the kill, so (gain_tx,
     bus_tx) IS the message of the build with the switch off in every frame; the step and a lower gain are the only
@@ -1945,7 +1946,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     (a soft hand, the quiet time, the lead fading), with no hard hand and no gate, outside the centre region (weight
     1), waits for a frame in which the wire's own move in the step's direction absorbs it (the bus angle stays where
     it is) or for the wire to turn (it then comes off in the direction of travel), for at most
-    CMD_CATCHUP_HOLD_FRAMES. Taking it off while the wire stands still moves the bus one grid step back against its
+    CMD_CATCHUP_HOLD_FRAMES soft frames (a hard frame that keeps a step toward the wheel restarts the count, so
+    intermittent presses can keep it longer - always toward the wheel). Taking it off while the wire stands still moves the bus one grid step back against its
     last move - a reversal the build with the switch off does not have. A hard hand never waits, and neither does a
     step whose band output has turned (the request is coming back: the step leaves ahead of the wire's own step back).
     (2) On the bus, with the zero-offset shift: q = qw, except that a hard hand keeps only a step toward the wheel as
@@ -4593,7 +4595,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _cc_gain, _cc_resync = gain_tx, self.mzc_resync   # (read before the shift's step lowers / clears them)
     gain_tx, bus_tx = self._mdps_zero_comp(CS, gain_tx, wire_tx, steer_angle_safe, _mz_s2, _gov_can, fr_grip, _tqa,
                                            bool(ccnc_lka_alt and wire_active and effective_lat_active))
-    # Phase 162 (values.py CMD_CATCHUP): the trend catch-up step, the last post-step. Everything above is the build with
+    # Phase 162 (values.py CMD_CATCHUP): the trend catch-up step (only the Phase 172 envelope step follows). Everything above is the build with
     # the switch off, so a hard hand frame carries at most that build's gain and gain x |bus - wheel|.
     gain_tx, bus_tx = self._cmd_catchup_bus(CS, _cc_gain, wire_tx, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can,
                                             fr_grip, _tqa, bool(ccnc_lka_alt and wire_active and effective_lat_active),

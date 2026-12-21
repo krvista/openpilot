@@ -19,8 +19,9 @@ and one event that puts the panda's reference on the wheel (reproB: a dropped fr
 onset (reproC) inside and outside the envelope, rain (the Phase 151 output stage), the MDPS zero-offset shift with a
 learned offset of either sign, a press during the loop, the window boundary at 60-120 km/h, the 38-2 resync frame (a
 frame the panda drops outside this case: unchanged), a re-engage with a hand (the Phase 145 clone), and the method on its
-own for the reference after a dropped frame, the speed history, the margins and the kill; and the kill's digest
-on the loop scenarios, which is the base build's."""
+own for the reference after a dropped frame, the speed history, the margins and the kill; and the kill's digest on the
+loop scenarios: with this phase off it is the build without this phase, with the Phase 162 switch off too it is the road
+build d2e16f2463."""
 import hashlib
 import zlib
 from collections import deque
@@ -38,11 +39,17 @@ KPH = 1 / 3.6
 ANGLE_FIELDS = ("LKAS_ANGLE_ACTIVE", "ADAS_StrAnglReqVal", "ADAS_ACIAnglTqRedcGainVal")
 
 
+# left out of the state digest: this phase's own state, Phase 162's (the step: its own tests pin it) and the state
+# Phase 170 removed (constant at the shipped switches), so the digests compare across builds with and without them
+P170_REMOVED = ("lfa_handoff", "lfa_handoff_tries", "lfa_handoff_done", "wiper_stale_frames", "parking_cruise_frames")
+_STATE_SKIP = frozenset(ccmod._P172_TXL) | frozenset(getattr(ccmod, "_P162_CC", ())) | frozenset(P170_REMOVED)
+
+
 def _state(cc):
-  """the controller's plain values and histories, without the phase's own (CRC of their repr)"""
+  """the controller's plain values and histories, without the state named in _STATE_SKIP (CRC of their repr)"""
   out = []
   for k, x in cc.__dict__.items():
-    if k in ccmod._P172_TXL:
+    if k in _STATE_SKIP:
       continue
     if x is None or isinstance(x, (bool, int, float, str, tuple)):
       out.append((k, x))
@@ -284,11 +291,12 @@ def test_kill_does_nothing():
 
 # The kill on the scenarios where the step acts (the loop held with a hand, dry / rain / zero-offset shift, and an
 # engagement with the wheel outside), with the real panda: the LKAS_ALT signals, the panda's verdict and the controller
-# state (every plain value; the phase's own state is not part of it) frame for frame, as the base build (d2e16f2463)
-# gives them - measured there with this same function.
-# recorded on the build before this phase as it ships with it (Phase 162 in, this phase absent; the switch and its state
-# patched in as absent): the same value as the switch-off run of this build
-KILL_DIGEST = "77e39d51f08d1c0434af031db30c9f6a4c55e1c9e469565e37035ad2469c2724"
+# state (every plain value but _STATE_SKIP) frame for frame. KILL_DIGEST: recorded with this same function on the build
+# this phase ships in without this phase (Phase 162 in; the switch patched in as absent) - the switch-off run of this
+# build gives the same. ROAD_DIGEST: recorded on the road build d2e16f2463 - this build with this switch and the Phase
+# 162 switch off gives the same.
+KILL_DIGEST = "3ede6483cd1d332a63d19c770136b3986de65dcea415cdf50d909e140574a96a"
+ROAD_DIGEST = "f46cf09e1e155d9341fec1fab67c7c4d5e318570691eee1e6006dc48b216d940"
 
 
 def _kill_digest(pnd):
@@ -304,8 +312,13 @@ def _kill_digest(pnd):
   return h.hexdigest()
 
 
-def test_kill_digest_is_the_base_build(panda):   # noqa: F811
+def test_kill_digest_is_the_build_without_the_phase(panda):   # noqa: F811
   assert _kill_digest(panda) == KILL_DIGEST
+
+
+def test_both_kills_are_the_road_build(panda, monkeypatch):   # noqa: F811
+  monkeypatch.setattr(P, "CMD_CATCHUP", False)
+  assert _kill_digest(panda) == ROAD_DIGEST
 
 
 # ---- the step on its own ---------------------------------------------------------------------------------------------

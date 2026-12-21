@@ -38,7 +38,7 @@ DOC_ONLY = frozenset({"CAL_HI_G1_STEP", "CAL_SMALL_G1_STEP"})
 # boolean switches without a line in STEERING_RULES.md, by the reason. (33 of 93 at Phase 168; 32 of 88 at Phase 170, which
 # removed LFA_HANDOFF, RAIN_LATCH, CURVE_YIELD_CY160, LC_HOLD_TURN_GATE and LC_HOLD_TIMEOUT_RAMP; 29 of 76 after its part 2,
 # which removed twelve more, three of them listed here: CURVE_ADVISORY_RATIO, PARKING_V2_GPS_CLEAR_ON_ROAD and
-# PARKING_V2_GPS_SIGNATURE.)
+# PARKING_V2_GPS_SIGNATURE; 29 of 78 with CMD_CATCHUP and TX_ENVELOPE_PASSIVE of Phases 162 and 172.)
 LEFT_OUT = {
   # CAN / relay plumbing of the solo profile (Phase 72-75): not a steering rule the driver can feel as a rule
   "plumbing": ("ACI_HOLD_ZERO_UNRELAYED", "FIRST_FRAME_ANCHOR", "GW_FOLLOW_EXIT_TAPER", "GW_FOLLOW_MDPS_REF", "LAT_GRANT_GATE",

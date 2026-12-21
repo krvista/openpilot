@@ -229,7 +229,7 @@ class CarControllerParams:
   # 반 주기 끝마다 추세로 확인되어 한 칸이 얹힌다: 보낸 각도의 폭이 요청의 폭까지(최대 +0.2 deg) 커지고, 1 Hz 에서는
   # 위상이 4-9 ms 늦고 0.7 Hz 아래에서는 4-53 ms 빠르다(test_phase162 가 고정, 보고서 §199-6).
   # |cmd_lead| >= CMD_CATCHUP_Q_ON_DEG 이면 메시지의 버스 각도만 추세 방향으로 0.1 deg 한 칸 옮긴다(q = -1 / 0 / +1).
-  # 사슬이 끝난 뒤, MDPS 영점 보정(_mdps_zero_comp) 다음의 마지막 단계다: 그 앞까지는 스위치를 끈 빌드와 프레임마다
+  # 사슬이 끝난 뒤, MDPS 영점 보정(_mdps_zero_comp) 다음 단계다(뒤에는 Phase 172 의 송신 창 대기 단계만): 그 앞까지는 스위치를 끈 빌드와 프레임마다
   # 같은 계산이므로 "끈 빌드가 보냈을 이득과 버스 각도"가 그 자리에 있고, 한 칸은 그 위에만 얹힌다.
   #  - 속도: CMD_CATCHUP_SPEEDS_MS[0] (45 km/h) 아래는 0, [1] (50.4 km/h) 부터 전부 -> 저속은 그대로.
   #  - 중심 영역: 밴드 출력 각도를 횡가속으로 환산해 CMD_CATCHUP_CENTRE_ALAT[0] 아래는 0, [1] 위는 전부(m/s2).
@@ -266,7 +266,8 @@ class CarControllerParams:
   #  - 거부된 에코는 판다가 기준 각도를 측정 각도로 되돌렸다는 뜻으로 읽는다(트리의 규약): 한 칸은 0 에서 다시 시작하고
   #    창은 STEERING_ANGLE_2 에서 잡는다.
   #  - Phase 145 클론은 이 단계를 돌리지 않는다.
-  # Kill: CMD_CATCHUP = False (Phase 168 빌드와 메시지 / 제어기 상태가 프레임마다 같다).
+  # Kill: CMD_CATCHUP = False (이 빌드에서 Phase 162 만 뺀 것과 메시지 / 제어기 상태가 프레임마다 같다;
+  #       TX_ENVELOPE_PASSIVE = False 도 함께 끄면 Phase 168 빌드와 같다).
   CMD_CATCHUP              = True
   CMD_CATCHUP_D0_DEG       = 0.3            # 밴드 출력이 한 방향으로 이만큼 움직인 뒤부터(밴드 폭의 2-3 배)
   CMD_CATCHUP_MIN_FRAMES   = 30             # 같은 방향 0.3 s: 그 안에 방향을 바꾸는 흔들림(약 1.7 Hz 이상)을 거른다
