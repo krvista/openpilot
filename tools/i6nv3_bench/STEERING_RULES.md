@@ -219,6 +219,7 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 | CCNC_0x162 끊김 기록(0.5 s, 기록만) | `CCNC_162_STALE_LOG = False` | values.py |
 | 허가 대기(사유 9) 상태줄 | `PAUSED_STATUS_NOT_GRANTED = False` | lateral_info.py |
 | 모델 비유한 시 ANT 굳힘 0·추가각 램프·조향 꺼지면 초기화 | `MODEL_NONFINITE_STATE_RESET = False` | controlsd.py |
+| 속도(vEgo)가 NaN, roll 이 NaN·무한대, 조향 꺼진 동안 조향각이 NaN 인 프레임에 목표 곡률 상태를 그대로 둠 — NaN 으로 굳거나 한계값 0.2 1/m 로 튀지 않음. 0.2 초 유지한 뒤 2.2 초에 0 으로 줄이고, 입력이 돌아오면 다시 따라감. 무한대 속도는 대상 아님(차량 모델에서 전처럼 예외) (Phase 163) | `CURVATURE_STATE_FINITE_GUARD = False` (Phase 161 과 같음) | controlsd.py |
 | 부팅 재시도 중 NO_ENTRY 거부음 반복 안 함 | `SILENT_BOOT_RETRY_NO_ENTRY_QUIET = False` | mads.py |
 | MADS 켜짐 시 남은 NO_ENTRY 알림 정리 | `MADS_ENGAGE_CLEARS_NO_ENTRY = False` | selfdrived.py |
 | 크게 꺾은 채 놓을 때 각도 대기 조기 해제 | `ANGLE_PASSIVE_EARLY = False` (빠른 복귀를 끄면 함께 꺼짐) | values.py |

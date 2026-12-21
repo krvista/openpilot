@@ -287,7 +287,11 @@ class ModelState(ModelStateBase):
           and self._has_on_policy
           and any('plan' in self._policy_slices_list[j] for j, k in enumerate(self._policy_keys) if 'on' in k.lower())):
 
-          parsed.pop('plan', None)
+          # Phase 164: everything the parser derives from the 'plan' slice goes, not 'plan' alone. 'plan_stds' (the stds
+          # of modelV2.position and temporalPose) stayed, and was the on-policy one only because that head is merged
+          # second (the order of compile_modeld._load_policy_runners); the last three exist for a multi-hypothesis head.
+          for k in ('plan', 'plan_stds', 'plan_weights', 'plan_hypotheses', 'plan_stds_hypotheses'):
+            parsed.pop(k, None)
 
         outputs.update(parsed)
 

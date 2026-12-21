@@ -169,6 +169,66 @@ class TestRecursiveStatePoisoning:
     out = run(s, int(3.0 / cd.DT_CTRL), nan_model)
     assert math.isfinite(out[0]) and abs(out[0]) < 0.05 * K
 
+  # Phase 163: the same latch through clip_curvature's own inputs (a NaN speed or roll makes its bounds NaN)
+  @pytest.mark.parametrize("field", ["vEgo", "roll"])
+  def test_single_nonfinite_speed_or_roll_frame_fully_recovers(self, field):
+    s = mk_controls()
+    run(s, 200, mk_model())
+    steady = s.desired_curvature
+    assert steady == pytest.approx(K, rel=1e-3)
+    src = s.sm['carState'] if field == "vEgo" else s.sm['vehicleParameters']
+    good = getattr(src, field)
+    setattr(src, field, float('nan'))
+    out = run(s, 1, mk_model())
+    assert s.desired_curvature == steady and out[0] == pytest.approx(steady, rel=1e-6)   # held on the frame itself
+    setattr(src, field, good)
+    out = run(s, 400, mk_model())
+    assert math.isfinite(s.desired_curvature)
+    assert out[0] == pytest.approx(steady, rel=1e-6)
+    assert abs(out[1]) > 1.0
+
+  @pytest.mark.parametrize("field", ["vEgo", "roll"])
+  def test_sustained_nonfinite_speed_or_roll_does_not_latch_a_stale_turn(self, field):
+    s = mk_controls()
+    run(s, 200, mk_model())
+    setattr(s.sm['carState'] if field == "vEgo" else s.sm['vehicleParameters'], field, float('nan'))
+    held = run(s, int(cd.MODEL_NONFINITE_HOLD_S / cd.DT_CTRL), mk_model())
+    assert held[0] == pytest.approx(K, rel=1e-3)  # brief hold: no jerk
+    out = run(s, int(3.0 / cd.DT_CTRL), mk_model())
+    assert out[0] == 0.0 and math.isfinite(s.desired_curvature)
+
+  @pytest.mark.parametrize("field,value,head", [("vEgo", float('inf'), 0.0), ("roll", float('inf'), 0.2), ("roll", -float('inf'), -0.2)])
+  def test_infinite_speed_or_roll_frame_holds_the_state(self, field, value, head, monkeypatch):
+    # these give a FINITE clip_curvature result (0 / the +-MAX_CURVATURE limit): the state jumped there for a frame.
+    # (This stand-in's vehicle model takes an infinite speed. With the car's model the angle controller raises
+    # ZeroDivisionError on an infinite-vEgo frame, with the guard and without it - outside the scope of the guard.)
+    for guard in (True, False):
+      monkeypatch.setattr(cd, "CURVATURE_STATE_FINITE_GUARD", guard)
+      s = mk_controls()
+      run(s, 200, mk_model())
+      steady = s.desired_curvature
+      src = s.sm['carState'] if field == "vEgo" else s.sm['vehicleParameters']
+      good = getattr(src, field)
+      setattr(src, field, value)
+      run(s, 1, mk_model())
+      assert s.desired_curvature == (steady if guard else head)
+      setattr(src, field, good)
+      out = run(s, 400, mk_model())
+      assert out[0] == pytest.approx(steady, rel=1e-6)
+
+  @pytest.mark.parametrize("field", ["vEgo", "roll"])
+  def test_speed_or_roll_guard_kill_restores_the_latch(self, field, monkeypatch):
+    monkeypatch.setattr(cd, "CURVATURE_STATE_FINITE_GUARD", False)
+    s = mk_controls()
+    run(s, 200, mk_model())
+    src = s.sm['carState'] if field == "vEgo" else s.sm['vehicleParameters']
+    good = getattr(src, field)
+    setattr(src, field, float('nan'))
+    run(s, 1, mk_model())
+    setattr(src, field, good)
+    out = run(s, 400, mk_model())
+    assert math.isnan(s.desired_curvature) and out == (0.0, 0.0)   # the actuator finite-guard's 0 for the rest of the run
+
 
 def mk_model_dropout(k_plan, lane_prob):
   m = mk_model(fallback=k_plan)

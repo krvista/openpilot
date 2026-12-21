@@ -532,6 +532,16 @@ LANE_CENTER_NONFINITE_GUARD = True
 # held command's ramp; lateral-off clears the non-finite frame count so a re-engage holds MODEL_NONFINITE_HOLD_S first.
 # Gain is the same or lower (firm 0 re-enables the shadow cap). Kill: MODEL_NONFINITE_STATE_RESET = False (= HEAD).
 MODEL_NONFINITE_STATE_RESET = True
+# Phase 163: the recursive curvature state stays finite. One frame of NaN in carState.vEgo or vehicleParameters.roll (or,
+# with lateral off, in the wheel angle the state follows) made clip_curvature return NaN (max(NaN, MIN_SPEED) is NaN), the
+# next frame clipped around that NaN, and desired_curvature stayed NaN for the rest of the drive: the actuator finite-guard
+# sent 0 deg every frame with latActive True. An infinite roll gave the finite limit instead (+-MAX_CURVATURE: 0.2 1/m on
+# that frame, then 0.5-0.7 s back from the lateral-acceleration limit). On a frame whose result, speed or roll is not finite
+# the last state now stays in place, held MODEL_NONFINITE_HOLD_S and then bled to 0 at MODEL_NONFINITE_RAMP_END_S (the model
+# action's rule, with its own frame count; the first finite frame and lateral-off clear it). Today's publishers cannot send
+# these values, and on finite inputs nothing is changed or written. Not covered: an infinite vEgo still raises in the angle
+# controller's vehicle model, as before. Kill: CURVATURE_STATE_FINITE_GUARD = False (= Phase 161).
+CURVATURE_STATE_FINITE_GUARD = True
 # Phase 130 (report §152, t173 lens r2_lineswap gate F; c7 12-05 00:49:12-21): FACTORY-CAMERA ONE-SIDED MISMATCH FLAG.
 # The model's left inner line migrated 0.4-1.2 m outward while the factory camera's (FR_CMR_03_50ms,
 # carStateSP.fcamLane*) right line agreed with the model's within 0.06 m; the lane-centre terms steered to the wrong
@@ -953,6 +963,8 @@ def _lcb_hold_on(self) -> None:
 
 
 class Controls(ControlsExt):
+  _kstate_nonfinite_frames = 0   # Phase 163: consecutive frames of a non-finite clip_curvature (on the object from the first)
+
   def __init__(self) -> None:
     self.params = Params()
     cloudlog.info("controlsd is waiting for CarParams")
@@ -1487,6 +1499,8 @@ class Controls(ControlsExt):
       self.LaC.reset()
       if MODEL_NONFINITE_STATE_RESET:
         self._model_nonfinite_frames = 0   # Phase 138 (audit ctl-2): a re-engage on a non-finite model holds 0.2 s first
+      if self._kstate_nonfinite_frames:
+        self._kstate_nonfinite_frames = 0   # Phase 163: the same for a non-finite curvature state
       self.bsm_guard.reset()   # Phase 37b: guard hold counter
       self.lowconf_cap.reset()   # Phase 41
       self.lane_dropout = False   # Phase 39
@@ -1741,7 +1755,16 @@ class Controls(ControlsExt):
       steer_flags |= STEER_FLAG_DIRECT   # Phase 72
     self.steer_flags = steer_flags   # Phase 46: published in controlsState.steerFlags
 
-    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
+    _k_prev = self.desired_curvature
+    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, _k_prev, new_desired_curvature, lp.roll)
+    if CURVATURE_STATE_FINITE_GUARD:   # Phase 163: nothing non-finite may reach or stay in the recursive state
+      if not (math.isfinite(self.desired_curvature) and math.isfinite(CS.vEgo) and math.isfinite(lp.roll)):
+        self._kstate_nonfinite_frames += 1
+        _ks_ramp = _clip((MODEL_NONFINITE_RAMP_END_S - self._kstate_nonfinite_frames * DT_CTRL) /
+                         (MODEL_NONFINITE_RAMP_END_S - MODEL_NONFINITE_HOLD_S), 0.0, 1.0)
+        self.desired_curvature = _k_prev * float(_ks_ramp) if math.isfinite(_k_prev) else 0.0
+      elif self._kstate_nonfinite_frames:
+        self._kstate_nonfinite_frames = 0
     lat_delay = self.lat_delay  # R2: assigned once above
 
     actuators.curvature = self.desired_curvature
