@@ -496,7 +496,7 @@ def test_flip_turn_exit_soft_exempt():
 # controller state the HOD label may reach: the Phase 148 / 150 / 152 freeze (onset stretched at HOD 0), the rain wire
 # filter (HOD 1-4 counts as a hand for the slew's unwind exemption) and what carries their message gain / bus angle on
 # (the gain really sent and the zero-offset shift, which runs after both). Everything else must be HOD-blind.
-HOD_STATE_ALLOWED = ("hcf_", "rpf_", "mzc_", "aci_gain_wire", "rain_lim_")
+HOD_STATE_ALLOWED = ("hcf_", "rpf_", "mzc_", "aci_gain_wire", "rain_lim_", "txl_")   # (txl_: Phase 172, the bus angle sent)
 
 
 def _hod_run(sc, hod, wiper=True, state=False, sites=False):

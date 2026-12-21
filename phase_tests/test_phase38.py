@@ -184,7 +184,9 @@ class TestPhase38_3WheelOutrunPassive:
     for i in range(130):                                                  # the driver keeps winding for 1.3 s
       w += step
       sim.step(v=v, wheel=w, cmd=0.0, tq=200.0, mdps_angle_2=w)
-      states.append(_frame_active(sim)[0])
+      # (Phase 172: the wheel is far outside the lateral-acceleration envelope by then, so the active frame from the
+      # wheel is one the panda drops and goes out passive in its place - txl_passive marks it)
+      states.append(_frame_active(sim)[0] or sim.s.txl_passive)
     assert not states[5] and any(states[100:104]), states[95:110]         # passive by frame 5, active again by the cap
     i_act = next(i for i in range(60, 130) if states[i])
     assert abs(sim.s.tx_angle_last) > 0                                    # and the active frame stepped from the wheel, not from 0

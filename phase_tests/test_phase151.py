@@ -126,6 +126,7 @@ ST_SKIP = set(getattr(ccmod, '_P151_POST', ())) | {'rain_w', 'rain_active', 'wip
                                      'wiper_mode_last', 'gw_relay', 'gw_flags',
                                      'mzc_gain_sent',   # Phase 155: the message gain sent (an output, as aci_gain_wire)
                                      *getattr(ccmod, '_P155_MZC', ()),   # Phase 156: the shift's own state (the bus angle sent)
+                                     *getattr(ccmod, '_P172_TXL', ()),   # Phase 172: the last bus step's state (the bus angle sent)
                                      'hcf_low', 'hcf_floor', 'hcf_since', 'hcf_rg', 'hcf_sgn', 'hcf_regrab'}   # (Phase 154 freeze state)
 
 
@@ -308,8 +309,12 @@ def test_hold_ratchet_fuzz_no_rise_in_any_rain_hold(seed):
   """(review round 2, with Phase 153) random hands in rain: in every hold (hcf_on run) the message gain never rises,
   from the frame before the onset on, and is never above the dry path"""
   sc = scen(seed, n=3000)
-  N = Run(sc, record_state=True)
-  D = Run(sc, wiper=False)
+  # (seed 24 with Phase 172 off: it sends passive a frame a panda would drop and reads that drop next frame; with no
+  # panda here the dry run alone met it - 120 km/h, a dry frame 0.3 deg outside the envelope - and the two runs then
+  # compare a dropped-frame echo against none. test_phase172 runs rain against its kill with the panda.)
+  with cfg(TX_ENVELOPE_PASSIVE=seed != 24):
+    N = Run(sc, record_state=True)
+    D = Run(sc, wiper=False)
   on = np.array([bool(st['hcf_on']) for st in N.state])
   assert on.any()
   for k in np.flatnonzero(on):

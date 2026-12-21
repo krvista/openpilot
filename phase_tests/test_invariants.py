@@ -13,10 +13,10 @@ LKAS_ALT (0x110) frame. Tests only - no product code.
   contract : every frame is passive or accepted by the panda; a dropped frame belongs to a class of REJECT_ALLOWED.
              The seeded scenarios never ask for more than the lateral-acceleration envelope, so one directed run takes
              the request far beyond it: the bus angle stops on the mirrored envelope, every frame accepted.
-  reject loop (latent, zero road exposure; ROUTE8_REPORT): with the wheel outside the lateral-acceleration envelope by
-             more than the rate window the governor has no frame the panda accepts. Pinned as xfail(strict=True): the
-             day the governor is fixed these two tests pass, the suite fails, and the markers (and the 'envelope'
-             class of REJECT_ALLOWED) have to go.
+  reject loop (never seen on a drive; ROUTE8_REPORT 204): with the wheel outside the lateral-acceleration envelope by
+             more than the rate window the governor has no frame the panda accepts. Phase 172 (TX_ENVELOPE_PASSIVE)
+             sends such a frame passive: reproA / reproB accept every frame; with its kill the loop is as it was
+             (test_reject_loop_with_the_kill). test_phase172 holds the frame-by-frame contract against the kill.
   strict   : frames with the EPS press flag, driver_pressed, or raw |torque| >= 120 Nm rising or steady. On them the
              shipped message gain and gain x |bus angle - wheel| (SAS frame and STEERING_ANGLE_2 frame) are not above
              the same scenario run with one feature at its kill value (KILLS). A kill of KILL_LIVE has to change
@@ -51,8 +51,8 @@ WARM = 200                         # frames before the scenario: the panda's lat
 
 # reject classes a physical scenario may show (anything else fails the contract):
 #   resync   : the 1 s saturation watchdog's one realigning frame (Phase 38-2; test_phase75 pins it)
-#   envelope : the wheel outside op's lateral-acceleration envelope (the reject loop below; goes with its fix)
-REJECT_ALLOWED = ("resync", "envelope")
+# ('envelope', the wheel outside op's lateral-acceleration envelope - the reject loop below - went with Phase 172)
+REJECT_ALLOWED = ("resync",)
 
 # one feature at its kill value; on strict frames the shipped build is not above it. The first four were measured on
 # 25,533 strict frames before this test existed; the last three were listed then and never run (now: 0 violations on
@@ -353,7 +353,6 @@ def _outside(v_kph, wheel, cmd, n_off=200, n=500, tq=0.0):
   return sc
 
 
-@pytest.mark.xfail(strict=True, reason="reject loop (latent): the first active frame with the wheel outside the envelope")
 @pytest.mark.parametrize("v_kph,wheel,cmd", [(100, 20.0, 10.0), (60, 45.0, 45.0)])
 def test_reproA_engage_with_the_wheel_outside_the_envelope(panda, v_kph, wheel, cmd):   # noqa: F811
   sc = _outside(v_kph, wheel, cmd)
@@ -378,29 +377,36 @@ def _held_outside(trig, tq=200.0, wheel_out=27.0, v_kph=80.0, hold=800):
   return sc
 
 
-@pytest.mark.xfail(strict=True, reason="reject loop (latent): every frame dropped until the wheel is back inside")
 @pytest.mark.parametrize("trig", ["rej", "blip"])
 def test_reproB_reject_loop_while_the_wheel_is_held_outside(panda, trig):   # noqa: F811
   sc = _held_outside(trig, hold=200)
   o = run(sc, panda, wheel=sc["wheel_ol"])
-  assert int((~o["ok"]).sum()) <= 3, int((~o["ok"]).sum())
+  assert o["ok"].all(), int((~o["ok"]).sum())
 
 
-def test_reject_loop_as_it_is_today(panda):   # noqa: F811
-  """what the two xfails stand for, in numbers: the loop lasts while the wheel is outside, every dropped frame is of
-  the 'envelope' class, Phase 75e holds the gain at 0 from the third dropped frame in a row, and op is back within a
-  second of the wheel coming back inside (no step: the gain climbs from 0)."""
+def test_reject_loop_with_the_kill(panda):   # noqa: F811
+  """the loop Phase 172 removes, in numbers, with its kill (TX_ENVELOPE_PASSIVE = False, the build before it): it lasts
+  while the wheel is outside, every dropped frame is of the 'envelope' class, Phase 75e holds the gain at 0 from the
+  third dropped frame in a row, and op is back within a second of the wheel coming back inside (no step: the gain climbs
+  from 0). With the phase: no frame dropped, the frames after the loop the same."""
   sc = _held_outside("rej")
-  o = run(sc, panda, wheel=sc["wheel_ol"])
+  with cfg(TX_ENVELOPE_PASSIVE=False):
+    o = run(sc, panda, wheel=sc["wheel_ol"])
   bad = np.flatnonzero(~o["ok"])
   assert len(bad) == 665 and all(o["cls"][k] == "envelope" for k in bad)   # (665: as measured when the gap was found)
   assert int((o["gain"][bad] > 0.0).sum()) <= 2
   assert bad[0] == 1000 and bad[-1] < 1700 and o["ok"][1700:].all() and o["act"][1800:].all()
   after = o["gain"][bad[-1] + 1:bad[-1] + 40]
   assert after[0] <= 0.03 and (np.diff(after) <= 0.03 + 1e-9).all()
-  # inside the envelope the same event costs one dropped frame (the realigned reference), not a loop
+  on = run(sc, panda, wheel=sc["wheel_ol"])
+  assert on["ok"].all() and not on["act"][bad].any() and not on["gain"][bad].any()
+  rest = np.r_[0:bad[0], bad[-1] + 1:sc["n"]]
+  assert np.array_equal(on["des"][rest], o["des"][rest]) and np.array_equal(on["gain"][rest], o["gain"][rest])
+  # inside the envelope the same event costs one dropped frame (the realigned reference), not a loop, with or without
   sc = _held_outside("rej", wheel_out=22.0)
-  assert int((~run(sc, panda, wheel=sc["wheel_ol"])["ok"]).sum()) <= 1
+  for kill in (False, True):
+    with cfg(TX_ENVELOPE_PASSIVE=not kill):
+      assert int((~run(sc, panda, wheel=sc["wheel_ol"])["ok"]).sum()) <= 1
 
 
 @pytest.fixture(scope="module")

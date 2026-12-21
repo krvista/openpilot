@@ -206,6 +206,8 @@ _P148_HCF = frozenset(('hcf_run', 'hcf_on', 'hcf_frames', 'hcf_cap', 'hcf_bound'
 # reads it, so a clone - which never runs the shift - needs none of it).
 _P155_MZC = frozenset(('mzc_bus_c', 'mzc_bus_last_c', 'mzc_quiet', 'mzc_step_age', 'mzc_gain_cap',
                        'mzc_active', 'mzc_hand', 'mzc_lag', 'mzc_resync', 'mzc_gain_sent', 'mzc_tq_run'))
+# Phase 172: the last bus step's own state (values.py TX_ENVELOPE_PASSIVE; after the shift, so a clone never runs it).
+_P172_TXL = frozenset(('txl_passive', 'txl_ref_c', 'txl_meas_c', 'txl_v_blk', 'txl_v_prev', 'txl_v_n', 'txl_v_last'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 # Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
 # them - the normal path): the rain wire filter's chain of the angle really sent and the Phase 133 limit's own state. No
@@ -702,6 +704,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.lc_released = False
     self.tx_angle_last = 0.0   # Phase 38: last TRANSMITTED angle (panda desired_angle_last mirror)
     self.tx_sat_frames = 0     # Phase 38: consecutive frames the governor clipped by > RESYNC_DEG
+    # Phase 172 (values.py TX_ENVELOPE_PASSIVE): this frame went out passive in place of a frame the panda had to drop;
+    # the panda's reference after the frame sent (CAN units, None: not known), the wheel then, the lowest recent speed
+    self.txl_passive = False
+    self.txl_ref_c = None
+    self.txl_meas_c = None
+    self.txl_v_blk, self.txl_v_prev, self.txl_v_n, self.txl_v_last = 1e3, 1e3, 0, 0.0   # (m/s; 1e3: no speed yet)
     self.wheel_outrun_passive = False   # Phase 38-3: wheel moving faster than the panda allows an active command to follow
     self.wheel_outrun_quiet = 0
     self.wheel_outrun_hot = 0           # consecutive over-allowance frames (entry debounce)
@@ -2222,6 +2230,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P151_POST and CarControllerParams.RAIN_POSTFILTER:
         continue
+      if k in _P172_TXL:   # Phase 172: the last bus step's own state (a clone never runs it)
+        continue
       w = sh.get(k)
       if isinstance(v, float):
         if not (isinstance(w, float) and (v == w or (v != v and w != w))):
@@ -2287,7 +2297,54 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.p138_cap = gain_tx if gain_tx < g0 - 1e-6 else None
     return gain_tx, wire_tx
 
+  def _tx_envelope_passive(self, bus_tx: float, active: bool, gov_can, meas: float, v_ego: float, rej: bool,
+                           after: bool) -> bool:
+    """Phase 172 (values.py TX_ENVELOPE_PASSIVE): the last step on the bus frame, after the zero-offset shift. True: this
+    active frame goes out passive (LKAS_ANGLE_ACTIVE=1, gain 0, angle = STEERING_ANGLE_2) because the panda has to drop
+    it - the bus angle is outside the widest window around the panda's reference, or the widest envelope, the panda can
+    use this frame - in the reject loop: the governor's window around its reference and its envelope do not meet (the
+    wheel is outside the envelope by more than the window), or the frame before went out passive here (`after`: the
+    loop's last frames, the governor's reference already the wheel now, the panda's the wheel a frame ago). Nothing else
+    changes: the next frame reads a rejected echo (create_canfd_msgs), as after the dropped frame the build without this
+    phase sent here. State: the panda's reference after the frame sent (txl_ref_c, the angle packed), the wheel
+    (txl_meas_c), the lowest recent speed (txl_v_*)."""
+    P = CarControllerParams
+    if not P.TX_ENVELOPE_PASSIVE or self.p145_kind is not None:
+      return False
+    m_c = int(round(meas * 10.0))
+    self.txl_v_blk, self.txl_v_n = min(self.txl_v_blk, v_ego), self.txl_v_n + 1
+    v_lo = min(self.txl_v_blk, self.txl_v_prev)       # the lowest speed of the last V_FRAMES frames or more (two blocks)
+    if self.txl_v_n >= P.TX_ENVELOPE_PASSIVE_V_FRAMES:
+      self.txl_v_prev, self.txl_v_blk, self.txl_v_n = self.txl_v_blk, 1e3, 0
+    # the panda may hold a newer, lower sample while the speed falls (V_MARGIN), and rounds its speed to 1 mm/s
+    v_lo -= 0.01 + (P.TX_ENVELOPE_PASSIVE_V_MARGIN if v_ego < self.txl_v_last else 0.0)
+    self.txl_v_last = v_ego
+    # the panda's reference: the angle packed last frame; after a dropped frame the wheel, sampled between then and now
+    if rej or self.txl_ref_c is None:
+      lo, hi = (m_c, m_c) if self.txl_meas_c is None else (min(self.txl_meas_c, m_c), max(self.txl_meas_c, m_c))
+    else:
+      lo = hi = self.txl_ref_c
+    self.txl_meas_c = m_c
+    out = False
+    if active and gov_can is not None and (after or abs(gov_can[2]) - gov_can[0] > gov_can[1]):
+      vf = max(v_lo - 1.0, 1.0)   # the panda: its lowest speed sample less 1 m/s
+      # (+0.01: the panda truncates a float32 value; never a narrower window or envelope than the panda's. The envelope
+      # binds where an output stage keeps the bus near the wheel: the Phase 151 rain slew.)
+      d_hi = int(get_max_angle_delta_vm(vf, self.BASELINE_VM, self.params) * 10.0 + 1.01)
+      a_hi = int(get_max_angle_vm(vf, self.BASELINE_VM, self.params) * 10.0 + 1.01)
+      b_c = int(round(bus_tx * 10.0))
+      out = max(lo - b_c, b_c - hi) > d_hi or abs(b_c) > a_hi
+    self.txl_ref_c = int(round(bus_tx * 10.0)) if (active and not out) else m_c
+    return out
+
   def create_canfd_msgs(self, apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC):
+    # Phase 172 (values.py TX_ENVELOPE_PASSIVE): the frame before went out passive in place of a frame the panda had to
+    # drop; this frame reads the rejected echo the build without the phase got there (a copy of CS, the car's untouched)
+    _rej_in, _txl_prev = bool(getattr(CS, "tx_rejected", False)), self.txl_passive
+    if self.txl_passive and self.p145_kind is None:
+      CS = copy.copy(CS)
+      CS.tx_rejected = True
+    self.txl_passive = False
     # Phase 145: the pre-138 clone runs first, on the same inputs (values.py P138_SHADOW)
     self._p145_step((apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC), CC)
     can_sends = []
@@ -4384,6 +4441,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.gw_tx_hist.clear()
       self.wire_tx_hist.clear()
       self.rpf_tx_hist.clear()
+    # Phase 172 (values.py TX_ENVELOPE_PASSIVE): the last step on the bus frame - a frame the panda has to drop at the
+    # envelope goes out passive (the packer: LKAS_ANGLE_ACTIVE=1, gain 0, STEERING_ANGLE_2)
+    self.txl_passive = self._tx_envelope_passive(bus_tx, bool(ccnc_lka_alt and wire_active and lkas_alt_cam_msg is not None),
+                                                 _gov_can, meas_angle_for_panda, v_ego_safe, _rej_in, _txl_prev)
     if self.p145_kind is not None and ccnc_lka_alt:
       # Phase 145 clone: its messages are discarded (_p145_run), only its state is read, so it does not pack LKAS_ALT.
       # It still fails as packing would: on a non-finite angle or gain of the frame (the values packed as floats).
@@ -4397,7 +4458,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         raise ValueError("non-finite LKAS_ALT value")
     else:
       can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, effective_lat_active, apply_torque, self.lkas_icon,
-                                                           apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg, wire_active=wire_active,
+                                                           apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg,
+                                                           wire_active=wire_active and not self.txl_passive,
                                                            mads_lka_icon=mads_lka_icon,
                                                            effective_aci_gain=gain_tx,
                                                            mads_force_assist=bool(mads_enabled and ccnc_lka_alt),

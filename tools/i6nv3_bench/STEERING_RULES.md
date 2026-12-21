@@ -63,6 +63,7 @@
 | 제한 | 내용 |
 |---|---|
 | 횡가속 한계 | 약 3.6 m/s² (3.0 + 도로 기울기 여유) |
+| 한계 밖 핸들 (Phase 172) | 판다의 기준 각도가 핸들이고(거부된 프레임·대기 프레임·조향 시작 뒤) 핸들이 횡가속 한계 밖으로 프레임당 허용 폭보다 더 나가 있으면, 어떤 활성 프레임도 판다를 통과하지 못한다(전에는 핸들이 돌아올 때까지 모든 프레임이 거부됨). 판다가 거부할 수밖에 없는 그런 프레임은 대기 프레임(이득 0, 각도 = STEERING_ANGLE_2)으로 보내고, 다음 프레임 제어기는 거부된 뒤와 똑같이 계산한다. 판다가 받는 프레임은 바이트까지 그대로 |
 | 각도 변화율 | 속도·차량 모델 기반 제한(VM), 판다가 같은 한계를 다시 검사 |
 | 미세 떨림 무시 구간 | 0.50°(25 km/h 이하) → 0.15°(43 km/h) → 0.10°(80 km/h 이상, 잡고 있을 때는 0.15°) |
 
@@ -218,6 +219,7 @@ MDPS 영점 차이 b (131, 기록만): 시동마다 손 뗌·거의 직선·멈�
 | 조향 재활성·주차 래치 해제 직후 손 프레임 상한 = Phase 138 이전 경로 (복제본) | `P138_SHADOW = False` (Phase 144 와 같음). `TX_GOVERNOR = False` 로도 꺼지지 않음 — 그때는 이득·힘 상한만 남고 각도 묶기는 꺼짐(판다 창이 없으므로). 작동 기록: carStateSP.steerGuardFlags (GF_*) | values.py |
 | 카메라 고장 대기도 휠 앵커·이득 0 | `FAULT_PASSIVE_ANCHOR = False` | values.py |
 | 급커브 대기(사유 8)도 휠 앵커 → 한계 안이면 재조향, 손 프레임 이득 0 창 | `VM_REJECT_ANCHOR = False` (창 길이 `VM_REJECT_AFTER_FRAMES` = 300) | values.py |
+| 핸들이 횡가속 한계 밖일 때 판다가 거부할 수밖에 없는 프레임은 대기 프레임으로 (송신 창 거부 고리, Phase 172) | `TX_ENVELOPE_PASSIVE = False` (거부 고리가 돌아옴: 핸들이 한계 밖인 동안 활성 프레임이 모두 거부됨) | values.py |
 | 상태줄을 빈 override 알림이 가리지 않음 | `KEEP_PAUSED_STATUS = False` | alertmanager.py |
 | 모델 출력 비유한 0.2 s 고장 이벤트 | `MODEL_OUTPUT_INVALID_EVENT = False` (`MODEL_OUTPUT_INVALID_S` = 0.2) | selfdrived.py |
 | 주행 모델이 OPM10V3 가 아니면 오프로드 알림 | `MODEL_TUNED_ALERT = False` (`EXPECTED_MODEL` = 'OPM10V3') | sunnypilot/models/tuned_alert.py |

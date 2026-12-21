@@ -1229,6 +1229,19 @@ class CarControllerParams:
   # instead of a rejection cascade. Follow-up: count src-192 echoes in carstate.
   TX_GOVERNOR_RESYNC_FRAMES = 100   # 38-2 backup only: the rejected-echo detector (carstate, bus ACAN+192 — rlog-confirmed src 192) realigns exactly; each blind resync costs one dropped frame
   TX_GOVERNOR_RESYNC_DEG    = 1.0
+  # Phase 172 (ROUTE8_REPORT 204): the reject loop at the lateral-acceleration envelope. When the panda's reference is
+  # the wheel (after a rejected frame, a passive frame or an engagement) and the wheel is outside op's envelope by more
+  # than the per-frame window, no active frame meets both: the governor clips to the window, then to the envelope, the
+  # panda drops the frame and resets its reference to the wheel, and the next frame is the same - every active frame
+  # dropped until the wheel is back inside (665 in a row with a hand holding the wheel at 27 deg at 80 km/h). Never seen
+  # on a drive. Now, in that case only (the governor's window and envelope do not meet), a frame the panda has to drop -
+  # judged with the widest window and envelope the panda can use: its lowest speed of the last frames less 1 m/s (less
+  # V_MARGIN while the speed falls) - goes out passive (LKAS_ANGLE_ACTIVE=1, gain 0, angle = STEERING_ANGLE_2, the Phase 38-3 passive frame),
+  # and the controller reads the next frame as after a rejected frame (what it read there before): only frames the
+  # panda would have dropped change. Kill: TX_ENVELOPE_PASSIVE = False.
+  TX_ENVELOPE_PASSIVE          = True
+  TX_ENVELOPE_PASSIVE_V_FRAMES = 8      # the lowest speed of the last 8-15 frames (the panda keeps 6 samples)
+  TX_ENVELOPE_PASSIVE_V_MARGIN = 0.1    # m/s below that while the speed falls (the panda may hold a newer sample)
   # Phase 38-3 (route 00000005 seg 18, 91 km/h ALC with the driver pushing 190 Nm, wheel
   # 35 deg/s): the panda lets an ACTIVE command move <= its VM delta per frame (0.2 deg at
   # 91 km/h) from its last accepted value, and on a violation resets that reference to
