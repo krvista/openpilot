@@ -50,6 +50,9 @@ from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeC
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld_tinygrad"
 OPM10V3_REF = "7d4c295c27bc3f72727c49ec73b98e45745b588d"
+# Phase 160 (4c3eccf430): 50 ms curvature smoothing + 25 ms plan lead for the validated OPM10V3 bundle only.
+# Kill: OPM10V3_LAT_TIMING = False restores the bundle override (lat .0: no smoothing, no lead), bit-identical to 1a0ec0a470.
+OPM10V3_LAT_TIMING = True
 
 
 def _pkl_exists(path):
@@ -98,7 +101,7 @@ class ModelState(ModelStateBase):
 
     self.LAT_SMOOTH_SECONDS = float(overrides.get('lat', ".0"))
     self.LAT_LEAD_SECONDS = self.LAT_SMOOTH_SECONDS
-    if (getattr(model_bundle, 'internalName', '') == 'OPM10V3' and model_bundle.ref == OPM10V3_REF
+    if (OPM10V3_LAT_TIMING and getattr(model_bundle, 'internalName', '') == 'OPM10V3' and model_bundle.ref == OPM10V3_REF
         and model_bundle.runner == custom.ModelManagerSP.Runner.tinygrad and self.generation == 12 and model_bundle.is20hz
         and not (env_pkl and _pkl_exists(env_pkl))):
       # At 20 Hz the 50 ms filter has about 29 ms of low-frequency delay.
