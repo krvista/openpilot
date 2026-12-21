@@ -35,7 +35,7 @@ CODE_FILES = ("opendbc_repo/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc", "o
 # (roadsim_cal presets CAL_HI_G1 / CAL_SMALL_G1 with the step input)
 DOC_ONLY = frozenset({"CAL_HI_G1_STEP", "CAL_SMALL_G1_STEP"})
 
-# boolean switches without a line in STEERING_RULES.md, by the reason. (35 of 93 when this test was written.)
+# boolean switches without a line in STEERING_RULES.md, by the reason. (33 of 93 at Phase 168.)
 LEFT_OUT = {
   # CAN / relay plumbing of the solo profile (Phase 72-75): not a steering rule the driver can feel as a rule
   "plumbing": ("ACI_HOLD_ZERO_UNRELAYED", "FIRST_FRAME_ANCHOR", "GW_FOLLOW_EXIT_TAPER", "GW_FOLLOW_MDPS_REF", "LAT_GRANT_GATE",

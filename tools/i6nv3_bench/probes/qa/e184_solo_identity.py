@@ -44,9 +44,13 @@ CHUNK = 20000   # frames per digest
 
 # state that existed only for the layers removed in Phase 89 (prefix match)
 DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_", "stall_kick_deg", "prev_mads_enabled",
-              "solo_mode")
+              "solo_mode",
+              # written and used for no output; removed in Phase 165 (the digest stays comparable with a tree before it)
+              "alert_vm_limit_frames", "alert_vm_limit_cooldown_frames", "alert_max_angle_frames", "mzc_target",
+              "prev_fault_lfa", "prev_lfa_icon")
 DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "_lat_cmd_lp", "_klane_lp", "_absdc_slow",
-               "_delay_match", "_delay_extra_eff")
+               "_delay_match", "_delay_extra_eff",
+               "_ant_pkey")   # holds id() values: differs between two processes of one tree
 DROPPED_LAC = ("_fb_integ", "_des_slow", "_fb_err_lp", "_trim_7a6", "direct")
 
 
@@ -910,7 +914,8 @@ def ctl_fuzz(rec, cov, seed, n):
     elif wm == "negzero":
       g["wheel"] = -0.0
     cs.vEgo = float(v)
-    # a non-finite wheel angle or road roll latches the command for good (nothing clears it): only at the very end
+    # a non-finite wheel angle or road roll only at the very end: with CURVATURE_STATE_FINITE_GUARD off (and before
+    # Phase 163) it latches the command for good (nothing clears it)
     tail = i >= n - 3000
     cs.steeringAngleDeg = float("nan") if (tail and i % 1000 == 500) else float(g["wheel"])
     if tail and i % 1000 == 900:

@@ -99,5 +99,6 @@ def main(npz, out, *rlogs):
 
 if __name__ == "__main__":
   if len(sys.argv) < 4:
-    raise SystemExit(__doc__)
+    print(__doc__)
+    raise SystemExit(0 if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help") else 1)
   main(*sys.argv[1:])

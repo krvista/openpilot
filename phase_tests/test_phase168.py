@@ -119,6 +119,30 @@ def _p156_drive(b, shift_on, n=6000, logs_shift=True):
   return d
 
 
+def test_p160_replay_runs_the_real_controller():
+  # the paired replay of the Phase 160 check (replay_wire): the e184 Car harness and the real CarController on synthetic rows
+  f = _load('first_drive_checks')
+  n = 1500
+  t = np.arange(n) * 0.01
+  rng = np.random.default_rng(7)
+  req = 3.0 * np.sin(2 * np.pi * 0.05 * t) + 0.4 * np.sin(2 * np.pi * 0.3 * t) + 0.05 * rng.standard_normal(n)
+  wheel = np.concatenate([[0.0] * 8, req[:-8]]) + 0.1
+  z = np.zeros(n)
+  d = dict(v=np.full(n, 90.0), tq_s=20.0 * rng.standard_normal(n), ang=wheel, lat=np.r_[np.zeros(100, bool), np.ones(n - 100, bool)],
+           pressed=z > 0, lb=z > 0, rb=z > 0, a_ego=z, gas=z > 0, lane_min=np.ones(n), bsl=z > 0, bsr=z > 0,
+           rate=np.gradient(wheel) * 100.0, lcs=z.astype(int), cruise=np.ones(n, bool), mdps_ang=wheel + 0.3)
+  wire, act = f.replay_wire(d, req, 0, n)
+  assert len(wire) == n and len(act) == n and np.isfinite(wire).all()
+  assert not act[:100].any() and act[200:].mean() > 0.9           # passive while lateral is off, sending afterwards
+  on = np.asarray(act, bool) & (t > 3.0)
+  assert np.abs(wire[on] - req[on]).mean() < 0.5                  # the sent angle follows the request it was given
+  wire2, act2 = f.replay_wire(d, req + 1.0, 0, n)                 # ... and a different request gives a different wire
+  both = on & np.asarray(act2, bool)
+  assert both.sum() > 500 and abs(float(np.mean(wire2[both] - wire[both])) - 1.0) < 0.3
+  wire3, act3 = f.replay_wire(d, req, 0, n)                       # repeatable: a fresh controller per call
+  assert np.array_equal(wire3, wire) and np.array_equal(act3, act)
+
+
 def test_p156_error_share_is_on_the_controllers_own_angle():
   # with the shift on, bus - SAS stays near b although the boost input (own angle - SAS) is about 0: the share must be
   # taken on the sent angle less the logged bus shift, or a working shift reads as 'still above error_start'

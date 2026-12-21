@@ -207,7 +207,8 @@ def recover_request(d, alpha=EMA_ALPHA):
 
 def replay_wire(d, request, a, b):
   """Rows a..b of the drive through the real CarController (the e184 Car harness, open loop) with the given request.
-  Returns (sent angle, sending). HOD, the rain guard and the learned zero offset are not fed: both arms of a paired
+  Returns (sent angle, sending). HOD, the rain guard, the learned zero offset and the logged CarControlSP fields
+  (pressFadeDeg / cornerAhead / cornerAheadAddDeg, the cc_* columns of a v18 archive) are not fed: both arms of a paired
   comparison get the same inputs, and the comparison is made on dry hands-off frames."""
   here = os.path.dirname(os.path.abspath(__file__))
   spec = importlib.util.spec_from_file_location('e184_solo_identity', os.path.join(here, 'probes', 'qa', 'e184_solo_identity.py'))
