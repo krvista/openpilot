@@ -508,6 +508,38 @@ def compute_torque_reduction_gain(steering_torque, v_ego_kph, lat_active, last_g
   return round(gain / 0.004) * 0.004
 
 
+def _aci_gain_path_step(st, kw, tq, v_kph, lat, err, floor_pre, floor, press_fast, release, hold0, ant_active, firm, add):
+  """Phase 176: one frame of the ACI gain path of create_canfd_msgs (Phase 97 reference and release, the unrelayed hold
+  at 0, the Phase 107c shadow and its min) on its own state st = (gain, Phase 97 reference, 107c shadow, 107c shadow
+  reference) with the gain keywords kw. Returns the new state."""
+  last, ref, sl, sr = st
+  q = 0.004
+  if press_fast:
+    ref = compute_torque_reduction_gain(tq, v_kph, lat, ref, err, rate_dn_floor=floor_pre, **kw)
+  g = compute_torque_reduction_gain(tq, v_kph, lat, last, err, rate_dn_floor=floor, **kw)
+  if press_fast and release and g < ref:
+    g = min(ref, max(g, math.floor((last + kw['rate_up_cap']) / q + 1e-6) * q))
+  if hold0:
+    g, ref = 0.0, 0.0
+  if ant_active:
+    kw0 = dict(kw, firm=0.0)
+    if press_fast:
+      sr = compute_torque_reduction_gain(tq, v_kph, lat, sr, err - add, rate_dn_floor=floor_pre, **kw0)
+    s = compute_torque_reduction_gain(tq, v_kph, lat, sl, err - add, rate_dn_floor=floor, **kw0)
+    if press_fast and release and s < sr:
+      s = min(sr, max(s, math.floor((sl + kw['rate_up_cap']) / q + 1e-6) * q))
+    if hold0:
+      s, sr = 0.0, 0.0
+    sl = s
+    if not press_fast:
+      sr = s
+    if firm <= 0.0 and g > s:
+      g, ref = s, min(ref, sr)
+  if not press_fast:
+    ref = g
+  return (g, ref, sl, sr)
+
+
 def sp_smooth_angle(v_ego_raw: float, apply_angle: float, apply_angle_last: float) -> float:
   """Speed-dependent, slew/maneuver-aware EMA on the commanded steering angle.
 
@@ -839,6 +871,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.ant_g107_capped = False  # Phase 120: ... and whether that chain was capped on the last frame
     self.ant_rate_cap = 0.04
     self.ant_sh_ref = 0.0
+    self.ay_keep = False          # Phase 176: the keep conditions hold this frame (the kept path runs without the 43b scale)
+    self.ay_curve_hold = 0        # Phase 176: frames left of the curve condition
+    self.ay_bl_age = 10**6        # Phase 176: frames since the last blinker / lane-change frame
+    self.ay_tq_run = 0            # Phase 176: frames in a row with raw |torque| >= ACCEL_YIELD_CURVE_NM
+    self.ay_hand_age = 0          # Phase 176: frames since the last hand frame
+    self.ay_sh = None             # Phase 176: the kept path's gain state while it runs (None = equal to the build's)
+    self.ay_lifted = False        # Phase 176: the message carried the kept path's gain this frame
     self.rain_active = False
     self.rain_w = 0.0
     # Phase 133: rain-scaled climb limit on the message gain (values.py RAIN_CLIMB_SCALE)
@@ -1521,6 +1560,37 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if self.hcf_cap is not None and g > self.hcf_cap + 1e-9:
       self.hcf_bound = True
       return self.hcf_cap
+    return gain_tx
+
+  def _ay_lift(self, gain_tx, active: bool):
+    """Phase 176: the message gain of a keep frame (or of the kept path's way back down): max(gain_tx, the kept path's
+    gain) when the kept path runs (ay_sh), the frame is active, gain_tx is the gain path's own gain (aci_gain_last: no cap,
+    lead or handover changed it this frame) and no cap or climb-back of the chain is engaged; gain_tx otherwise. Writes
+    no state the chain reads; clears SF_ACCEL_YIELD on a lifted frame (telemetry)."""
+    P = CarControllerParams
+    self.ay_lifted = False
+    if not active:
+      self.ay_sh = None             # (a passive frame: the kept path starts again from the build's state)
+    if self.ay_sh is None or gain_tx is None or not active or abs(gain_tx - self.aci_gain_last) > 1e-9:
+      return gain_tx
+    for k in ('hcf_cap', 'p138_cap', 'wire_gain_cap', 'fr_gain_cap', 'ap_after_cap', 'vmr_after_cap', 'lsg_after_cap',
+              'mzc_gain_cap', 'cc_gain_cap'):   # (cc_gain_cap: the Phase 162 step's own climb-back after a hand cut)
+      if getattr(self, k, None) is not None:
+        return gain_tx
+    for k in ('fr_on', 'fr_hold', 'fr_after', 'mh_on', 'ant_capped', 'hcf_on', 'rain_active', 'rain_lim_on'):
+      if getattr(self, k, False):
+        return gain_tx
+    if float(getattr(self, 'rain_w', 0.0) or 0.0) >= P.RAIN_CLIMB_MIN_W:
+      return gain_tx
+    caps = [getattr(self, k, 1.0) for k in ('ey_cap', 'lc_cap', 'lc_tg_cap')]
+    caps += [st[0] for st in (getattr(self, k, None) for k in ('eym', 'cym', 'lc_sa')) if st]
+    if min(caps) < 1.0 - 1e-9:
+      return gain_tx
+    g = min(1.0, self.ay_sh[0])
+    if g > gain_tx + 1e-9:
+      self.ay_lifted = True
+      self.steer_debug_flags &= ~SF_ACCEL_YIELD
+      return g
     return gain_tx
 
   def _ey_step(self, st, a: float, press: bool, gate: bool, nm):
@@ -3853,6 +3923,25 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       a_ego_safe = float(CS.out.aEgo) if math.isfinite(float(CS.out.aEgo)) else 0.0
       accel_yield = (float(_interp(a_ego_safe, CarControllerParams.ACCEL_YIELD_A_V, CarControllerParams.ACCEL_YIELD_SCALE_V))
                      if (bool(CS.out.gasPressed) and v_kph_aci >= CarControllerParams.ACCEL_YIELD_MIN_KPH) else 1.0)
+      # Phase 176: no 43b yield in a hands-off curve (values.py ACCEL_YIELD_CURVE_*): the keep test of this frame. ay_st0 =
+      # the gain path's state before this frame, from which the kept path's own copy starts.
+      ay_hand, ay_st0 = False, None
+      if CarControllerParams.ACCEL_YIELD_CURVE_KEEP:
+        _P = CarControllerParams
+        _k = math.tan(math.radians(op_curv_safe / max(self.CP.steerRatio, 1.0))) / max(self.CP.wheelbase, 1.0)
+        _curve = (v_kph_aci >= _P.ACCEL_YIELD_CURVE_MIN_KPH and abs(_k) >= _P.ACCEL_YIELD_CURVE_K
+                  and v_ego_safe * v_ego_safe * abs(_k) >= _P.ACCEL_YIELD_CURVE_ALAT)
+        self.ay_curve_hold = _P.ACCEL_YIELD_CURVE_HOLD_FRAMES if _curve else max(self.ay_curve_hold - 1, 0)
+        _bl = (blinker_on or bool(CC.leftBlinker) or bool(CC.rightBlinker)
+               or bool(getattr(self._cc_sp, 'lateralLaneChangeActive', False)))
+        self.ay_bl_age = 0 if _bl else min(self.ay_bl_age + 1, 10**6)
+        self.ay_tq_run = self.ay_tq_run + 1 if _tqa >= _P.ACCEL_YIELD_CURVE_NM else 0
+        ay_hand = _hand_strict or self.ay_tq_run >= _P.ACCEL_YIELD_CURVE_HAND_FRAMES
+        self.ay_hand_age = 0 if ay_hand else min(self.ay_hand_age + 1, 10**6)
+        self.ay_keep = (accel_yield < 1.0 and self.ay_curve_hold > 0 and self.ay_hand_age >= _P.ACCEL_YIELD_CURVE_QUIET_FRAMES
+                        and self.ay_bl_age >= _P.ACCEL_YIELD_CURVE_BLINKER_FRAMES)
+        if self.ay_keep or self.ay_sh is not None:
+          ay_st0 = (self.aci_gain_last, self.aci_gain_ref, self.ant_sh_last, self.ant_sh_ref)
       # Verification round (35c): "recently pinned" alone cannot tell a fresh
       # chase from a stale command when an INVISIBLE touch (driver_tq below
       # the arm level) let the arm decay so the one-shot could not fire while
@@ -4044,6 +4133,24 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.aci_gain_last = effective_aci_gain
       if not press_fast:
         self.aci_gain_ref = effective_aci_gain
+      if ay_st0 is not None:
+        # Phase 176: the gain path without the 43b scale (on a keep frame; the 43b scale again once the keep ends, so it
+        # comes back down to this path at this path's own rates) on its own four scalars, from this path's state when it
+        # starts. Never below this path's; dropped on a hand frame and once it equals this path again.
+        if ay_hand:
+          self.ay_sh = None
+        else:
+          _st = ay_st0 if self.ay_sh is None else tuple(max(a, b) for a, b in zip(self.ay_sh, ay_st0, strict=True))
+          _hold0 = bool(solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
+                        and (lfa_state == 2 or self.lat_ungranted
+                             or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
+                             or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool))))
+          _st = _aci_gain_path_step(_st, dict(gain_kw, ceiling_scale=(1.0 if self.ay_keep else accel_yield)),
+                                    driver_tq_yield, v_kph_aci, effective_lat_active, steering_error, rate_dn_floor_pre,
+                                    rate_dn_floor, press_fast, not bool(CS.out.steeringPressed) and not self.press_raw_early,
+                                    _hold0, ant_active, self.ant_firm, self.ant_add_deg)
+          _now = (self.aci_gain_last, self.aci_gain_ref, self.ant_sh_last, self.ant_sh_ref)
+          self.ay_sh = None if (not self.ay_keep and _st == _now) else _st
       if fr_clean and (self.fr_on or self.fr_episode):
         # Phase 104: the level the normal ramp is heading for this frame (the target itself: from above, one full step)
         fr_ceiling = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, 2.0, steering_error,
@@ -4601,6 +4708,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                             fr_grip, _tqa, bool(ccnc_lka_alt and wire_active and effective_lat_active),
                                             _cc_resync)
     self.mzc_gain_sent = gain_tx if gain_tx is not None else 0.0
+    # Phase 176 (values.py ACCEL_YIELD_CURVE_*): every state above is the build's (the 43b path). On a frame that is not a
+    # hand frame, while the kept path is above it, the message carries the kept path's gain - only where nothing above
+    # lowered or lifted the gain this frame and no cap / climb-back of the chain is engaged. A hand frame (every strict
+    # frame) sends the build's message exactly.
+    if CarControllerParams.ACCEL_YIELD_CURVE_KEEP:
+      gain_tx = self._ay_lift(gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active))
     if ccnc_lka_alt and wire_active:
       self.gw_tx_hist.append(float(tx_angle))
       self.wire_tx_hist.append(float(_wire_norm))               # Phase 106: the relay check accepts either history

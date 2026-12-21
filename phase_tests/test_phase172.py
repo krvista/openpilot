@@ -43,13 +43,14 @@ ANGLE_FIELDS = ("LKAS_ANGLE_ACTIVE", "ADAS_StrAnglReqVal", "ADAS_ACIAnglTqRedcGa
 # Phase 170 removed (constant at the shipped switches), so the digests compare across builds with and without them
 P170_REMOVED = ("lfa_handoff", "lfa_handoff_tries", "lfa_handoff_done", "wiper_stale_frames", "parking_cruise_frames")
 _STATE_SKIP = frozenset(ccmod._P172_TXL) | frozenset(getattr(ccmod, "_P162_CC", ())) | frozenset(P170_REMOVED)
+_STATE_SKIP_PREFIX = ("ay_",)   # Phase 176 (later in the same build; held off in the digest tests)
 
 
 def _state(cc):
   """the controller's plain values and histories, without the state named in _STATE_SKIP (CRC of their repr)"""
   out = []
   for k, x in cc.__dict__.items():
-    if k in _STATE_SKIP:
+    if k in _STATE_SKIP or k.startswith(_STATE_SKIP_PREFIX):
       continue
     if x is None or isinstance(x, (bool, int, float, str, tuple)):
       out.append((k, x))
@@ -312,12 +313,14 @@ def _kill_digest(pnd):
   return h.hexdigest()
 
 
-def test_kill_digest_is_the_build_without_the_phase(panda):   # noqa: F811
+def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noqa: F811
+  monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build)
   assert _kill_digest(panda) == KILL_DIGEST
 
 
 def test_both_kills_are_the_road_build(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "CMD_CATCHUP", False)
+  monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176's own kill test pins it against the road build
   assert _kill_digest(panda) == ROAD_DIGEST
 
 

@@ -1755,6 +1755,28 @@ class CarControllerParams:
   ACCEL_YIELD_MIN_KPH      = 20.0
   ACCEL_YIELD_A_V          = [1.5, 3.0]     # m/s^2
   ACCEL_YIELD_SCALE_V      = [1.0, 0.5]
+  # Phase 176 (report §208): the 43b yield also fired in hands-off curves (f0 T 463.3: gain 1.00 -> 0.48 in a left curve
+  # under hard throttle, the car ran ~25 cm wide and the driver grabbed into the corner). On 9 drives, hands-off curve
+  # frames at >= 40 km/h and >= 0.3 m/s^2 lateral were followed by a press INTO the curve within 1 s on 16-58 % of yield
+  # frames vs 2-4 % without the yield; below 40 km/h the yield preceded presses OUT of the turn as often. So the message
+  # gain is not yielded while |k_req| >= ACCEL_YIELD_CURVE_K and v^2 |k_req| >= ACCEL_YIELD_CURVE_ALAT at >= MIN_KPH (held
+  # HOLD_FRAMES after the last such frame), no blinker / lane change for BLINKER_FRAMES, and no hand for QUIET_FRAMES. A
+  # hand frame: a strict frame (EPS flag, driver_pressed, raw >= FAST_RETURN_NM not falling) or raw |torque| >=
+  # ACCEL_YIELD_CURVE_NM for HAND_FRAMES frames in a row (the Phase 158 light-hand test; hands-off curves at >= 0.6 m/s^2
+  # have raw >= 60 Nm on 12-16 % of frames in short spikes). The controller's gain path and every other state stay the
+  # build's (with the 43b scale); a copy of the gain path without the scale (gain, Phase 97 reference, Phase 107c shadow:
+  # four scalars) runs alongside, and as the last step on the message gain - not on a hand frame, and not while a cap or
+  # climb-back of the chain is engaged or changed the gain this frame - the message carries max(gain, that copy). A hand
+  # frame sends the build's message exactly. Kill: ACCEL_YIELD_CURVE_KEEP = False (= d2e16f2463).
+  ACCEL_YIELD_CURVE_KEEP           = True
+  ACCEL_YIELD_CURVE_K              = 1.0e-3   # 1/m, op's request (the command angle)
+  ACCEL_YIELD_CURVE_ALAT           = 0.3      # m/s^2, v^2 |k_req|
+  ACCEL_YIELD_CURVE_MIN_KPH        = 40.0
+  ACCEL_YIELD_CURVE_HOLD_FRAMES    = 50       # 0.5 s
+  ACCEL_YIELD_CURVE_BLINKER_FRAMES = 100      # 1 s since the last blinker / lane-change frame
+  ACCEL_YIELD_CURVE_NM             = 60.0     # raw column torque
+  ACCEL_YIELD_CURVE_HAND_FRAMES    = 5
+  ACCEL_YIELD_CURVE_QUIET_FRAMES   = 50       # 0.5 s since the last hand frame
   ANCHOR_HOLD_NM           = 150.0    # driver-torque domain
   ANCHOR_HOLD_LOW_FRAMES   = 10       # 0.1 s below ANCHOR_HOLD_NM ends the hold
   REANCHOR_ARM_NM          = 100.0

@@ -195,14 +195,16 @@ def _kill_trace():
     for m in s.last_msgs:
       h.update(repr((m[0], m[1], sorted(m[2].items()))).encode())
     h.update(repr(sorted((a, v) for a, v in vars(s.cc).items()
-                         if a not in NEW and a not in P170_REMOVED and (v is None or isinstance(v, (bool, int, float, str)))
+                         if a not in NEW and a not in P170_REMOVED and not a.startswith('ay_')
+                         and (v is None or isinstance(v, (bool, int, float, str)))
                          )).encode())
   for sc, b, c in _kill_scenarios():
     run(sc, on=False, b=b, c=c, state=state)
   return h.hexdigest()
 
 
-def test_kill_is_the_build_before():
+def test_kill_is_the_build_before(monkeypatch):
+  monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build; its state ay_* left out)
   assert _kill_trace() == KILL_DIGEST
   # ... and the scenarios of that digest do use the step when it is on
   assert sum(sum(r[3] != 0 for r in run(sc, True, b, c)) for sc, b, c in _kill_scenarios()[:2]) > 300

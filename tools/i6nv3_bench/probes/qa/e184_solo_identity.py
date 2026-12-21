@@ -58,7 +58,9 @@ DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_"
               "cmd_lead", "cmd_trend_", "cc_qw", "cc_wire_last_c", "cc_q", "cc_bus_last_c", "cc_gain_cap", "cc_hold",
               "cc_active", "cc_lag",
               # Phase 172: the last bus step's own state (constant with TX_ENVELOPE_PASSIVE = False; absent before it)
-              "txl_")
+              "txl_",
+              # Phase 176: the kept accel-yield path's own state (absent before it)
+              "ay_")
 DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "_lat_cmd_lp", "_klane_lp", "_absdc_slow",
                "_delay_match", "_delay_extra_eff",
                "_ant_pkey",   # holds id() values: differs between two processes of one tree
