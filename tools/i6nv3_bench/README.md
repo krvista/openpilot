@@ -154,6 +154,8 @@ bash tools/i6nv3_bench/switch_branch.sh i6nv2 && sudo reboot
 python tools/i6nv3_bench/steering_events.py segment.rlog.zst events.npz
 ```
 
+조향 중 모델 프레임 공백은 `steering_events.py --tripwire <기록 npz ...>`로 확인한다(이 도구의 기록과 route_extract 기록 모두 가능, 깃발이 서면 종료 코드 1, 모델 프레임이 없어 점검하지 못한 기록이 있으면 2). 이 도구의 `model` 표에는 카메라 EOF 시각 `eof_ns` 도 들어간다(프레임 간격 편차용). 시간 사슬 표는 `steer_latency.py --chain <rlog ...>`, Phase 156·160 첫 주행 점검은 `first_drive_checks.py p156 / p160`이다.
+
 `tx`는 sendcan 0x110 요청이다. `cb`는 버스 1의 0xCB, `mdps`는 같은 버스의 0xEA이고 `angle2`가 STEERING_ANGLE_2다. `model`에는 프레임 번호와 목표 곡률, 차선 위치가 있다. 차선이 없는 프레임에는 NaN이 들어간다. `state`는 carState 원시 행이며 속도 단위는 m/s다. 모든 표의 `t_ns`는 logMonoTime이다. `control.model_ns`는 해당 빌드의 controlsState.lateralPlanMonoTime이므로 실제 소비한 모델은 `model.t_ns`와 이 열을 맞춘다. 송신 요청과 차량 수신·모터 응답 시각은 따로 측정한다.
 
 ```python

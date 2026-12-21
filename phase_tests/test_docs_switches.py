@@ -49,7 +49,7 @@ LEFT_OUT = {
                  "LANE_DROPOUT_HANDS_OFF", "PARKING_STALE_SIGNATURE_CLEAR", "PARKING_V2_GPS_CLEAR_ON_ROAD",
                  "PARKING_V2_GPS_SIGNATURE", "ROAD_STOP_NO_PARKING", "TURN_EXIT_SOFT_EXEMPT"),
   # structure / efficiency / robustness switches: outputs identical or a guard for inputs that do not occur
-  "structure": ("CURVE_ADVISORY_RATIO", "LANE_CENTER_COMPACT", "LANE_CENTER_NONFINITE_GUARD", "LANE_STATE_RESET"),
+  "structure": ("CURVE_ADVISORY_RATIO", "LANE_CENTER_NONFINITE_GUARD", "LANE_STATE_RESET"),
 }
 _LEFT = frozenset(n for names in LEFT_OUT.values() for n in names)
 
