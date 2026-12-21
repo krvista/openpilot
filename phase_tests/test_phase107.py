@@ -44,7 +44,7 @@ class VM:
 def keep():
   saved = {k: getattr(cd, k) for k in NAMES}
   firm = P.ANT_FIRM
-  cd.ANT_PRETURN = True          # the behaviour under test (shipped OFF, see test_shipped_values_and_schema)
+  cd.ANT_PRETURN = True          # the behaviour under test (shipped ON since the owner decision 12-01, see test_shipped_values_and_schema)
   yield
   for k, v in saved.items():
     setattr(cd, k, v)

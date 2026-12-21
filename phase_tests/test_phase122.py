@@ -154,9 +154,25 @@ def test_wire_unchanged_and_strict_frames(scen, ey):
   a frame with no hand pressing (the quick return). With the Phase 111 early yield on too."""
   on, off = run(scen, ey=ey), run(scen, on=False, ey=ey)
   assert [r['tx'] for r in on] == [r['tx'] for r in off]
+  strict = 0
   for a, b in zip(on, off, strict=False):
-    if a['g'] > b['g'] + 1e-9 and a['strict']:
-      assert a['on'] and a['bl'] and a['g'] <= a['floor'] + 0.004 + 1e-9
+    if a['strict']:
+      # (Phase 167: checked on every strict frame. The old form asserted only under 'more gain than HEAD on a strict
+      # frame', which no scenario produces with the shipped floor of 0 - the assert was never reached.)
+      strict += 1
+      assert a['g'] <= b['g'] + 1e-9 or (a['on'] and a['bl'] and a['g'] <= a['floor'] + 0.004 + 1e-9)
+  assert strict >= 180
+
+
+def test_strict_frames_with_the_floor_on(monkeypatch):
+  """(Phase 167) The second half of the statement above decides nothing with the shipped floor of 0. With the floor on
+  (LC_HOLD_FLOOR_FRAC = 0.10, not shipped) strict frames above HEAD exist, and every one of them is inside the hold with
+  the blinker on, at or under the floor."""
+  monkeypatch.setattr(P, "LC_HOLD_FLOOR_FRAC", 0.10)
+  on, off = run(lc_hand_on, ey=True), run(lc_hand_on, on=False, ey=True)
+  above = [a for a, b in zip(on, off, strict=True) if a['strict'] and a['g'] > b['g'] + 1e-9]
+  assert len(above) > 100
+  assert all(a['on'] and a['bl'] and a['floor'] > 0.0 and a['g'] <= a['floor'] + 0.004 + 1e-9 for a in above)
 
 
 def test_hold_stays_at_zero_as_head():
