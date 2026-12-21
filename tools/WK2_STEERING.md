@@ -325,7 +325,7 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 
 | # | 항목 | 현재 상태(HEAD) | 커밋 | 토글 |
 |---|---|---|---|---|
-| 1 | CameraOffset 기본값 0.07 m, stock 모델 경로에도 적용 | 켜짐 | 413b31c(modeld), 015df45(기본값), d9edd63(UI) | Settings `CameraOffset` |
+| 1 | CameraOffset 기본값 0.0 m, stock 모델 경로에도 적용 | 켜짐 | 413b31c(modeld), 015df45(기본값), d9edd63(UI) | Settings `CameraOffset` |
 | 2 | Curve centering(곡선에서 plan이 안쪽으로 파고들면 바깥으로 보정) GAIN 2.0 | 켜짐 | 015df45 (이후 f829f23, 86a0dc5에서 수정) | `wk2_toggles/CurveLaneCentering` |
 | 3 | Curve centering이 운전자 조향에 양보 | 켜짐 | f829f23 | (2와 같음) |
 | 4 | Curve exit lead(곡선 출구에서 일찍 풀기) 0.1 → 0.2 s | 켜짐, 0.2 s | 015df45 → 9ab671e | `wk2_toggles/CurveExitLead` |
@@ -334,13 +334,13 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 
 ---
 
-### C.1 CameraOffset: 기본값 0.07 m, stock 모델 경로 적용
+### C.1 CameraOffset: 기본값 0.0 m, stock 모델 경로 적용
 
 | 항목 | 내용 |
 |---|---|
 | 문제(증상) | openpilot은 차를 모델의 차선 중앙에 두었습니다. 운전자는 그보다 왼쪽 선을 따라 직접 운전했고, 그 차이만큼 계속 왼쪽 토크로 버텼습니다. 그리고 CameraOffset은 원래 tinygrad(modeld_v2) 경로에만 적용되어서 stock 모델(`selfdrive/modeld`)에서는 설정해도 아무 효과가 없었습니다. |
 | 근거 | 루트 3a-69: 34개 루트, 수동 73분. 운전자 선은 모델 중앙보다 **0.08 m 왼쪽**이었고 차선 폭이나 차선 위치와 관계없이 같았습니다. openpilot이 중앙을 잡는 동안 운전자는 **20개 루트 중 19개에서 +12의 왼쪽 토크**를 걸었습니다. 출처는 `curve_centering.py` 헤더입니다. |
-| 변경 내용 | `CameraOffset` 기본값 `"0.0"` → `"0.07"`(`common/params_keys.h`). `selfdrive/modeld/modeld.py`도 `CameraOffsetHelper`로 image shear를 적용합니다(60프레임마다 `load_offset`). 범위 검사는 2026.002.004의 기존 `load_offset`을 그대로 씁니다. `abs > MAX_CAMERA_OFFSET(0.35)`인 값, 즉 예전 cm 단위 값은 0으로 리셋합니다. UI 경로 렌더러도 `active_bundle` 조건 없이 CameraOffset을 반영합니다. |
+| 변경 내용 | `CameraOffset` 기본값은 `0.0` m입니다. 기기에 저장된 값이 있으면 그 값을 우선합니다. `selfdrive/modeld/modeld.py`도 `CameraOffsetHelper`로 image shear를 적용합니다(60프레임마다 `load_offset`). 범위 검사는 2026.002.004의 기존 `load_offset`을 그대로 씁니다. `abs > MAX_CAMERA_OFFSET(0.35)`인 값, 즉 예전 cm 단위 값은 0으로 리셋합니다. UI 경로 렌더러도 `active_bundle` 조건 없이 CameraOffset을 반영합니다. |
 | 파일 | `common/params_keys.h`, `selfdrive/modeld/modeld.py`, `sunnypilot/modeld_v2/camera_offset_helper.py`(`load_offset`, 802cfde에 이미 있던 코드, 이 변경에서 수정 없음), `selfdrive/ui/onroad/model_renderer.py` |
 | 커밋 | 413b31c(stock 경로 적용), 015df45(기본값 0.07, curve centering 연동), d9edd63(UI 렌더러) |
 | 테스트 | `test_curve_centering.py::test_read_camera_offset`, `test_camera_offset_shrinks_inside_allowance`, `test_camera_offset_keeps_bsm_margin_in_road_frame` |
@@ -427,6 +427,12 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 
 ### C.6 Adaptive CameraOffset: 직선에서 학습
 
+WK2에서는 기본 모델과 sunnypilot 모델이 같은 `/data/wk2_adaptive_camera_offset.json`을 사용합니다. 사용자가 설정한 `CameraOffset`과 학습한 추가 보정량은 분리됩니다. 조향 중단이나 주차로 보정량이 줄어드는 동안에는 저장하지 않습니다.
+
+* 직선 학습 조건을 충족하고 양쪽 사각지대가 비어 있을 때만 저장합니다. 학습 적분이 멈추고 필터 오차가 5 cm 이하, 순간 오차가 10 cm 이하, 실제 적용량과 목표의 차이가 1 cm 미만인 상태가 1초 동안 유지되면 즉시 백그라운드에서 파일을 교체합니다. 직전 저장값과 5 mm 미만 차이는 다시 쓰지 않습니다.
+* 다음 실행 시 파일을 읽고 조향이 활성화된 첫 유효 직선 프레임에서 한 번만 복원합니다. 별도 재학습 대기는 없습니다. 저장값이 현재 편향과 반대이거나 과도하고 차이가 10 cm를 넘으면 복원을 건너뜁니다. 기존 영상 평활 필터와 적응형 학습은 계속 동작합니다.
+* 기본 설정이 다르거나 파일이 손상됐거나 보정 한계를 넘으면 저장값을 무시합니다. PC, 데모, 시뮬레이션과 리플레이에서는 실차 파일을 사용하지 않습니다.
+
 | 항목 | 내용 |
 |---|---|
 | 문제(증상) | 일부 터널에서 차가 CameraOffset 선보다 계속 오른쪽에 있었습니다. 커밋 기준으로 37.36N 127.063E와 37.33N 127.104E 부근 터널에서 +0.18..0.29 m 오른쪽입니다. |
@@ -440,7 +446,7 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 | 로그 | shift가 0.01 m 넘게 들어가 있으면 100프레임(5 s)마다 `cloudlog.event("adaptive_camera_offset", offset, applied, bias)`를 남깁니다. |
 | 파일 | `sunnypilot/modeld_v2/camera_offset_helper.py`, `selfdrive/modeld/modeld.py`, `sunnypilot/modeld_v2/modeld.py`, `selfdrive/controls/lib/curve_centering.py`, `selfdrive/controls/controlsd.py` |
 | 커밋 | **86a0dc5** |
-| 테스트 | `selfdrive/controls/tests/test_adaptive_camera_offset.py`: `test_centred_learns_nothing`, `test_car_right_ends_on_the_camera_offset_line`, `test_no_overshoot`, `test_car_left_shifts_right_and_is_capped`, `test_needs_persistence`, `test_held_through_gates_and_faded_in_curves`, `test_dropped_after_lane_change_or_lateral_off`, `test_never_toward_a_car_alongside`, `test_lane_reassociation_starts_over`, `test_bad_lanes`, `test_disabled`, `test_helper_splits_the_applied_shift`, `test_shared_shift`, `test_no_unlearning_after_curves`, `test_stays_within_the_total_clip`, `test_publish_retries_after_a_failed_write`, `test_learns_in_narrow_lanes`, `test_cap_fits_the_total_clip_with_the_default_camera_offset`. 그리고 `test_curve_centering.py::test_adaptive_shift_is_a_frame_conversion` |
+| 테스트 | `selfdrive/controls/tests/test_adaptive_camera_offset.py`: `test_centred_learns_nothing`, `test_car_right_ends_on_the_camera_offset_line`, `test_no_overshoot`, `test_car_left_shifts_right_and_is_capped`, `test_needs_persistence`, `test_held_through_gates_and_faded_in_curves`, `test_dropped_after_lane_change_or_lateral_off`, `test_never_toward_a_car_alongside`, `test_lane_reassociation_starts_over`, `test_bad_lanes`, `test_disabled`, `test_helper_splits_the_applied_shift`, `test_shared_shift`, `test_no_unlearning_after_curves`, `test_stays_within_the_total_clip`, `test_publish_retries_after_a_failed_write`, `test_learns_in_narrow_lanes`, `test_cap_fits_the_total_clip_with_seven_cm_base`. 그리고 `test_curve_centering.py::test_adaptive_shift_is_a_frame_conversion` |
 | 토글 | `/data/params/wk2_toggles/AdaptiveCameraOffset`(없으면 켜짐). modeld가 60프레임마다 CameraOffset과 함께 다시 읽습니다. |
 | 상태·남은 검증 | 검증은 replay로만 했습니다. 실제 터널 주행 로그가 필요하고, 학습 속도(차 응답 2.5 s 가정)가 실제 차와 맞는지도 확인해야 합니다. 주석에 따르면 실제 차가 가정보다 느리면 overshoot할 수 있습니다. |
 
@@ -615,7 +621,7 @@ int lowest_allowed  = SAFETY_MAX(lowest_allowed_rl,  SAFETY_MIN(val_last + MAX_R
 
 | 키 | 변경 |
 |---|---|
-| `CameraOffset` | 기본값 `"0.0"` → `"0.07"` (WK2 운전자 라인이 모델 차선 중심보다 0.08 m 왼쪽) |
+| `CameraOffset` | 기본값 `"0.0"` (이전 WK2 빌드의 기본값은 `"0.07"`) |
 | `CurveLaneCentering` | 신규, `"1"` |
 | `CarParamsPrevRoute`, `LiveParametersV2`, `LiveTorqueParameters` | `BACKUP` 플래그 추가 (torqued/paramsd 캐시 검증용) |
 
@@ -761,7 +767,7 @@ openpilot v1.0(2026-12-15)과 포크 기준점(master 2026-06-20, opendbc `75889
 | `AdaptiveCameraOffset` | 적응형 CameraOffset | 3 s마다 (60 model frames) |
 | `NnlcDelayedErrorSetpoint` | NNLC 오차 입력에 지연된 요청 사용 (E.6) | controlsd 재시작 |
 
-`CameraOffset` 자체는 Settings 값입니다(기본 0.07 m, + = 왼쪽).
+`CameraOffset` 자체는 Settings 값입니다(기본 0.0 m, + = 왼쪽).
 
 ---
 

@@ -88,7 +88,7 @@ def read_camera_offset(params) -> float:
   """CameraOffset (m, + shifts the model frame left) as modeld applies it; unreadable or out of range means none
   (modeld's CameraOffsetHelper.load_offset resets old centimetre values outside +/-0.35 m to 0, 2026.002.004)."""
   try:
-    offset = float(params.get("CameraOffset", return_default=True))
+    offset = float(params.get("CameraOffset"))
   except Exception:
     return 0.0
   return offset if math.isfinite(offset) and abs(offset) <= 0.35 + 1e-6 else 0.0

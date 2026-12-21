@@ -154,7 +154,7 @@ def test_learns_in_narrow_lanes():
   assert abs(lp.ao.offset - held) < 0.02
 
 
-def test_cap_fits_the_total_clip_with_the_default_camera_offset():
+def test_cap_fits_the_total_clip_with_seven_cm_base():
   lp = Loop(0.60)
   lp.ao.camera_offset = 0.07
   assert abs(lp.run(1500) - ADAPT_MAX) < 0.01
@@ -171,3 +171,121 @@ def test_publish_retries_after_a_failed_write(monkeypatch):
   ok[0] = True
   ao.publish(0.1)
   assert ao.written == 0.1
+
+
+def test_saved_shift_survives_parking_and_relearns(tmp_path):
+  path = str(tmp_path / 'offset.json')
+  for bias in (0.20, -0.20):
+    first = Loop(bias, 0., AdaptiveOffset(state_path=path))
+    first.run(900)
+    first.ao.memory.writer.shutdown()
+    saved = first.ao.offset
+    assert abs(bias - saved) < 0.04
+    second = Loop(bias, 0., AdaptiveOffset(state_path=path))
+    assert second.ao.memory.pending == saved
+    assert second.run(600, lat_active=False) == 0.
+    assert second.run(100, lat_accel=1.) == 0.
+    assert second.run(100, prob=0.3) == 0.
+    assert second.run(100, c=cs(steeringPressed=True)) == 0.
+    assert second.run(100, c=cs(leftBlindspot=True, rightBlindspot=True)) == 0.
+    assert second.run(1) == saved
+    assert second.h.applied_adaptive() == 0.  # restore goes through the normal image filter
+    second.run(600)
+    assert abs(second.road_error) < 0.04
+    second.bias = -bias
+    second.run(1000)
+    assert abs(second.road_error) < 0.04
+    second.ao.memory.writer.shutdown()
+    assert AdaptiveOffset(state_path=path).memory.pending == second.ao.offset
+
+
+def test_no_save_before_settling_or_during_gates(tmp_path):
+  path = tmp_path / 'offset.json'
+  lp = Loop(0., 0., AdaptiveOffset(state_path=str(path)))
+  for kw in ({'lat_active': False}, {'lat_accel': 1.}, {'c': cs(rightBlindspot=True)}, {'c': cs(leftBlinker=True)},
+             {'lane_change': log.LaneChangeState.laneChangeStarting}, {'prob': 0.2}):
+    lp.run(19)
+    lp.run(1, **kw)
+  assert lp.ao.memory.write is None
+  lp.run(20)
+  lp.ao.memory.writer.shutdown()
+  assert path.exists()
+  lp.run(300)  # unchanged settled shift must not schedule more writes
+  assert lp.ao.memory.write is None
+
+
+def test_restore_rejects_bad_state_and_changed_settings(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = tmp_path / 'offset.json'
+  for bad in ('broken', 'null', '{}', '{"version":1,"base":0,"shift":NaN}', '{"version":1,"base":0,"shift":0.29}',
+              '{"version":2,"base":0,"shift":0.2}'):
+    path.write_text(bad)
+    assert AdaptiveOffset(state_path=str(path)).memory.pending is None
+  assert save_offset(str(path), 0.20, 0.22)
+  assert AdaptiveOffset(state_path=str(path), camera_offset=0.20).memory.pending is None
+  assert save_offset(str(path), 0., 0.16)
+  assert AdaptiveOffset(state_path=str(path), camera_offset=0.01).memory.pending is None
+  ao = AdaptiveOffset(state_path=str(path))
+  ao.set_base(0.01)
+  assert ao.memory.pending is None and ao.offset == 0.
+
+
+def test_restore_once_only_with_matching_evidence(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  assert save_offset(path, 0., 0.2)
+  ao = AdaptiveOffset(state_path=path)
+  for _ in range(50):
+    assert ao.update(make_model(22., 0., 0.2), cs(), True, valid=False) == 0.
+  assert ao.memory.pending == 0.2
+  lp = Loop(-0.18, 0., ao)
+  assert lp.run(1) == 0.
+  assert ao.memory.pending is None
+  lp.run(700)
+  assert lp.ao.offset < -0.13
+  ao.memory.writer.shutdown()
+
+
+def test_no_prebuilt_default_or_overwrite_of_user_setting():
+  from openpilot.selfdrive.controls.lib.curve_centering import read_camera_offset
+
+  class Params:
+    value = None
+
+    def get(self, key, return_default=False):
+      return 0.07 if self.value is None and return_default else self.value
+
+    def put(self, key, value):
+      self.value = value
+
+  params = Params()
+  h = CameraOffsetHelper()
+  for stored in (None, 0., 0.01, -0.12):
+    params.value = stored
+    assert read_camera_offset(params) == (stored or 0.)
+    h.load_offset(params)
+    assert h.camera_offset == (stored or 0.)
+    assert params.value == (stored or 0.)
+
+
+def test_saved_tunnel_shift_rejected_on_centred_road(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
+  path = str(tmp_path / 'offset.json')
+  assert save_offset(path, 0., 0.25)
+  ao = AdaptiveOffset(state_path=path)
+  assert Loop(0.02, 0., ao).run(1) == 0.
+  assert ao.memory.pending is None
+
+
+def test_offset_storage_only_on_wk2_hardware(monkeypatch):
+  from openpilot.system import hardware
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import adaptive_state_path, STATE_PATH
+  wk2 = 'JEEP_GRAND_CHEROKEE_2019'
+  monkeypatch.delenv('REPLAY', raising=False)
+  monkeypatch.delenv('SIMULATION', raising=False)
+  monkeypatch.setattr(hardware, 'PC', False)
+  assert adaptive_state_path(wk2, False) == STATE_PATH
+  assert adaptive_state_path(wk2, True) is None
+  assert adaptive_state_path('OTHER', False) is None
+  monkeypatch.setenv('REPLAY', '1')
+  assert adaptive_state_path(wk2, False) is None
