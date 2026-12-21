@@ -286,7 +286,9 @@ def test_kill_does_nothing():
 # engagement with the wheel outside), with the real panda: the LKAS_ALT signals, the panda's verdict and the controller
 # state (every plain value; the phase's own state is not part of it) frame for frame, as the base build (d2e16f2463)
 # gives them - measured there with this same function.
-KILL_DIGEST = "029e65502ba5efa1e7ef9319823e77e6e784b290331795881cdf80f0c4e6f81d"
+# recorded on the build before this phase as it ships with it (Phase 162 in, this phase absent; the switch and its state
+# patched in as absent): the same value as the switch-off run of this build
+KILL_DIGEST = "77e39d51f08d1c0434af031db30c9f6a4c55e1c9e469565e37035ad2469c2724"
 
 
 def _kill_digest(pnd):

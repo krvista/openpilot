@@ -25,13 +25,15 @@ KPH = 1 / 3.6
 N0 = 1500           # straight frames before the corner
 
 
-def _drive(b, shift_on, v_kph, theta=0.0, rate=5.0, hold_s=6.0, droop=0.15, seed=169, ahead=False):
+def _drive(b, shift_on, v_kph, theta=0.0, rate=5.0, hold_s=6.0, droop=0.15, seed=169, ahead=False, catchup=False):
   """Hands off, closed loop. Shift on: the request is in the SAS frame and the learner's target is b. Shift off: the
   request carries b (what the lateral loop had to ask for to put the wheel straight). ahead: CarControlSP.cornerAhead
-  rises over the 1.4-0.6 s before the turn-in and holds 1.0 into the ramp. Returns (gain, SAS, theta, n_ramp)."""
+  rises over the 1.4-0.6 s before the turn-in and holds 1.0 into the ramp. catchup: the Phase 162 step (off by default:
+  these tests measure what the shift itself costs; the shift-off run's request carries b, which would open the step's
+  centre gate on a straight and so credit the step to the shift-off side). Returns (gain, SAS, theta, n_ramp)."""
   rng = np.random.default_rng(seed)
-  old = P.MDPS_ZERO_COMP
-  P.MDPS_ZERO_COMP = bool(shift_on)
+  old, old_cc = P.MDPS_ZERO_COMP, P.CMD_CATCHUP
+  P.MDPS_ZERO_COMP, P.CMD_CATCHUP = bool(shift_on), bool(catchup)
   try:
     s = Sim()
     nr = int(round(abs(theta) / rate * 100)) if theta else 0
@@ -62,7 +64,7 @@ def _drive(b, shift_on, v_kph, theta=0.0, rate=5.0, hold_s=6.0, droop=0.15, seed
       G[k], SAS[k] = g, m - b
     return G, SAS, th, nr
   finally:
-    P.MDPS_ZERO_COMP = old
+    P.MDPS_ZERO_COMP, P.CMD_CATCHUP = old, old_cc
 
 
 def _ramp_lag_ms(sas, th, nr, theta, rate):
@@ -113,6 +115,15 @@ def test_slow_corner_entry_cost_is_small_and_gone_with_the_corner_ahead_signal()
     assert cost[b] <= 10.0
     assert lag[True, True] <= lag[False, True] + 1.0
   assert cost[1.0] > 3.0     # the cost is real (b side of a b-made 1.0), so the bound above is not vacuous
+
+
+@pytest.mark.parametrize("v_kph,theta,rate", [(80.0, 8.0, 5.0), (100.0, 4.0, 3.0), (100.0, -4.0, 3.0), (100.0, 4.0, 1.0)])
+def test_shift_on_with_the_catchup_step_is_not_later(v_kph, theta, rate):
+  # the shipped combination (shift on, Phase 162 step on) is not later at a corner entry than the shift alone
+  for b in (1.0, -0.5):
+    _, sas_cc, th, nr = _drive(b, True, v_kph, theta=theta, rate=rate, hold_s=2.0, catchup=True)
+    _, sas_no, _, _ = _drive(b, True, v_kph, theta=theta, rate=rate, hold_s=2.0)
+    assert _ramp_lag_ms(sas_cc, th, nr, theta, rate) <= _ramp_lag_ms(sas_no, th, nr, theta, rate) + 0.5
 
 
 def test_the_kept_coupling_is_the_error_input(monkeypatch):

@@ -27,7 +27,9 @@ from opendbc.car.lateral import get_max_angle_delta_vm
 NEW = ('cmd_lead', 'cmd_trend_dir', 'cmd_trend_deg', 'cmd_trend_frames', 'cmd_lead_quiet', 'cmd_trend_w',
        'cc_qw', 'cc_wire_last_c', 'cc_q', 'cc_bus_last_c', 'cc_gain_cap', 'cc_hold', 'cc_active', 'cc_lag')
 # sha256 of _kill_trace() on the build before Phase 162 (a41f017a63, which has no CMD_CATCHUP at all)
-KILL_DIGEST = "a15b15d70c9d90d3bb1baa037c008583de17bece060e3df206bc22b587c3bf06"
+# recorded on the build before this phase as it ships with it (Phases 169-172 in, this phase absent): the same value
+# as the switch-off run of this build
+KILL_DIGEST = "6fb45fb94914356422869da2946f15dcc0ada0c3f139b7a99d03557488295079"
 STRICT_NM = 120.0   # values.py FAST_RETURN_NM
 PRE = 40            # lateral-off frames at the start of a scripted scenario
 
@@ -848,7 +850,7 @@ def test_clones_do_not_run_it_and_converge_as_before():
 def test_docs():
   c = src("CHANGELOG.md")
   assert "Phase 162" in c and "CMD_CATCHUP" in c and "test_phase162" in c
-  assert c.index("Phase 162") < c.index("Phase 168")
+  assert c.index("* Phase 162 (") < c.index("* Phase 168 (")
   r = src("tools/i6nv3_bench/STEERING_RULES.md")
   assert "CMD_CATCHUP" in r and "Phase 162" in r
   rep = src("tools/i6nv3_bench/ROUTE8_REPORT.md")
