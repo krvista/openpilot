@@ -224,7 +224,8 @@ def _curve(inner, lat0=37.5, sg=1, heading=0.0, n=3000, v=60.0):
   i = np.arange(n)
   d["v"][:] = v
   d["k_meas"] = np.where((i >= 1500) & (i < 2200), sg * 3e-3, 0.0)
-  off = np.where(i >= 1400, 1.4 - 0.94 - inner, 0.0) * sg                # + = right of the centre (a 2.8 m lane)
+  # + = right of the centre (a 2.8 m lane); the car moves there in 0.5 s (a line that steps 0.3 m in one row is a jump, Phase 192)
+  off = np.clip((i - 1400) / 50.0, 0.0, 1.0) * (1.4 - 0.94 - inner) * sg
   d["fcam_l"], d["fcam_r"] = -1.4 - off, 1.4 - off
   m = v / 3.6 * 0.01 * (i - 1500)
   d["gps_lat"] = lat0 + m * math.cos(math.radians(heading)) / 110540.0

@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v20 12-22): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v21 12-22): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -150,6 +150,13 @@ Saved (carState-rate grid, T relative to the first log message):
       1 zero-offset shift on the bus, 2 a hand cut that shift or lowered the message gain (now also the gain cut of the
       steps below and its climb back), 4 the pre-turn removal moved the angle (Phase 182), 8 the avoidance add is on the
       bus (Phase 183). As sp_guard, row k holds the controller's state after the step of row k - 2.
+  v21 (12-22, Phase 192): the MDPS angle the controller had.
+    mdps_ang_hold = STEERING_ANGLE of the last 0xEA received at or before the row's carState time (deg; NaN before the
+      first one), mdps_ang_age = the age of that message at the carState time (ms; -1 before the first one). mdps_ang
+      stays as it was: interpolated between the message before and the message AFTER the carState time, so while the
+      wheel turns it runs ahead of what the car controller could know at that step (by the wheel's move over the age). An
+      older archive has neither column and every reader treats them as optional; replay_cc.py feeds mdps_ang_hold when
+      it is there.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -163,7 +170,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 20
+VERSION = 21
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -596,6 +603,19 @@ class Extractor:
       out[ok] = W[jc[ok], 1:4]
     return out
 
+  def _mdps_hold(self, T):
+    """v21: (STEERING_ANGLE of the last 0xEA at or before each carState time, its age in ms); (NaN, -1) before the
+    first message. What the car controller could know at that step, where mdps_ang interpolates toward the next message."""
+    out = np.full((len(T), 2), np.nan)
+    out[:, 1] = -1.0
+    if self.mp:
+      M = np.array(self.mp, float)
+      i = np.searchsorted(M[:, 0], T, side="right") - 1
+      ok = i >= 0
+      out[ok, 0] = M[i[ok], 4]
+      out[ok, 1] = (T[ok] - M[i[ok], 0]) * 1e3
+    return out
+
   def result(self):
     CS = np.array(self.cs, float)
     if not len(CS):
@@ -617,6 +637,7 @@ class Extractor:
     cc, wr, ct, md, lp, gp, mp, sd, sp = self.cc, self.wr, self.ct, self.md, self.lp, self.gp, self.mp, self.sd, self.sp
     cam, cbm, e0m, lnc, lnt = self.cam, self.cbm, self.e0m, self.lnc, self.lnt
     txs = self._tx_step(T)
+    mh = self._mdps_hold(T)
     return dict(
       T=T - t0, v=CS[:, 1], a_ego=CS[:, 2], ang=CS[:, 3], rate=CS[:, 4], pressed=CS[:, 5] > 0.5,
       tq_s=CS[:, 6], tq_eps=CS[:, 7], lb=CS[:, 8] > 0.5, rb=CS[:, 9] > 0.5, gas=CS[:, 10] > 0.5,
@@ -703,6 +724,8 @@ class Extractor:
       cc_corner_add=res(self.ccsp, 5, kind="since"), cc_slip=res(self.ccsp, 6, kind="since").astype(np.int64),
       # v20
       cc_avoid_wh=res(self.ccsp, 7, kind="since"),
+      # v21
+      mdps_ang_hold=mh[:, 0], mdps_ang_age=mh[:, 1],
       # v19
       sp_guard=res(sp, 15, kind="since").astype(np.int64), hand_flags=res(sp, 16, kind="since").astype(np.int64),
       cc_used=res(cc, 2, kind="since"), tx_step_angle=txs[:, 0], tx_step_gain=txs[:, 1], tx_step_active=txs[:, 2].astype(np.int64),

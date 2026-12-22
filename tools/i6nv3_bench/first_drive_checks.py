@@ -55,7 +55,7 @@ car-side steps). Post-drive only, on route_extract archives; nothing here runs i
   p182 <new archives> [--earlier <archives of drives before the build>] [--no-replay] [--save-replay DIR | --replay OUT ...]
       Phases 182 (corner pre-turn add off the bus angle), 183 (the lane terms the avoidance release withheld, back on it)
       and 184 (gain cuts end faster), on archives of route_extract v20 (extract again: the withheld share, cc_avoid_wh, is
-      new). The replay is the real controller of this tree on the logged inputs, as shipped and with the three steps off
+      new; the corner entries of 5 read the model's lane lines ll_y_* / ll_p_* where the archive has them). The replay is the real controller of this tree on the logged inputs, as shipped and with the three steps off
       (P182_OFF = the build before them); without it (--no-replay) 4 is left out and the sizes in 6 are estimated.
       1 share of the sending frames with each step on (mdpsZeroFlags bits 2 / 3; 184 has no bit: replay), the sizes, and
         the share of quiet frames with something to do on which the step acted (100 % expected: a wiring check);
@@ -68,10 +68,17 @@ car-side steps). Post-drive only, on route_extract archives; nothing here runs i
       5 corner entries of report 206 (no hand; smallest inner margin of the entry), each against the same entry on the
         earlier drives - curve start within 50 m, heading within 30 deg, same turn, speed within 15 km/h, nearest one per
         drive and mutual - with the same comparison of every earlier drive against the others as the scatter to beat;
-        A second or cut archive of the same drive is left out, a drive with the steps on is named;
+        A second or cut archive of the same drive is left out, a drive with the steps on is named. Phase 192: the inner
+        line is judged by itself (a far line on the camera's 2.0248 m limit is 'at least that far', the width then
+        comes from the model's lines, the camera's last width or is a bound); the lines under 5 say where the widths
+        came from, how many rows gave no margin and why, on how many the model's line differs, and where the smallest
+        plausible margin is under the reported one (corner_entries);
       6 the parts of avoidances (the release acting, controlsd steerFlags bit 15) driven without a hand: on a straight how
         far the add pulled the car back against its own move, in a curve the shift outward / inward (simulated from the add
-        on the bus, _lateral_shift; a mean of 12 runs, below about 2 cm it says nothing).
+        on the bus, _lateral_shift; a mean of 12 runs, below about 2 cm it says nothing). These episodes open on bit 15
+        only; a withheld share published with the release off (the curve share of Phase 186, the inner-margin share of
+        Phase 189) is counted apart in the last line of 6 (inner_margin_shares): rows, episodes without a hand, the
+        side of the curve they point to and whether the bus carried the add.
       What a line has no data for (a column the archive lacks, no hand, no STEERING_ANGLE_2, no steering, no lines) is said
       there; a 0 is a count over the frames named beside it.
 
@@ -305,7 +312,8 @@ def replay_wire(d, request, a, b):
   """Rows a..b of the drive through the real CarController (the e184 Car harness, open loop) with the given request.
   Returns (sent angle, sending). HOD, the rain guard, the learned zero offset and the logged CarControlSP fields
   (pressFadeDeg / cornerAhead / cornerAheadAddDeg, the cc_* columns of a v18 archive) are not fed: both arms of a paired
-  comparison get the same inputs, and the comparison is made on dry hands-off frames."""
+  comparison get the same inputs, and the comparison is made on dry hands-off frames. The MDPS angle is the held one
+  of a v21 archive (mdps_ang_hold: what the step had), the interpolated mdps_ang of an older one."""
   here = os.path.dirname(os.path.abspath(__file__))
   spec = importlib.util.spec_from_file_location('e184_solo_identity', os.path.join(here, 'probes', 'qa', 'e184_solo_identity.py'))
   argv, sys.argv = sys.argv, ['x']
@@ -321,7 +329,7 @@ def replay_wire(d, request, a, b):
   def col(name, default):
     return d[name] if name in d and np.ndim(d[name]) and len(d[name]) == n else np.full(n, default)
   fin = math.isfinite
-  lfa, req, lvl, md, ld, lead = col('lfa_sym', -1), col('cb_req', math.nan), col('cb_lvl2', 0), col('mdps_ang', math.nan), col('lead_d', math.nan), col('lead', False)
+  lfa, req, lvl, md, ld, lead = col('lfa_sym', -1), col('cb_req', math.nan), col('cb_lvl2', 0), col('mdps_ang_hold' if 'mdps_ang_hold' in d else 'mdps_ang', math.nan), col('lead_d', math.nan), col('lead', False)
   wiper, b18 = col('wiper', -1.0), col('wiper_b18', -1)
   wire, act = np.zeros(b - a), np.zeros(b - a, bool)
   for k in range(a, b):
@@ -886,7 +894,7 @@ CI_MIN_N = 5                                # a resampled interval of fewer plac
 P182_COLS = ('T', 'v', 'lat', 'pressed', 'tq_s', 'ang', 'lb', 'rb', 'lcs', 'a_ego', 'k_meas', 'fcam_l', 'fcam_r', 'fcam_ql', 'fcam_qr',
              'gps_lat', 'gps_lon', 'cb_lvl2', 'mdps_active', 'lfa_sym', 'hod', 'cb_esa', 'sf_ctl', 'cc_corner_add', 'cc_avoid_wh',
              'mz_flags', 'mz_bus', 'tx_reject', 'tx_active', 'tx_step_angle', 'tx_step_gain', 'tx_step_active', 'rain_w', 'rain_act',
-             'mdps_ang', 'version', 'commit')
+             'mdps_ang', 'version', 'commit', 'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r')
 
 
 def _load_cols(path, cols=P182_COLS):
@@ -1089,6 +1097,79 @@ def _hold_hand(d):
   return np.maximum(0.0, np.abs(_col(d, 'tq_s')) - hold) >= 40
 
 
+FCAM_LSB_M = 0.0039625                      # FR_CMR_03_50ms Info_LftLnPosVal / Info_RtLnPosVal: one step (m)
+FCAM_SAT_M = 511 * FCAM_LSB_M               # 2.0248 m, the largest value the signal takes: a line there is that far OR FARTHER
+#   (drives ec / ed / f0: 8.7k - 13.7k rows per side on exactly this value, none above; the quality stays 3 on 90 % of them)
+FCAM_JUMP_M = 0.30                          # a line that moves more than this between two rows is another line (the camera
+#   sends at 20 Hz; 99.9 % of its steps on those drives are under 0.19 m)
+FCAM_JUMP_ROWS = 30                         # rows left out on each side of such a jump
+FCAM_JUMP_HOLD = 300                        # ... and after it until the new level is confirmed, at most this many
+LINE_AGREE_M = 0.15                         # camera line against the model's line at the car
+LINE_MODEL_P = 0.5                          # the model's line counts from this probability
+WIDTH_HOLD_ROWS = 300                       # a width measured by the camera is carried for 3 s
+LANE_W = (2.5, 4.3)                         # lane widths the entries accept (m)
+W_SRC = ('none', 'camera', 'model', 'held', 'at least')
+
+
+def _lane_side(d, side):
+  """One line of the factory camera by itself. Returns (dist, seen, ok, far, why): dist = distance from the car's centre
+  (m, >= 0), seen = the camera reads the line (quality >= 2, a value, the right side of the car, not in or after a
+  jump), far = seen
+  and on the saturation value (FCAM_SAT_M: at least that far, never an exact distance), ok = seen and not saturated:
+  a distance; off = ok, but the model's line is more than LINE_AGREE_M away (a model line under LINE_MODEL_P or an
+  archive without the model's lines contradicts nothing), why = per row 0 measured, 1 not read (quality / no value),
+  2 jump, 3 measured with the model's line elsewhere, 4 saturated. Also the model's distance to its line (NaN where
+  it has none). The camera is the instrument and the model is what the car steers by: a row on which the two differ
+  stays a measurement (the car is close to a line exactly where the model has it wrong) and is counted."""
+  sg = -1.0 if side == 'l' else 1.0
+  raw = np.asarray(d['fcam_' + side], float) if 'fcam_' + side in d else np.zeros(len(d['T']))
+  x = sg * raw
+  read = (_col(d, 'fcam_q' + side) >= 2) & np.isfinite(x) & (x > 0.0)
+  step = np.r_[False, (np.abs(np.diff(np.nan_to_num(x))) > FCAM_JUMP_M) & read[1:] & read[:-1]]
+  mdl = np.full(len(x), np.nan)
+  if 'll_y_' + side in d and 'll_p_' + side in d:
+    y, p = sg * np.asarray(d['ll_y_' + side], float), np.asarray(d['ll_p_' + side], float)
+    mdl = np.where(np.isfinite(y) & (np.nan_to_num(p) >= LINE_MODEL_P) & (y > 0.0), y, np.nan)
+  # after a jump the camera may be on another marking (drive f0, T 787: the right line 1.39 -> 0.66 m and creeping back
+  # over 1.5 s while the model's line stays): the new level counts again once it is back near the old one or the
+  # model's line confirms it, at the latest after FCAM_JUMP_HOLD rows
+  wait = np.zeros(len(x), bool)
+  near = np.abs(x - np.nan_to_num(mdl, nan=np.inf)) <= LINE_AGREE_M
+  for i in np.flatnonzero(step):
+    e = min(len(x), i + FCAM_JUMP_HOLD)
+    back = np.flatnonzero((np.abs(x[i:e] - x[i - 1]) <= FCAM_JUMP_M) | near[i:e] | ~read[i:e])
+    wait[i:i + (int(back[0]) if len(back) else e - i)] = True
+  jump = (_dil(step, FCAM_JUMP_ROWS) | wait) & read
+  seen = read & ~jump
+  far = seen & (x >= FCAM_SAT_M - FCAM_LSB_M / 2)
+  ok = seen & ~far
+  off = ok & np.isfinite(mdl) & (np.abs(x - np.nan_to_num(mdl)) > LINE_AGREE_M)
+  why = np.where(~read, 1, np.where(jump, 2, np.where(far, 4, np.where(off, 3, 0)))).astype(np.int8)
+  return dict(dist=np.where(read, np.minimum(x, FCAM_SAT_M), np.nan), read=read, seen=seen, ok=ok, far=far, off=off, why=why, model=mdl)
+
+
+def lane_width(d, L=None, R=None):
+  """The lane width per row and where it comes from (index into W_SRC): 1 both camera lines measured; 2 one of them
+  saturated or not read and the model has both lines; 3 the camera's last width, up to WIDTH_HOLD_ROWS old; 4 a line
+  on the saturation value and nothing else to go by: the width is AT LEAST the returned one; 0 unknown (NaN). A width
+  of 2 / 3 next to a saturated line is never taken below what the saturation allows."""
+  L, R = L or _lane_side(d, 'l'), R or _lane_side(d, 'r')
+  n = len(d['T'])
+  both = L['seen'] & R['seen'] & ~L['far'] & ~R['far']
+  W, src = np.where(both, L['dist'] + R['dist'], np.nan), both.astype(np.int8)
+  # (a bound needs both lines read, one of them saturated)
+  floor = np.where(L['seen'] & R['seen'] & (L['far'] | R['far']), np.nan_to_num(L['dist']) + np.nan_to_num(R['dist']), 0.0)
+  mw = L['model'] + R['model']
+  m = (src == 0) & np.isfinite(mw)
+  W[m], src[m] = np.maximum(mw[m], floor[m]), 2
+  last = np.maximum.accumulate(np.where(both, np.arange(n), -1))
+  m = (src == 0) & (last >= 0) & (np.arange(n) - last <= WIDTH_HOLD_ROWS)
+  W[m], src[m] = np.maximum(W[last[m]], floor[m]), 3
+  m = (src == 0) & (floor > 0.0)
+  W[m], src[m] = floor[m], 4
+  return W, src
+
+
 def curves_driven(d):
   """How many curves the entries are picked from (|k| >= 1e-3 for 1 s and more, begun at 30 km/h or above, steering on at
   the start), and how many of those have the camera's two lines at the start."""
@@ -1098,12 +1179,28 @@ def curves_driven(d):
   return len(C), int(sum(fok[s] for s in C))
 
 
-def corner_entries(d, moves=None):
+def corner_entries(d, moves=None, drops=None):
   """The corner entries of report 206: |k| (0.5 s mean) >= 1e-3 for 1 s and more, begun at 30 km/h or above, driven by
   openpilot without a hand, blinker or lane change from 2 s before the entry window to the row with the smallest inner
   margin (factory camera, m from the car's side); the window runs from 1.5 s before the curve to its middle. Each with
   its place (GPS position and heading at the start of the curve) and, with moves (bus_moves), the largest move of the bus
-  angle by each step in the 2 s before that row."""
+  angle by each step in the 2 s before that row.
+
+  Phase 192: the INNER line is judged by itself (_lane_side). Before, a row needed both lines under 2 m, and the far
+  line of a wide lane sits on the camera's saturation value exactly when the car is closest to the inner one: those
+  rows were thrown away and the minimum was read from the rows left (3.5 m lane, 20 cm: 56.6 cm reported, or the entry
+  dropped). Now a saturated far line only makes the width a bound or an estimate (lane_width; 'w_src' says which), and
+  per entry there are
+    inner       the smallest margin on rows where the inner line is measured (read, no jump); 'inner_bound' = that
+                row is itself on the saturation value: at least this much; 'model_at_min' = the model's line at that
+                row 'agrees' (within LINE_AGREE_M), 'differs' or there is 'none',
+    inner_agreed  the same over the rows where the model's line does not differ (NaN without such a row),
+    inner_cons  the smallest plausible one: also the rows left out for a jump, by the camera's value, and the model's
+                line on the rows where it differs or the camera has no distance (never above inner),
+    outer       the margin on the other side at that row, 'outer_bound' = from a saturated line or width: at least,
+    lost        the rows of the window that give no inner margin, by reason: state (not sending / braking), unread,
+                jump; 'disputed' = measured rows on which the model's line differs.
+  drops (a list) receives (curve start row, reason) of every curve at speed that is not an entry."""
   n = len(d['T'])
   v, kmr = _col(d, 'v'), _col(d, 'k_meas')
   k = _sm(kmr, 50)
@@ -1112,32 +1209,68 @@ def corner_entries(d, moves=None):
   a = np.abs(_col(d, 'tq_s'))
   pr = _col(d, 'pressed') > 0
   busy = _dil((_col(d, 'lb') > 0) | (_col(d, 'rb') > 0) | (_col(d, 'lcs') > 0), 300)
-  fL, fR = _col(d, 'fcam_l'), _col(d, 'fcam_r')
-  fok = (_col(d, 'fcam_ql') >= 2) & (_col(d, 'fcam_qr') >= 2) & (np.abs(fL) < 2) & (np.abs(fR) < 2)
-  W = fR - fL
-  ml, mr = -fL - HALF_W, fR - HALF_W
+  S = dict(l=_lane_side(d, 'l'), r=_lane_side(d, 'r'))
+  W, wsrc = lane_width(d, S['l'], S['r'])
   fall = np.r_[0, np.diff(_sm(a, 5))] < -0.5
   strict = pr | ((a >= 120) & ~fall)
   hof = ~strict & ~pr & ~_hold_hand(d) & (_col(d, 'hod', -1) <= 0) & (a < 60)
   excl = (_col(d, 'cb_esa') != 0) | _dil(np.abs(_col(d, 'a_ego')) > 2.5, 150)
-  valid = cls & fok & ~excl & np.isfinite(np.asarray(d['k_meas'], float)) & (v > 5)
+  base = cls & ~excl & np.isfinite(np.asarray(d['k_meas'], float)) & (v > 5)
   rel = (_col(d, 'sf_ctl').astype(np.int64) & STEER_FLAG_LANE_AVOID) > 0
   add = np.abs(_col(d, 'cc_corner_add'))
   x, y, hdg = _gps_track(d)
   out = []
+
+  def drop(s, why):
+    if drops is not None:
+      drops.append((int(s), why))
   for s, e in _merge_runs(np.abs(k) >= 1e-3, 50, 100):
     sg = int(np.sign(np.median(k[s:e])))
     a0, a1 = max(0, s - 150), min(s + max((e - s) // 2, 100), n - 1)
-    if v[s] < 30 or v[a0:a1].min() < 25 or valid[a0:a1].mean() < 0.8:
+    if v[s] < 30 or v[a0:a1].min() < 25:
       continue
-    inner, outer = (mr, ml) if sg > 0 else (ml, mr)
-    j = a0 + int(np.argmin(np.where(valid[a0:a1], inner[a0:a1], 9.0)))
+    I, O = (S['r'], S['l']) if sg > 0 else (S['l'], S['r'])
+    # the inner line is there (read; rows around a jump give no margin but do not unmake the entry: lost['jump'])
+    valid = base & I['read']
+    if valid[a0:a1].mean() < 0.8:
+      drop(s, 'state' if base[a0:a1].mean() < 0.8 else 'inner line')
+      continue
+    meas = base & (I['ok'] | I['far'])
+    if not meas[a0:a1].any():
+      drop(s, 'inner line')
+      continue
+    j = a0 + int(np.argmin(np.where(meas[a0:a1], I['dist'][a0:a1], 9.0)))
     hw = slice(max(0, a0 - 200), j + 1)
-    if not (valid[a0:j + 1].mean() > 0.9 and hof[hw].mean() > 0.8 and not busy[hw].any() and not strict[hw].any() and 2.5 <= W[j] <= 4.3):
+    if not valid[a0:j + 1].mean() > 0.9:
+      drop(s, 'inner line')
       continue
+    if not (hof[hw].mean() > 0.8 and not busy[hw].any() and not strict[hw].any()):
+      drop(s, 'hand / blinker')
+      continue
+    if not (wsrc[j] and W[j] <= LANE_W[1] and (wsrc[j] == 4 or W[j] >= LANE_W[0])):
+      drop(s, 'width')
+      continue
+    inner = float(I['dist'][j] - HALF_W)
+    w = slice(a0, a1)
+    cam = np.where(base[w] & I['read'][w] & ~I['far'][w], I['dist'][w], np.inf)
+    mdl = np.where(base[w] & (I['off'][w] | ~I['ok'][w]) & ~I['far'][w] & np.isfinite(I['model'][w]), np.nan_to_num(I['model'][w]), np.inf)
+    cons = min(inner, float(min(cam.min(), mdl.min())) - HALF_W)
+    agr = np.where(meas[w] & ~I['off'][w], I['dist'][w], np.inf).min() - HALF_W
+    if O['ok'][j]:
+      outer, ob = float(O['dist'][j] - HALF_W), False
+    else:                                                   # from the width (a bound where that is one, or the line is far)
+      outer, ob = float(W[j] - I['dist'][j] - HALF_W), bool(wsrc[j] == 4 or O['far'][j])
+      if O['far'][j]:
+        outer = max(outer, FCAM_SAT_M - HALF_W)
+    why = np.where(base[w], I['why'][w], 5)
     pre = slice(max(0, j - 200), j + 1)
-    r = dict(s=int(s), j=int(j), t=float(d['T'][j]), sg=sg, v=float(v[j]), inner=float(inner[j]), outer=float(outer[j]), x=float(x[s]), y=float(y[s]),
-             hdg=float(hdg[s]) if np.isfinite(hdg[s]) else math.nan, release=float(rel[pre].mean()), add=float(add[pre].max()))
+    r = dict(s=int(s), j=int(j), t=float(d['T'][j]), sg=sg, v=float(v[j]), inner=inner, outer=outer, x=float(x[s]), y=float(y[s]),
+             hdg=float(hdg[s]) if np.isfinite(hdg[s]) else math.nan, release=float(rel[pre].mean()), add=float(add[pre].max()),
+             inner_cons=cons, inner_bound=bool(I['far'][j]), outer_bound=ob, w=float(W[j]), w_src=W_SRC[int(wsrc[j])], rows=int(a1 - a0),
+             lost=dict(state=int((why == 5).sum()), unread=int((why == 1).sum()), jump=int((why == 2).sum())), disputed=int((why == 3).sum()),
+             inner_agreed=float(agr) if np.isfinite(agr) else math.nan,
+             model_at_min='differs' if I['off'][j] else 'agrees' if np.isfinite(I['model'][j]) else 'none',
+             far_rows=int((base[w] & O['far'][w]).sum()))
     if moves is not None:
       r.update(pre_move=float(np.abs(moves[0][pre]).max()), av_move=float(np.abs(moves[1][pre]).max()))
     out.append(r)
@@ -1251,6 +1384,9 @@ def avoidances(d, moves):
   pos = (fL + fR) / 2.0                                     # + = the car is LEFT of the lane centre
   # (a line the camera does not read is 0.0 in the archive: half a lane of false move if such a row were used)
   fok = (_col(d, 'fcam_ql') >= 2) & (_col(d, 'fcam_qr') >= 2) & (fR - fL >= 2.5) & (fR - fL <= 4.3)
+  # Phase 192: a line on the saturation value does not move with the car, so the mean of the two shows half the move.
+  # Such rows are read from the other line alone (its change is the car's move as long as the lane keeps its width).
+  satL, satR = np.abs(fL) >= FCAM_SAT_M - FCAM_LSB_M / 2, np.abs(fR) >= FCAM_SAT_M - FCAM_LSB_M / 2
   av = np.where(_sending(d), moves[1], 0.0)
   vm, ev = None, []
   for s, e in _merge_runs(rel & ~bad, 30, 30):
@@ -1265,8 +1401,12 @@ def avoidances(d, moves):
              add_s=float((av[s:b] != 0).sum()) / 100.0, shift=0.0, sd=0.0, against=0.0, against_5cm_s=0.0, outward=0.0, inward=0.0, moved=math.nan)
     g = np.flatnonzero(fok[a0:e]) + a0
     if fok[a0:e].mean() > 0.8 and (g >= s).any():
-      disp = -(pos[g[g >= s]] - pos[g[0]])                  # + = the car moved right
-      r['moved'] = float(disp[np.argmax(np.abs(disp))] * 100.0)
+      one = None if not (satL[g].any() or satR[g].any()) else fR if not satR[g].any() else fL if not satL[g].any() else False
+      if one is not False:                                  # (both lines saturated at some time: no move to read)
+        q = pos if one is None else one
+        disp = -(q[g[g >= s]] - q[g[0]])                    # + = the car moved right
+        r['moved'] = float(disp[np.argmax(np.abs(disp))] * 100.0)
+        r['moved_by'] = 'both lines' if one is None else 'right line' if one is fR else 'left line'
     if r['add'] != 0.0:
       if vm is None:
         vm = VehicleModel(CarInterface.get_non_essential_params('HYUNDAI_IONIQ_6_N'))
@@ -1283,11 +1423,38 @@ def avoidances(d, moves):
   return ev, len(_merge_runs(rel & lat, 30, 30))
 
 
+def inner_margin_shares(d):
+  """The withheld share published while the Phase 83 release is OFF (cc_avoid_wh non-zero, sf_ctl bit 15 clear): the
+  inner-margin share of Phase 189 and the curve share of Phase 186 by themselves. avoidances() opens its episodes on
+  bit 15 only and does not see these. Episodes as there (steering on, 30 km/h and above, no hand in the second before,
+  no blinker / lane change in the 3 s before; gaps up to 0.3 s merged, 0.3 s and longer), each with its largest share,
+  the side of the curve it points to and whether the bus carried an add (mdpsZeroFlags bit 3). Returns dict(rows = such
+  rows of the drive, on_bus_rows, ev = the episodes, has_field)."""
+  wh = _col(d, 'cc_avoid_wh')
+  rel = (_col(d, 'sf_ctl').astype(np.int64) & STEER_FLAG_LANE_AVOID) > 0
+  v, k, lat = _col(d, 'v'), _sm(_col(d, 'k_meas'), 50), _col(d, 'lat') > 0
+  hand = _col(d, 'pressed') > 0
+  for s, e in _runs(np.abs(_col(d, 'tq_s')) >= 120):
+    if e - s >= 3:
+      hand[s:e] = True
+  bad = ~lat | (v < 30) | _prior(hand, 100) | _prior((_col(d, 'lb') > 0) | (_col(d, 'rb') > 0) | (_col(d, 'lcs') > 0), 300)
+  on = (np.abs(wh) >= 0.05) & ~rel
+  bus = (step_flags(d) & MZF_AVOID) > 0
+  ev = []
+  for s, e in _merge_runs(on & ~bad, 30, 30):
+    i = s + int(np.argmax(np.abs(wh[s:e])))
+    km = float(np.median(k[s:e]))
+    # (wh + = left, k + = a right turn: a share to the left in a right turn points to the outside of the curve)
+    side = 'straight' if abs(km) < 5e-4 else 'outward' if wh[i] * km > 0 else 'inward'
+    ev.append(dict(t=float(d['T'][s]), dur=(e - s) / 100.0, v=float(v[s:e].mean()), share=float(wh[i]), side=side, on_bus=float(bus[s:e].mean())))
+  return dict(rows=int((on & lat).sum()), on_bus_rows=int((on & lat & bus).sum()), ev=ev, has_field='cc_avoid_wh' in d)
+
+
 def p182_drive(d, res=None):
   mv = bus_moves(d, res)
   out = dict(commit=str(d.get('commit', '')), version=int(d['version']) if 'version' in d else 0, has_field='cc_avoid_wh' in d,
              shares=step_shares(d, res), cuts=gain_cuts(d, res), blocked=blocked(d), entries=corner_entries(d, mv), avoid=avoidances(d, mv),
-             curves=curves_driven(d), wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
+             curves=curves_driven(d), inner_share=inner_margin_shares(d), wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
              lacks=[k for k in ('tx_reject', 'mz_flags', 'sf_ctl', 'cc_corner_add', 'fcam_l', 'gps_lat') if k not in d])
   if res is not None:
     out['ledger'] = p182_ledger(res, d)
@@ -1378,6 +1545,20 @@ def print_p182(name, s):
   print(f" 5. corner entries without a hand: {len(s['entries'])} of {s['curves'][0]} curves begun with steering on at 30 km/h or above ({s['curves'][1]} with both camera "
         f"lines at the start){', ' + str(sum(not math.isfinite(x['hdg']) for x in s['entries'])) + ' without a GPS heading (cannot be matched)' if any(not math.isfinite(x['hdg']) for x in s['entries']) else ''}"
         + ('; compared with the earlier drives below' if s['entries'] else ': nothing to compare'))
+  E = s['entries']
+  if E:
+    lost = {k: sum(x['lost'][k] for x in E) for k in ('state', 'unread', 'jump')}
+    src = {k: sum(x['w_src'] == k for x in E) for k in W_SRC[1:]}
+    gap = [x for x in E if x['inner'] - x['inner_cons'] > 0.03]
+    print(f"    inner line judged by itself (a far line on the camera's {FCAM_SAT_M:.3f} m limit is 'at least that far'): width at the closest row from "
+          + ', '.join(f"{k} {n}" for k, n in src.items() if n) + f"; {sum(x['far_rows'] > 0 for x in E)} entries had rows with the far line on the limit "
+          f"(dropped or read too wide before Phase 192)")
+    print(f"    rows of the entry windows without an inner margin: {sum(lost.values())} of {sum(x['rows'] for x in E)} (not sending / braking {lost['state']}, line not read "
+          f"{lost['unread']}, jump {lost['jump']}); measured with the model's line over {LINE_AGREE_M * 100:.0f} cm away: {sum(x['disputed'] for x in E)} rows, at the closest row "
+          f"of {sum(x['model_at_min'] == 'differs' for x in E)} entries (no model line there: {sum(x['model_at_min'] == 'none' for x in E)}); the smallest plausible margin is "
+          f"more than 3 cm under the reported one in {len(gap)} entries" + (f", {sum(x['inner_bound'] for x in E)} entries are a bound (inner line on the limit)" if any(x['inner_bound'] for x in E) else ''))
+    for x in sorted(gap, key=lambda x: x['inner_cons'] - x['inner'])[:5]:
+      print(f"      T {x['t']:7.1f} {x['v']:3.0f} km/h: inner {x['inner'] * 100:.0f} cm, smallest plausible {x['inner_cons'] * 100:.0f} cm (lost rows {x['lost']}, disputed {x['disputed']})")
   ev, total = s['avoid']
   st, cu = [x for x in ev if x['straight']], [x for x in ev if not x['straight']]
   wi, wc = [x for x in st if x['add'] != 0.0], [x for x in cu if x['add'] != 0.0]
@@ -1395,6 +1576,18 @@ def print_p182(name, s):
           f"inward in {sum(x['inward'] >= PULL_CM and x['inward'] > x['outward'] for x in wc)}")
     for x in sorted(wc, key=lambda x: -abs(x['shift']))[:10]:
       print(f"      T {x['t']:7.1f} {x['v']:3.0f} km/h {x['dur']:.1f} s, add up to {x['add']:+.1f} deg for {x['add_s']:.1f} s, shift outward {x['outward']:.1f} / inward {x['inward']:.1f} cm (+-{x['sd']:.0f})")
+
+
+  h = s.get('inner_share')
+  if h is not None:
+    ev = h['ev']
+    if not h['has_field']:
+      print('    shares outside the release (Phases 186 / 189): not counted, the archive has no cc_avoid_wh')
+    else:
+      print(f"    NOT in the episodes above (they open on steerFlags bit 15 only): a withheld share published with the release off (Phases 186 / 189) on {h['rows']} rows, "
+            f"{h['on_bus_rows']} of them with the add on the bus; without a hand or blinker {len(ev)} episodes"
+            + (f" (outward {sum(x['side'] == 'outward' for x in ev)}, inward {sum(x['side'] == 'inward' for x in ev)}, straight {sum(x['side'] == 'straight' for x in ev)}; "
+               f"|share| median {np.median([abs(x['share']) for x in ev]):.2f}, max {max(abs(x['share']) for x in ev):.2f} deg; add on the bus in {sum(x['on_bus'] > 0 for x in ev)})" if ev else ''))
 
 
 def print_p182_earlier(new, earlier, place):

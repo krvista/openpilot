@@ -158,6 +158,14 @@ route_extract v20(Phase 185)은 `cc_avoid_wh`(회피 시 보정 풀기가 요청
 PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/first_drive_checks.py p182 NEW.npz --earlier OLD1.npz OLD2.npz --save-replay replays
 ```
 
+route_extract v21(Phase 192)은 `mdps_ang_hold`(각 carState 시각 직전에 마지막으로 받은 0xEA 의 조향각)와 `mdps_ang_age`(그 메시지의 나이, ms)를 더한다. 기존 `mdps_ang` 은 그대로 두었다: carState 앞뒤 메시지 사이를 선형 보간한 값이라 핸들이 도는 동안에는 제어기가 그 시각에 알 수 있던 값보다 앞선다(조향 속도 × 메시지 나이만큼). `replay_cc.py` 는 열이 있으면 유지값을 넣고(`--mdps auto`), 없으면 예전처럼 보간값을 넣는다(옛 기록의 재생 결과는 바뀌지 않는다). `--mdps interp` 또는 구성 옵션 `@interp` 로 예전 방식을 고를 수 있고, 두 방식을 한 번에 비교하려면 아래처럼 돌린다(장부는 유지값 구성을 보간값 구성에 견준 것).
+
+```sh
+PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/replay_cc.py ROUTE.npz OUT.npz was@interp head
+```
+
+`first_drive_checks.py p182` 의 코너 진입(5번)은 Phase 192 부터 안쪽 선만으로 유효성을 판단한다. 순정 카메라의 차선 거리는 2.0248 m(511 × 0.0039625)에서 멈추므로, 넓은 차로에서 안쪽 선에 가장 가까운 순간에는 반대편 선이 이 값에 걸린다. 예전에는 양쪽 모두 2 m 미만을 요구해 그 프레임을 버렸다(3.5 m 차로에서 20 cm 가 56.6 cm 로 읽히거나 코너가 통째로 빠짐). 지금은 한계값에 걸린 선을 "그 이상 떨어져 있음"으로만 쓰고 정확한 거리로 읽지 않는다. 그때의 차로 폭은 모델 차선(`ll_y_*`, 확률 0.5 이상), 3초 이내의 마지막 카메라 폭, 그것도 없으면 하한값 순서로 정하고 `w_src`(camera / model / held / at least)에 출처를 남긴다. 코너마다 `inner`(카메라 측정 최솟값), `inner_agreed`(모델 차선과 15 cm 이내로 일치한 행만의 최솟값), `inner_cons`(급변 구간과 모델 차선까지 넣은 보수적 최솟값), `lost`(여유를 못 구한 행 수: 상태 / 미인식 / 급변), `disputed`(모델 차선과 어긋난 행 수)를 낸다. 한 행에 0.30 m 넘게 움직인 선은 다른 표시를 잡은 것으로 보고 앞뒤 0.3초, 그리고 원래 위치로 돌아오거나 모델 차선이 확인해 줄 때까지(최대 3초) 최솟값에서 뺀다. `corner_entries(d, drops=[])` 로 빠진 코너와 이유를 받을 수 있다. 6번(회피)은 `steerFlags` 비트 15 가 켜진 구간만 여는데, 비트 15 가 꺼진 채 발행된 보정(Phase 186·189, `cc_avoid_wh` ≠ 0)은 마지막 줄에 따로 집계한다. `model_ab.py` 는 차로 내 위치에 양쪽 선이 모두 필요해 2 m 조건을 그대로 두었다(넓은 차로의 안쪽 여유 사건 im30·im15·im0 은 적게 잡힌다).
+
 ```sh
 python tools/i6nv3_bench/steering_events.py segment.rlog.zst events.npz
 ```

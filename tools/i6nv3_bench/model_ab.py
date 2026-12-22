@@ -20,6 +20,10 @@ skipped unless it is --tag'ed: split it or tag it. Input files: only <8 hex>.npz
             outer-line margin = |outer factory line| - 0.94 m (outer = left line in a right turn), inner margin likewise
   valid     op steering (vlib cls: ADAS lvl2 + MDPS active + op lat, factory LFA not active) & both factory lines quality >= 2
             and |line| < 2 m & no FCA_ESA & |a_ego| <= 2.5 m/s2 (+-1.5 s) & v > 5 km/h
+            (the camera's lines stop at 2.0248 m: in a lane over about 3.3 m the far line is on that limit while the car
+            is within 30 cm of the inner one, and the |line| < 2 m test leaves those rows out. The position needs both
+            lines, so the test stays here; the inner-margin events im30 / im15 / im0 are undercounted in wide lanes.
+            first_drive_checks.py corner_entries judges the inner line by itself, Phase 192.)
   busy      blinker / lane change +-3 s: excluded (frames, and events whose frames are busy for more than half)
   strict    pressed | (|tq_s| >= 120 and not falling); hands-off = not strict & no Phase-105 hand (tq over hold + 40) &
             HOD off & |tq| < 60; hands-on = the rest. ACC = cruise engaged, MADS = lateral without cruise

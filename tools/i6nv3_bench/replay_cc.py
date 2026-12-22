@@ -22,6 +22,14 @@ step, gain on the same 0.004 step); wire_ref says which reference was used.
 --cmd     the command fed to the car step: 'apply' (default, carControl interpolated at carState times, every archive) or
           'used' (route_extract v19 cc_used: the last carControl before the step, the one the car controller used).
 
+--mdps    the MDPS angle (STEERING_ANGLE_2 of 0xEA) fed to the car step: 'auto' (default) = mdps_ang_hold where the archive
+          has it (route_extract v21: the last value received before the step, what the car had), else mdps_ang (the value
+          interpolated at the carState time, which runs ahead of the car while the wheel turns - the stream of every
+          earlier replay, unchanged for an archive without the column); 'hold' (the column is required) or 'interp'. A
+          configuration with the option 'interp' gets the interpolated value whatever --mdps says: 'head@interp' as the
+          reference next to 'head' gives the ledger of the held angle against the interpolated one. The offset learner
+          of --mdps-zero learn reads the same column as the replay.
+
 What the car controller gets besides the command:
   --feed   CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg as logged, and laneAvoidWithheldDeg (Phase 183;
            column cc_avoid_wh, route_extract v20 - an archive or sidecar without it does not feed that field, the stream
@@ -33,7 +41,7 @@ What the car controller gets besides the command:
            drive from its first frame (no logged drive carries a learned offset), a number (deg) or a .npy of the
            target per frame.
 Configurations: NAME[@opt,...][:SWITCH=value;...] - CarControllerParams switches for that configuration only; options
-nofeed (no --feed fields), nomz (no --mdps-zero), dry (no wiper input). Names starting with 'dry' / 'plain' imply dry /
+nofeed (no --feed fields), nomz (no --mdps-zero), dry (no wiper input), interp (--mdps interp for this one). Names starting with 'dry' / 'plain' imply dry /
 nofeed. Without one: 'head'.
 --win a:b,c:d replays frame ranges (a fresh controller per window; the first 500 frames of a window that does not start
 the drive are flagged warm), --win feed the ranges the feed covers. --census OUT.json records the executed lines of
@@ -126,13 +134,19 @@ def ledger_add(c, strict, ia, ibus, ig, ra, rbus, rg, wheel):
 class Route:
   """A route npz and the per-frame inputs of the car step (as e184 cc_route, plus wiper, HOD and the reject echo)."""
 
-  def __init__(self, path, cmd="apply"):
+  def __init__(self, path, cmd="apply", mdps="auto"):
     self.d = d = dict(np.load(path, allow_pickle=True))
     self.n = n = len(d["T"])
     self.series = {k for k, v in d.items() if np.ndim(v) and len(v) == n}
     self.cmd_col = {"apply": "apply", "used": "cc_used"}.get(cmd)
     if self.cmd_col is None:
       raise SystemExit(f"--cmd {cmd}: 'apply' or 'used'")
+    if mdps not in ("auto", "hold", "interp"):
+      raise SystemExit(f"--mdps {mdps}: 'auto', 'hold' or 'interp'")
+    if mdps == "hold" and "mdps_ang_hold" not in self.series:
+      raise SystemExit("--mdps hold: the npz has no mdps_ang_hold (route_extract v21)")
+    # the MDPS angle of the step: the value held from the last message (v21) or, as before, the interpolated one
+    self.mdps_col = "mdps_ang_hold" if (mdps != "interp" and "mdps_ang_hold" in self.series) else "mdps_ang"
     if self.cmd_col not in self.series:
       raise SystemExit(f"--cmd {cmd}: the npz has no {self.cmd_col} (route_extract v19)")
 
@@ -143,7 +157,7 @@ class Route:
     """(Car.step keyword arguments, wiper lever mode, HOD state) of frame k."""
     d, g = self.d, self.get
     fin = lambda x: x is not None and math.isfinite(x)  # noqa: E731
-    lfa, req, lvl, md, ld = g("lfa_sym", k), g("cb_req", k), g("cb_lvl2", k), g("mdps_ang", k), g("lead_d", k)
+    lfa, req, lvl, md, ld = g("lfa_sym", k), g("cb_req", k), g("cb_lvl2", k), g(self.mdps_col, k), g("lead_d", k)
     lane_min = float(d["lane_min"][k])
     wip = g("wiper", k, -1.0)
     kw = dict(v=float(d["v"][k]) / 3.6, tq=float(d["tq_s"][k]), wheel=float(d["ang"][k]), cmd=float(d[self.cmd_col][k]),
@@ -169,13 +183,13 @@ def learn_mdps_zero(R):
   from opendbc.car.hyundai.interface import CarInterface
   from opendbc.car.hyundai.mdps_zero import MdpsZeroFast
   d = R.d
-  for k in ("mdps_ang", "mdps_active"):
+  for k in (R.mdps_col, "mdps_active"):
     if k not in R.series:
       raise SystemExit(f"--mdps-zero learn: the npz has no {k}")
   CP = CarInterface.get_non_essential_params("HYUNDAI_IONIQ_6_N")
   sr, wb = float(CP.steerRatio), float(CP.wheelbase)
   col = lambda k: d[k].astype(float).tolist()  # noqa: E731
-  s2, ang, rate, tq, ae = col("mdps_ang"), col("ang"), col("rate"), col("tq_s"), col("a_ego")
+  s2, ang, rate, tq, ae = col(R.mdps_col), col("ang"), col("rate"), col("tq_s"), col("a_ego")
   v = (d["v"].astype(float) / 3.6).tolist()
   mt = col("tq_eps" if "tq_eps" in R.series else "mdps_tq")
   pr = d["pressed"].astype(bool).tolist()
@@ -222,8 +236,8 @@ def parse_cfg(text, P):
   head, _, ov = text.partition(":")
   name, _, opts = head.partition("@")
   opts = set(filter(None, opts.split(",")))
-  if opts - {"nofeed", "nomz", "dry"}:
-    raise SystemExit(f"{text}: unknown option {sorted(opts - {'nofeed', 'nomz', 'dry'})}")
+  if opts - {"nofeed", "nomz", "dry", "interp"}:
+    raise SystemExit(f"{text}: unknown option {sorted(opts - {'nofeed', 'nomz', 'dry', 'interp'})}")
   kv = {}
   for x in filter(None, ov.split(";")):
     k, _, v = x.partition("=")
@@ -231,7 +245,7 @@ def parse_cfg(text, P):
       raise SystemExit(f"no such switch {k}")
     kv[k] = ast.literal_eval(v)
   return dict(name=name, kv=kv, dry="dry" in opts or name.startswith("dry"),
-              feed="nofeed" not in opts and not name.startswith("plain"), mz="nomz" not in opts)
+              feed="nofeed" not in opts and not name.startswith("plain"), mz="nomz" not in opts, interp="interp" in opts)
 
 
 def parse_wins(text, n, feed):
@@ -285,12 +299,12 @@ def wire_reference(R):
 
 
 def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps_zero="none", ref=None, full=False,
-        census=False, cmd="apply"):
+        census=False, cmd="apply", mdps="auto"):
   """Replay; returns the dict that main() saves (arrays over the replayed frames idx, plus summ = JSON summary)."""
   e = load_e184()
   import opendbc.car.hyundai.carcontroller as ccmod
   from opendbc.car.hyundai.values import CarControllerParams as P
-  R = Route(route_npz, cmd)
+  R = Route(route_npz, cmd, mdps)
   d, n = R.d, R.n
   cfgs = [parse_cfg(c, P) for c in cfg_text]
   names = [c["name"] for c in cfgs]
@@ -360,6 +374,9 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
               x["lane_avoid_withheld_deg"] = fd["cc_avoid_wh"][k]   # Phase 185 (route_extract v20)
           if mz is not None and c["mz"]:
             x["mdps_zero_fast"] = mz[k]
+          if c["interp"] and R.mdps_col != "mdps_ang":
+            md = R.get("mdps_ang", k)
+            x["mdps_angle_2"] = float(md) if (md is not None and math.isfinite(md)) else None
           t1 = time.perf_counter()
           car.step(slip_hold_side=side, hod_state=hod, **x)
           dtu[i, j] = min(int((time.perf_counter() - t1) * 1e6), 65535)
@@ -407,8 +424,9 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
               windows=wins, names=names, ref=names[iref],
               feed=("none" if fd is None else feed), feed_frames=int(fd["cc_ok"][idx].sum()) if fd is not None else 0,
               slip=slip, mdps_zero=str(mdps_zero), strict_frames=int(strict_a.sum()), seconds=round(time.monotonic() - t0, 1),
-              cmd=R.cmd_col, wire_ref=wire_ref,
+              cmd=R.cmd_col, wire_ref=wire_ref, mdps=R.mdps_col,
               cfg={c["name"]: dict(kv={k: repr(v) for k, v in c["kv"].items()}, dry=c["dry"], feed=c["feed"], mz=c["mz"],
+                                   mdps=("mdps_ang" if c["interp"] else R.mdps_col),
                                    crc_ne_ref=int((crc[i] != crc[iref]).sum()), state_ne_ref=int((sth[i] != sth[iref]).sum()),
                                    ledger=led[i] if i != iref else None, step_us_mean=round(float(dtu[i].mean()), 1) if L else 0.0,
                                    step_us_p99=float(np.percentile(dtu[i], 99)) if L else 0.0,
@@ -445,7 +463,7 @@ def settings(f):
     return {}
   if not isinstance(s, dict):
     return {}
-  out = {k: s[k] for k in ("route", "feed", "feed_frames", "slip", "mdps_zero", "carcontroller", "cmd", "wire_ref") if k in s}
+  out = {k: s[k] for k in ("route", "feed", "feed_frames", "slip", "mdps_zero", "carcontroller", "cmd", "wire_ref", "mdps") if k in s}
   if isinstance(s.get("cfg"), dict):   # per configuration: fed / offset / dry and its switches
     out["cfg"] = {n: {k: c[k] for k in ("feed", "mz", "dry", "kv") if k in c} for n, c in s["cfg"].items() if isinstance(c, dict)}
   return out
@@ -496,6 +514,7 @@ def main():
   ap.add_argument("--mdps-zero", default="none"); ap.add_argument("--win", default="full"); ap.add_argument("--ref", default=None)
   ap.add_argument("--full", action="store_true"); ap.add_argument("--census", default=None); ap.add_argument("--lines", default="")
   ap.add_argument("--cmd", default="apply", choices=("apply", "used"))
+  ap.add_argument("--mdps", default="auto", choices=("auto", "hold", "interp"))
   a = ap.parse_args()
   if a.cmp:
     rows, equal = compare(*a.cmp)
@@ -509,11 +528,11 @@ def main():
   if not a.route or not a.out:
     ap.error("ROUTE.npz OUT.npz needed")
   res = run(a.route, a.cfg or ("head",), win=a.win, feed=a.feed, slip=a.slip, mdps_zero=a.mdps_zero, ref=a.ref, full=a.full,
-            census=bool(a.census), cmd=a.cmd)
+            census=bool(a.census), cmd=a.cmd, mdps=a.mdps)
   np.savez_compressed(a.out, **res)
   s = json.loads(str(res["summ"]))
   print(f"{s['route']}: {s['frames']} frames ({s['lat_frames']} lateral, {s['strict_frames']} strict), feed {s['feed']} "
-        f"({s['feed_frames']} fed), slip {s['slip']}, mdps-zero {s['mdps_zero']}, command {s['cmd']}, wire reference "
+        f"({s['feed_frames']} fed), slip {s['slip']}, mdps-zero {s['mdps_zero']}, command {s['cmd']}, MDPS angle {s['mdps']}, wire reference "
         f"{s['wire_ref']}, {s['seconds']} s; {s['carcontroller']}")
   for nm, c in s["cfg"].items():
     print(f"  {nm}: crc != ref {c['crc_ne_ref']}, state != ref {c['state_ne_ref']}, step {c['step_us_mean']} us (p99 {c['step_us_p99']:.0f}), "
