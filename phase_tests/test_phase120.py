@@ -23,9 +23,12 @@ V = 15.0          # m/s (54 km/h)
 
 @pytest.fixture(autouse=True)
 def keep():
-  saved = (P.ANT_WIRE_SHADOW, P.ANT_WIRE_RELEASE_FRAMES, P.TX_GOVERNOR)
+  saved = (P.ANT_WIRE_SHADOW, P.ANT_WIRE_RELEASE_FRAMES, P.TX_GOVERNOR, P.CORNER_PRETURN_OFF_WIRE)
+  # Phase 182 (later) takes the add off the bus angle of the frames that are not hand frames, after the whole chain
+  # (test_phase182); these tests pin the chain's own Phase 120 wire, so they run with it off
+  P.CORNER_PRETURN_OFF_WIRE = False
   yield
-  P.ANT_WIRE_SHADOW, P.ANT_WIRE_RELEASE_FRAMES, P.TX_GOVERNOR = saved
+  P.ANT_WIRE_SHADOW, P.ANT_WIRE_RELEASE_FRAMES, P.TX_GOVERNOR, P.CORNER_PRETURN_OFF_WIRE = saved
 
 
 def run(add, on=True, tq=lambda i: 10.0, n=420, wheel=None, cmd=4.0, add_on=(100, 10 ** 6), v=V):

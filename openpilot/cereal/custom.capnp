@@ -554,10 +554,12 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # in from 0, under a hand, or with the compensation off). (controlsd's widened integral range, switched off and removed in
   # Phase 170, followed this, not the target.)
   # Phase 162: bus angle - wire in total, i.e. plus the trend catch-up step (cc_q / 10: -0.1 / 0 / +0.1).
+  # Phase 182: plus the corner pre-turn add taken off the bus angle (pto_c / 10).
   mdpsZeroBusDeg @22 :Float32;
   # i6n Phase 155 review r2: the wire shift's telemetry (moved out of steerGuardFlags, whose bits 5-7 Phase 151 uses;
   # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),
-  # mirrored by card.py. Telemetry only: nothing reads it.
+  # mirrored by card.py. Telemetry only: nothing reads it. Phase 182: bit 2 the corner pre-turn add is off the bus angle
+  # this frame (the bus angle is not the one the build without Phase 182 sends).
   mdpsZeroFlags @23 :UInt8;
 }
 

@@ -1284,6 +1284,22 @@ class CarControllerParams:
   TX_ENVELOPE_PASSIVE          = True
   TX_ENVELOPE_PASSIVE_V_FRAMES = 8      # the lowest speed of the last 8-15 frames (the panda keeps 6 samples)
   TX_ENVELOPE_PASSIVE_V_MARGIN = 0.1    # m/s below that while the speed falls (the panda may hold a newer sample)
+  # Phase 182 (ROUTE8_REPORT 212; owner 12-22: "the pre-turn was for reassurance - remove it; lane following at its own
+  # timing is the reference"): the corner pre-turn add (107a, CarControlSP.cornerAheadAddDeg, up to 1 deg of wheel) off
+  # the bus angle on every frame that is not a hand frame. controlsd is unchanged (it still computes and publishes the
+  # add; the 107c firm-up weight and the flags read it as before) and the car controller's chain runs exactly as with
+  # the switch off - the Phase 107 / 120 hand-frame cap keyed on the add included - so the step after Phase 172 gets that
+  # build's message: hands-off frames go to its bus angle minus the share of the add its wire still carries ((1 -
+  # ant_wire_w) x add: none on a hand frame, back over ANT_WIRE_RELEASE_FRAMES after it), at no larger step than the
+  # build's own bus angle (or 0.1 deg) and inside the panda window and envelope from the angle really sent last. A hand
+  # frame (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM - every strict frame -, no STEERING_ANGLE_2) carries
+  # that build's message; where the window cannot reach its angle in one frame, the nearest angle between it and the
+  # wheel (gain and gain x |bus - wheel| not above it in both angle frames), else the nearest angle with the gain lowered
+  # by the force ratio, climbing back at the 37a rise cap. Rain mode too (after the Phase 151 output stage; a slip hold
+  # keeps the shift from changing toward the held side). Not while the factory-LFA follow band binds or without
+  # STEERING_ANGLE_2 (the shift goes back to 0). Telemetry: carStateSP.mdpsZeroBusDeg includes it, mdpsZeroFlags bit 2.
+  # Kill: CORNER_PRETURN_OFF_WIRE = False (= 6629c4257b).
+  CORNER_PRETURN_OFF_WIRE      = True
   # Phase 38-3 (route 00000005 seg 18, 91 km/h ALC with the driver pushing 190 Nm, wheel
   # 35 deg/s): the panda lets an ACTIVE command move <= its VM delta per frame (0.2 deg at
   # 91 km/h) from its last accepted value, and on a violation resets that reference to

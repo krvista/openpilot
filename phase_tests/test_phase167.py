@@ -94,7 +94,9 @@ P120_CASES = [(c, tq, f, ad * sg) for c, tq in ((3.0, 400.0), (3.0, -200.0), (-3
               for f, sg in ((1.0, 1.0), (-1.0, -1.0)) for ad in (0.6, -2.0)]
 
 
-def test_phase120_wire_never_further_from_the_wheel_than_the_press_fade_alone():
+def test_phase120_wire_never_further_from_the_wheel_than_the_press_fade_alone(monkeypatch):
+  # (Phase 182, later: the add off the bus angle after the chain - the chain's own Phase 120 wire is pinned here)
+  monkeypatch.setattr(P, "CORNER_PRETURN_OFF_WIRE", False)
   wheel = 0.5
   rule_frames = strict_frames = closer = equal_under_rule = 0
   for cmd, tq, fade, add in P120_CASES:
@@ -473,7 +475,8 @@ def test_flip_turn_exit_soft_exempt():
 # it sent: cc_wire_last_c / cc_bus_last_c / cc_gain_cap, and the Phase 172 last bus step: txl_). Everything else must be
 # HOD-blind.
 HOD_STATE_ALLOWED = ("hcf_", "rpf_", "mzc_", "aci_gain_wire", "rain_lim_", "cc_wire_last_c", "cc_bus_last_c", "cc_gain_cap",
-                     "txl_", "ay_msg_last")   # (ay_msg_last: Phase 176's record of the message gain sent)
+                     "txl_", "ay_msg_last",   # (ay_msg_last: Phase 176's record of the message gain sent)
+                     "pto_")                  # (Phase 182: its record of the bus angle sent and its own climb back)
 
 
 def _hod_run(sc, hod, wiper=True, state=False, sites=False):

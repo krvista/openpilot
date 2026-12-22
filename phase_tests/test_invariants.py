@@ -73,6 +73,7 @@ KILLS = {
   "RAIN_HOLD_RATCHET": dict(RAIN_HOLD_RATCHET=False),
   "VM_REJECT_ANCHOR": dict(VM_REJECT_ANCHOR=False),
   "CMD_CATCHUP": dict(CMD_CATCHUP=False),            # Phase 162 (the trend catch-up step on the bus angle)
+  "CORNER_PRETURN_OFF_WIRE": dict(CORNER_PRETURN_OFF_WIRE=False),   # Phase 182 (the pre-turn add off the bus angle)
 }
 FORCE_TOL = 0.004 * 0.05 + 1e-6    # one gain step x half a CAN unit of the bus angle (deg x gain)
 RAIN_OVER_DRY_MAX = 0.06           # measured 0.052 (the normal press floor against the lag-cut dry gain)
@@ -438,7 +439,7 @@ def _strict_not_above(s, k, tag):
 # with itself (checked). VM_REJECT_ANCHOR is not among them: no physical scenario reaches the VM-reject passive (it has
 # its own directed test, test_phase140), so its row only says the kill adds nothing on these scenarios.
 KILL_LIVE = ("MDPS_ZERO_COMP", "HOLD_CLIMB_FREEZE", "EARLY_YIELD", "CURVE_YIELD", "RAIN_SLIP_HOLD", "RAIN_HOLD_RATCHET",
-             "CMD_CATCHUP")
+             "CMD_CATCHUP", "CORNER_PRETURN_OFF_WIRE")
 
 
 def _slip_hold_scene(sign):
@@ -460,15 +461,29 @@ def _changed(s, k):
 @pytest.mark.parametrize("name", list(KILLS))
 def test_strict_frames_not_above_the_kill(base, shipped, name):
   both_n = changed = 0
-  # (Phase 162's step is dry-only and the default kill seed is a rain scenario: the highway and city seeds as well)
-  seeds = tuple(dict.fromkeys(KILL_SEEDS + (14, 9))) if name == "CMD_CATCHUP" else KILL_SEEDS
+  # (Phase 162's step is dry-only and the default kill seed is a rain scenario: the highway and city seeds as well; for
+  # Phase 182 too, whose adds the rain seed hardly carries)
+  seeds = tuple(dict.fromkeys(KILL_SEEDS + (14, 9))) if name in ("CMD_CATCHUP", "CORNER_PRETURN_OFF_WIRE") else KILL_SEEDS
   for seed in seeds:
     sc = base[seed][0]
     s = shipped[seed] if seed in shipped else run(sc, wheel=base[seed][1]["wheel"])
-    with cfg(**KILLS[name]):
-      k = run(sc, wheel=s["wheel"])
-    both_n += _strict_not_above(s, k, (name, seed))
-    changed += _changed(s, k)
+    if name == "CORNER_PRETURN_OFF_WIRE":
+      with cfg(**KILLS[name]):
+        k = run(sc, wheel=s["wheel"])
+      both_n += _strict_not_above(s, k, (name, seed))
+      changed += _changed(s, k)
+      continue
+    # Phase 182 is the last step on the message and its hand-onset gain cut follows the bus angle the steps before it
+    # sent: a run with another feature killed and Phase 182 on is no reference. Each feature's own differential runs
+    # with Phase 182 off on both sides, and the shipped build is compared with that kill run too (the strict-frame
+    # rule against the build without both).
+    with cfg(CORNER_PRETURN_OFF_WIRE=False):
+      s0 = run(sc, wheel=s["wheel"])
+      with cfg(**KILLS[name]):
+        k = run(sc, wheel=s["wheel"])
+    both_n += _strict_not_above(s0, k, (name, seed))
+    _strict_not_above(s, k, (name, "shipped", seed))
+    changed += _changed(s0, k)
   if name == "RAIN_SLIP_HOLD":   # (the seeded scenarios hardly hold a slip side under a hand: a directed one, both sides)
     for sign in (1, -1):
       sc = _slip_hold_scene(sign)
@@ -537,9 +552,13 @@ def test_rain_above_dry_only_under_the_dry_lag_cut():
     sc = _lag_hand(seed)
     # Phase 162: the trend catch-up step is a dry-only step on the bus angle (its own gain cut can be deep: a dry run
     # with it is no reference for the rain stage). The rain path never carries it - in rain mode the run is the same
-    # with and without it - and the comparison below is against the dry path without it.
-    r_on = run(sc, wheel=sc["wheel_ol"])
-    with cfg(CMD_CATCHUP=False):
+    # with and without it - and the comparison below is against the dry path without it. Phase 182 (the pre-turn add
+    # off the bus angle after every stage, rain or not; its hand-onset gain cut) is left out of the pair as well: its
+    # own rule (strict frames at or below the run without it) is checked on the rain run and the dry run below.
+    with cfg(CORNER_PRETURN_OFF_WIRE=False):
+      r_on = run(sc, wheel=sc["wheel_ol"])
+    r182 = run(sc, wheel=sc["wheel_ol"])
+    with cfg(CMD_CATCHUP=False, CORNER_PRETURN_OFF_WIRE=False):
       r, d, both = _rain_pair(sc)
       # (rain mode is on from the 5 s wiper debounce: the runs are compared from frame 600)
       assert all(np.array_equal(r_on[key][600:], r[key][600:]) for key in ("act", "des", "gain")), seed
@@ -554,8 +573,10 @@ def test_rain_above_dry_only_under_the_dry_lag_cut():
       # the same four runs are the shift against its kill where a hand meets a learned offset (the lag cut the seeded
       # scenarios of the kill differential above hardly reach): each run at or below its own no-shift build
       kill_n += _strict_not_above(r, r0, ("rain", seed)) + _strict_not_above(d, d0, ("dry", seed))
-    # ... and the dry run WITH the step is at or below the dry run without it on strict frames (the step's own rule)
+    # ... and the dry run WITH the steps is at or below the dry run without them on strict frames (their own rule), and
+    # the rain run with Phase 182 at or below the rain run without it (Phase 162 never acts in rain mode)
     kill_n += _strict_not_above(run(dict(sc, wm=np.zeros(sc["n"], int)), wheel=sc["wheel_ol"]), d, ("dry step", seed))
+    kill_n += _strict_not_above(r182, r_on, ("rain 182", seed))
     both_n += int(both.sum()); flag_n += int((both & flag).sum())
   # (totals, not per seed: single seeds of the long mode have under 100 strict frames)
   assert both_n > 300 and flag_n > 5 and kill_n > 600, (both_n, flag_n, kill_n)
