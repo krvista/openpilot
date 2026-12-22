@@ -28,7 +28,7 @@ from opendbc.car.hyundai.values import CarControllerParams as P
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 
 KPH = 1 / 3.6
-NEW = ('pto_c', 'pto_bus_last_c', 'pto_b_last_c', 'pto_gain_cap', 'pto_lag')
+NEW = ('pto_c', 'pto_bus_last_c', 'pto_b_last_c', 'pto_b0_last_c', 'pto_gain_cap', 'pto_lag', 'pto_in', 'pto_wire_off')
 # sha256 of _trace() on 6629c4257b (the road build of 12-22 morning, which has no CORNER_PRETURN_OFF_WIRE)
 KILL_DIGEST = "ef3f52c193db5c28cfd7e1d17813578b93f8dfe4d95b3fff9fac915cbe5b8cad"
 STRICT_NM = 120.0   # values.py FAST_RETURN_NM
@@ -188,9 +188,11 @@ def _trace():
     for m in s.last_msgs:
       h.update(repr((m[0], m[1], sorted(m[2].items()))).encode())
     h.update(repr(sorted((a, v) for a, v in vars(s.cc).items()
-                         if a not in NEW and (v is None or isinstance(v, (bool, int, float, str))))).encode())
-  for sc in _kill_scenarios():
-    run(sc, on=False, state=state)
+                         if a not in NEW and not a.startswith(('la_', 'pcr_'))   # (Phase 183 / 184: later in this build)
+                         and (v is None or isinstance(v, (bool, int, float, str))))).encode())
+  with cfg(LANE_AVOID_RELEASE_OFF_WIRE=False, POST_STEP_CUT_RISE=0.0):             # Phase 183 / 184 held off
+    for sc in _kill_scenarios():
+      run(sc, on=False, state=state)
   return h.hexdigest()
 
 
@@ -208,12 +210,12 @@ def test_kill_and_clone_return_the_message_untouched():
     cc._cc_sp.cornerAheadAddDeg = 1.0
     cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c, cc.pto_gain_cap, cc.pto_lag = -3, 40, 43, 0.3, True
     with cfg(CORNER_PRETURN_OFF_WIRE=on):
-      assert cc._preturn_off_wire(cs, 0.5, 4.3, 2.0, 2.0, (3, 900, 43), False, True, False) == (0.5, 4.3)
+      assert cc._preturn_off_wire(cs, 0.5, 4.3, 2.0, 2.0, (3, 900, 43), False, True) == (0.5, 4.3)
     assert (cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c, cc.pto_gain_cap, cc.pto_lag) == (-3, 40, 43, 0.3, True)
   cc = Sim().cc                                                     # (the same call with the switch on does act)
   cc._cc_sp.cornerAheadAddDeg = 1.0
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -3, 40, 43
-  g, bus = cc._preturn_off_wire(cs, 0.5, 4.3, 2.0, 2.0, (3, 900, 43), False, True, False)
+  g, bus = cc._preturn_off_wire(cs, 0.5, 4.3, 2.0, 2.0, (3, 900, 43), False, True)
   assert g == 0.5 and ends_on_grid(bus) == 39 and cc.pto_c == -4                # (one 0.1 step: the build stood still)
 
 
@@ -343,11 +345,11 @@ def test_window_bound_hand_frame_lowers_the_gain_and_climbs_back():
 
 
 def test_climb_back_rate_after_a_cut():
-  """after a lowered frame the gain climbs back at the 37a rise cap, not at all while the Phase 148 hold freeze is on,
-  and no faster than the rain rate in rain - never above the build's gain"""
+  """after a lowered frame the gain climbs back at the 37a rise cap - also while the Phase 148 hold freeze is on: the
+  build's gain carries the freeze -, no faster than the rain rate in rain, never above the build's gain"""
   cs = types.SimpleNamespace(tx_rejected=False)
   up = P.ACIGAIN_RATE_UP_CAP_V[0]
-  for hcf, rain, want in ((False, None, 0.3 + up), (True, None, 0.3), (False, 0.008, 0.308), (True, 0.008, 0.3),
+  for hcf, rain, want in ((False, None, 0.3 + up), (True, None, 0.3 + up), (False, 0.008, 0.308), (True, 0.008, 0.308),
                           (False, None, 0.32)):
     cc = Sim().cc
     cc._cc_sp.cornerAheadAddDeg = 0.0
@@ -355,7 +357,7 @@ def test_climb_back_rate_after_a_cut():
     cc.hcf_on, cc.rain_lim_rate = hcf, rain
     g_build = 0.32 if want == 0.32 else 0.9
     with cfg(CORNER_PRETURN_OFF_WIRE=True):
-      g, bus = cc._preturn_off_wire(cs, g_build, 4.3, 2.0, 2.0, (3, 900, 43), False, True, False)
+      g, bus = cc._preturn_off_wire(cs, g_build, 4.3, 2.0, 2.0, (3, 900, 43), False, True)
     assert ends_on_grid(bus) == 43 and abs(g - min(want, g_build)) < 1e-9, (hcf, rain, g, want)
     assert (cc.pto_gain_cap is not None) == (g < g_build - 1e-6) and cc.pto_lag == (g < g_build - 1e-9)
 
@@ -438,7 +440,7 @@ def test_gates_take_the_shift_off_at_the_build_step():
       cc.rain_w = 1.0
     elif gate != 'nan':
       setattr(cc, gate, True)
-    g, bus = cc._preturn_off_wire(cs, 0.5, 4.3, 2.0, 2.0, (3, 900, 43), False, True, False)
+    g, bus = cc._preturn_off_wire(cs, 0.5, 4.3, 2.0, 2.0, (3, 900, 43), False, True)
     if gate.startswith('rain'):                                               # rain mode is no gate: the add comes off
       assert g == 0.5 and ends_on_grid(bus) == 36 and cc.pto_c == -7, gate    # (one more step toward 1 deg)
     else:
@@ -469,34 +471,45 @@ def test_echo_resync_passive_and_no_governor():
     return cc
   ok = types.SimpleNamespace(tx_rejected=False)
   rej = types.SimpleNamespace(tx_rejected=True)
-  cc = mk()                                                         # rejected echo: from the governor's (realigned)
-  g, bus = cc._preturn_off_wire(rej, 0.5, 4.3, 4.0, 4.0, (3, 900, 41), False, True, False)   # reference, one step from 0
-  assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_bus_last_c) == (0.5, 42, -1, 42)
-  cc = mk()
-  g, bus = cc._preturn_off_wire(rej, 0.5, 4.3, 4.0, 4.0, (3, 900, 47), False, True, False)   # (window 44..50: the build's
-  assert (g, ends_on_grid(bus), cc.pto_c) == (0.5, 44, 1)                                  # angle is out of it)
+  for ref in (41, 47):                                              # rejected echo: the build's angle (the panda holds a
+    cc = mk()                                                       # wheel sample of the frame before), the shift from 0
+    g, bus = cc._preturn_off_wire(rej, 0.5, 4.3, 4.0, 4.0, (3, 900, ref), False, True)
+    assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_bus_last_c) == (0.5, 43, 0, 43)
+    g, bus = cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), False, True)   # ... one step the frame after
+    assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_bus_last_c) == (0.5, 42, -1, 42)
   cc = mk()                                                         # ... a hand there: the build's message
-  assert cc._preturn_off_wire(rej, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), True, True, False) == (0.5, 4.3) and cc.pto_c == 0
-  cc = mk()                                                         # the governor's resync: the build's frame
-  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), False, True, True) == (0.5, 4.3)
-  assert (cc.pto_c, cc.pto_bus_last_c, cc.pto_gain_cap) == (0, 43, None)
+  assert cc._preturn_off_wire(rej, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), True, True) == (0.5, 4.3) and cc.pto_c == 0
+  for last in (28, 38, 43):                                         # the build's own move of the frame (a governor resync
+    cc = mk()                                                       # jumps) is the window where it is larger than the
+    cc.pto_b_last_c = cc.pto_b0_last_c = last                       # governor's: never a larger step than the build's
+    g, bus = cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), False, True)
+    assert g == 0.5 and abs(cc.pto_bus_last_c - 37) <= max(3, 43 - last) and ends_on_grid(bus) == cc.pto_bus_last_c == 43 + cc.pto_c, last
+  cc = mk()                                                         # ... and with no shift the message is the build's, a
+  cc._cc_sp.cornerAheadAddDeg = 0.0                                 # jump of any size included
+  cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c, cc.pto_b0_last_c = 0, 43, 43, 43
+  for hand in (False, True):
+    assert cc._preturn_off_wire(ok, 0.5, 9.0, 4.0, 4.0, (3, 900, 43), hand, True) == (0.5, 9.0) and cc.pto_c == 0
+    assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), hand, True) == (0.5, 4.3) and cc.pto_c == 0
   cc = mk()                                                         # passive: nothing kept (the governor's reference next)
-  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 3.96, (3, 900, 43), False, False, False) == (0.5, 4.3)
+  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 3.96, (3, 900, 43), False, False) == (0.5, 4.3)
   assert (cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c, cc.pto_gain_cap) == (0, None, None, None)
   cc = mk()                                                         # passive, then the first active frame: the window is
-  cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 5.0, (3, 900, 43), False, False, False)   # the governor's reference (the
-  g, bus = cc._preturn_off_wire(ok, 0.5, 5.0, 4.0, 5.0, (3, 900, 50), False, True, False)   # measured angle it holds
-  assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_bus_last_c) == (0.5, 49, -1, 49)     # after a passive frame)
+  cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 5.0, (3, 900, 43), False, False)   # the governor's reference (the
+  g, bus = cc._preturn_off_wire(ok, 0.5, 5.0, 4.0, 5.0, (3, 900, 50), False, True)   # measured angle it holds
+  assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_bus_last_c) == (0.5, 50, 0, 50)      # after a passive frame): the
+  g, bus = cc._preturn_off_wire(ok, 0.5, 5.0, 4.0, 5.0, (3, 900, 50), False, True)   # build's angle, then the shift
+  assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_bus_last_c) == (0.5, 49, -1, 49)
   cc = mk()                                                         # no governor: the build's message
-  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, None, False, True, False) == (0.5, 4.3)
+  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, None, False, True) == (0.5, 4.3)
   assert (cc.pto_c, cc.pto_bus_last_c) == (0, 43)
-  cc = mk()                                                         # a reference outside the envelope: the build's frame
-  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 30, 43), False, True, False) == (0.5, 4.3)
+  cc = mk()                                                         # the angle sent last beyond the envelope by more than
+  cc.pto_bus_last_c = 60                                            # the window: as near to the build's angle as it goes
+  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 30, 43), False, True) == (0.5, 5.7) and cc.pto_c == 14
   cc = mk()                                                         # no STEERING_ANGLE_2, the window reaches the build's
   cc.pto_bus_last_c = 41                                            # angle: a hand frame, the build's message
-  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, None, (3, 900, 43), False, True, False) == (0.5, 4.3)
+  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, None, (3, 900, 43), False, True) == (0.5, 4.3)
   cc = mk()                                                         # no STEERING_ANGLE_2: a hand (the build's angle)
-  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, None, (3, 900, 43), False, True, False) == (0.0, 4.0)
+  assert cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, None, (3, 900, 43), False, True) == (0.0, 4.0)
   assert cc.pto_c == -3 and cc.pto_lag is True                      # (the window from 3.7 reaches 4.0 at most: gain 0)
 
 
@@ -505,43 +518,43 @@ def test_hand_frame_branches():
   # no shift on the bus: exactly the build's message
   cc = Sim().cc
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = 0, 43, 43
-  assert cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True, False) == (0.6, 4.3)
+  assert cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True) == (0.6, 4.3)
   # a shift toward the wheel (the build's angle 0.2 farther from it) and the build's angle not moving away: the bus
   # stays where it is (no push back against the hand; the build's angle comes to it), full gain
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -2, 41, 43
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True, False)
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True)
   assert (g, ends_on_grid(bus), cc.pto_c, cc.pto_lag) == (0.6, 41, -2, False)
   # the build's angle moved 0.2 away from the wheel this frame: the bus may move as far, and there it is the build's
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -2, 41, 41
-  assert cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True, False) == (0.6, 4.3)
+  assert cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True) == (0.6, 4.3)
   # the build's angle comes toward the wheel past the bus angle: the build's message again
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -2, 41, 43
-  assert cc._preturn_off_wire(ok, 0.6, 4.0, 2.0, 2.0, (3, 900, 43), True, True, False) == (0.6, 4.0)
+  assert cc._preturn_off_wire(ok, 0.6, 4.0, 2.0, 2.0, (3, 900, 43), True, True) == (0.6, 4.0)
   # the window does not reach the build's angle, the bus angle across the wheel from it: the nearest angle between the
   # build's and the wheel (toward the wheel - no push back), full gain
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -26, 17, 43
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True, False)
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True)
   assert (g, ends_on_grid(bus), cc.pto_lag) == (0.6, 20, False)
   # the wheel beyond the build's angle (the driver turns in), the window cannot reach the range: force ratio
   cc = Sim().cc
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -10, 33, 43
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 5.3, 5.3, (1, 900, 43), True, True, False)
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 5.3, 5.3, (1, 900, 43), True, True)
   assert ends_on_grid(bus) == 34 and cc.pto_lag and g == math.floor(0.6 * 1.0 / 1.9 / 0.004 + 1e-6) * 0.004
   cap = g
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 5.3, 5.3, (1, 900, 43), True, True, False)   # climbs back at the 37a cap
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 5.3, 5.3, (1, 900, 43), True, True)   # climbs back at the 37a cap
   assert ends_on_grid(bus) == 35 and g <= cap + P.ACIGAIN_RATE_UP_CAP_V[0] + 1e-9 and g <= 0.6
   # after a lowered frame the build's message is reachable again: its bus angle, the gain only cap + the 37a rise step
   cc = Sim().cc
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c, cc.pto_gain_cap = 0, 43, 43, 0.2
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True, False)
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), True, True)
   up = math.floor((0.2 + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004
   assert ends_on_grid(bus) == 43 and g == up < 0.6 and cc.pto_lag and cc.pto_gain_cap == up
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), False, True, False)   # (a hands-off frame too)
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 2.0, 2.0, (3, 900, 43), False, True)   # (a hands-off frame too)
   assert g == math.floor((up + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004 < 0.6
   # across the wheel in the window: gain 0
   cc = Sim().cc
   cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -10, 33, 43
-  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 3.6, 3.6, (1, 900, 43), True, True, False)
+  g, bus = cc._preturn_off_wire(ok, 0.6, 4.3, 3.6, 3.6, (1, 900, 43), True, True)
   assert ends_on_grid(bus) == 34 and g == 0.0
 
 
@@ -552,7 +565,7 @@ def test_slip_hold_keeps_the_shift_from_growing_toward_the_held_side():
     cc._cc_sp.cornerAheadAddDeg = 1.0
     cc.pto_c, cc.pto_bus_last_c, cc.pto_b_last_c = -4, 39, 43
     cc.slip_hold = side
-    g, bus = cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), False, True, False)
+    g, bus = cc._preturn_off_wire(ok, 0.5, 4.3, 4.0, 4.0, (3, 900, 43), False, True)
     assert (cc.pto_c == -5) == grows and (cc.pto_c == -4) != grows, side
 
 

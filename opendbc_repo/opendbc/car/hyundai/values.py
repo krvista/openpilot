@@ -1023,6 +1023,22 @@ class CarControllerParams:
   # (EPS flag, driver_pressed, >= FAST_RETURN_NM steady) stays instant. 45-65 % of raw >= 60 frames near the lane edge are
   # no hand (3-4 frame wheel-motion spikes). Kill: 0 (or 1) = Phase 156 exactly.
   MDPS_ZERO_COMP_HAND_DEBOUNCE = 5
+  # Phase 184 (report §214): one place for the climb back after a gain cut of either post-step - the zero-offset shift's
+  # (mzc_gain_cap, Phase 156) and the trend catch-up step's (cc_gain_cap, Phase 162), both 0.04 / frame. Both steps and
+  # both climb-backs still run exactly as in the base build (6629c4257b); carcontroller._post_cut_rise only lifts the
+  # message gain that comes out of them, on a frame with no hand by any test of the chain (no EPS flag, no driver_pressed,
+  # raw |torque| below MDPS_ZERO_COMP_HAND_NM / PREFADE_NM / CMD_CATCHUP_SOFT_NM / HARD_NM / FAST_RETURN_NM, i.e. < 60 Nm,
+  # STEERING_ANGLE_2 present) from the POST_STEP_CUT_QUIET_FRAMES-th such frame in a row, while one of the two climb-backs
+  # is engaged, no hold freeze and no rain: toward the gain the two steps received (the controller's gain), at most this
+  # much per frame above the gain sent last frame. Every hand frame - so every strict frame - carries the base build's
+  # message exactly. The two angle steps after it (Phase 183 avoidance add, Phase 182 pre-turn removal) lower the gain on
+  # a hand frame their window cannot clear and climb back at the 37a rise cap: on the same frames (_post_cut_up) that climb
+  # ends at once too, never above the gain they received. Kill: 0.0 = 6629c4257b exactly (with 182 / 183 off).
+  POST_STEP_CUT_RISE = 1.0
+  # Phase 184: frames in a row with no hand by any test before the lift acts (1 = from the first one). A hand that comes
+  # and goes (raw torque around 60 Nm, a re-grab a few frames after a spike) then keeps the base's climb, instead of a
+  # message gain that flips between the base's and the full gain; 3 frames = the gateway's delay to the MDPS (0xCB).
+  POST_STEP_CUT_QUIET_FRAMES = 3
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0
   MDPS_ZERO_FAST_MAX_TQ = 120.0
@@ -1289,15 +1305,18 @@ class CarControllerParams:
   # the bus angle on every frame that is not a hand frame. controlsd is unchanged (it still computes and publishes the
   # add; the 107c firm-up weight and the flags read it as before) and the car controller's chain runs exactly as with
   # the switch off - the Phase 107 / 120 hand-frame cap keyed on the add included - so the step after Phase 172 gets that
-  # build's message: hands-off frames go to its bus angle minus the share of the add its wire still carries ((1 -
-  # ant_wire_w) x add: none on a hand frame, back over ANT_WIRE_RELEASE_FRAMES after it), at no larger step than the
+  # build's message: hands-off frames go to its bus angle minus the share of the add its wire still carries (what Phase
+  # 120's shift really dropped, at most ant_wire_w of the add, is not taken off twice: all of it in a held hand, back over ANT_WIRE_RELEASE_FRAMES after it), at no larger step than the
   # build's own bus angle (or 0.1 deg) and inside the panda window and envelope from the angle really sent last. A hand
   # frame (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM - every strict frame -, no STEERING_ANGLE_2) carries
   # that build's message; where the window cannot reach its angle in one frame, the nearest angle between it and the
   # wheel (gain and gain x |bus - wheel| not above it in both angle frames), else the nearest angle with the gain lowered
   # by the force ratio, climbing back at the 37a rise cap. Rain mode too (after the Phase 151 output stage; a slip hold
   # keeps the shift from changing toward the held side). Not while the factory-LFA follow band binds or without
-  # STEERING_ANGLE_2 (the shift goes back to 0). Telemetry: carStateSP.mdpsZeroBusDeg includes it, mdpsZeroFlags bit 2.
+  # STEERING_ANGLE_2 (the shift goes back to 0). With the avoidance add on the bus (Phase 183) that message includes it, and
+  # a hand frame is judged once, here, on the angle really sent, against the message before both angle steps. The
+  # window is never narrower than the build's own move of the frame, so a governor resync is an ordinary frame. After a cut the gain climbs back to the incoming one at the 37a rate, also while the Phase 148 hold freeze is on
+  # (the incoming gain carries the freeze). Telemetry: carStateSP.mdpsZeroBusDeg includes it, mdpsZeroFlags bit 2.
   # Kill: CORNER_PRETURN_OFF_WIRE = False (= 6629c4257b).
   CORNER_PRETURN_OFF_WIRE      = True
   # Phase 38-3 (route 00000005 seg 18, 91 km/h ALC with the driver pushing 190 Nm, wheel
@@ -1796,6 +1815,44 @@ class CarControllerParams:
   ACCEL_YIELD_CURVE_NM             = 60.0     # raw column torque
   ACCEL_YIELD_CURVE_HAND_FRAMES    = 5
   ACCEL_YIELD_CURVE_QUIET_FRAMES   = 50       # 0.5 s since the last hand frame
+  # Phase 183 (report 213): the Phase 83 avoidance release off the wire, car side. controlsd keeps the release in its request
+  # and publishes what it withholds (CarControlSP.laneAvoidWithheldDeg: the lane terms with the release weight at 1 minus
+  # the lane terms sent, wheel deg). On a frame without a hand the bus angle carries it (q = round(w x add / 0.1 deg),
+  # |add| <= LANE_AVOID_OFF_WIRE_MAX_DEG), so a hands-off car is held by the lane terms as without the release (corner
+  # entries where the release took the plan's corner cut for an avoidance - report 206 / 211). The last step on the bus
+  # angle before Phase 172's: after the zero-offset shift (155 / 156), the trend catch-up (162) and the Phase 176 gain lift,
+  # so everything before it is the build with the switch off and (gain, bus) arriving there IS that build's message.
+  #  - Hand frame (hard: EPS flag, driver_pressed, raw |torque| >= LANE_AVOID_OFF_WIRE_HARD_NM (< FAST_RETURN_NM: every
+  #    strict frame), no STEERING_ANGLE_2; or a held hand): q goes at once into the range that only moves the bus toward
+  #    the wheel in BOTH angle frames (steeringAngleDeg, STEERING_ANGLE_2), never past either (Phase 162's hand range), so
+  #    the incoming gain x |bus - wheel| is not above the incoming message's. Where the panda window cannot get it there
+  #    in that frame the message gain is lowered by the force ratio (0 across the wheel) and climbs back at the 37a rise
+  #    cap - with the pre-turn removal on (Phase 182) once, in that last step, on the angle really sent. So a strict frame never carries more gain or force than the build with the switch off. HOD is not read.
+  #  - Held hand (EPS flag, driver_pressed, raw >= SOFT_NM for SOFT_FRAMES or >= LIGHT_NM for LIGHT_FRAMES in a row): the
+  #    weight w goes to 0 (the whole add comes off at the panda rate: a hand-held avoidance keeps the build's behaviour);
+  #    after QUIET_FRAMES without one, w back to 1 over FADE_IN_FRAMES. A one-frame torque spike in a hands-off curve is a
+  #    hard frame (hand range for that frame) but not a held hand.
+  #  - w = 0 as well (the add comes off at the panda rate): a blinker, the Phase 112 lane-change hold, rain mode, the
+  #    factory-LFA follow band, a rejected echo; a passive frame (no add; it restarts from 0 inside the window). A Phase
+  #    151 slip hold: never further out on the held side.
+  #  - Panda window: the bus stays within the governor's window from this step's bus angle of last frame (STEERING_ANGLE_2
+  #    after a rejected echo). At the lateral-acceleration envelope, where the window holds neither last frame's add nor
+  #    the one asked for, the add shrinks toward 0 only as far as the window needs (never past 0; a drop to 0 in one
+  #    frame would move the bus back by the whole add, beyond the panda's rate window); where the incoming bus itself
+  #    left that window (the build's own resync jump) the add nearest to the window between 0 and last frame's: the bus
+  #    never moves farther in one frame than the incoming one.
+  #  - With the add at 0 the incoming message goes out untouched (after a cut: the climb-back only).
+  # Kill: LANE_AVOID_RELEASE_OFF_WIRE = False (= 6629c4257b's message and controller state; controlsd's field is then
+  # telemetry only. controlsd LANE_AVOID_WITHHELD = False publishes 0 and has the same effect on the car).
+  LANE_AVOID_RELEASE_OFF_WIRE        = True
+  LANE_AVOID_OFF_WIRE_MAX_DEG        = 3.0    # |add| on the bus at most (wheel deg)
+  LANE_AVOID_OFF_WIRE_HARD_NM        = 115.0  # raw column torque: hand range that frame (below FAST_RETURN_NM: every strict frame)
+  LANE_AVOID_OFF_WIRE_SOFT_NM        = 90.0   # raw: a held hand after SOFT_FRAMES in a row
+  LANE_AVOID_OFF_WIRE_SOFT_FRAMES    = 3
+  LANE_AVOID_OFF_WIRE_LIGHT_NM       = 60.0   # raw: a held hand after LIGHT_FRAMES in a row (the Phase 158 / 176 light hand)
+  LANE_AVOID_OFF_WIRE_LIGHT_FRAMES   = 5
+  LANE_AVOID_OFF_WIRE_QUIET_FRAMES   = 30     # 0.3 s without a held hand before the add comes back
+  LANE_AVOID_OFF_WIRE_FADE_IN_FRAMES = 50     # then w 0 -> 1 over 0.5 s
   ANCHOR_HOLD_NM           = 150.0    # driver-torque domain
   ANCHOR_HOLD_LOW_FRAMES   = 10       # 0.1 s below ANCHOR_HOLD_NM ends the hold
   REANCHOR_ARM_NM          = 100.0
@@ -1939,6 +1996,9 @@ class CarControllerParams:
 # and the soft range starts at or below the hard one
 assert CarControllerParams.CMD_CATCHUP_HARD_NM < CarControllerParams.FAST_RETURN_NM
 assert CarControllerParams.CMD_CATCHUP_SOFT_NM <= CarControllerParams.CMD_CATCHUP_HARD_NM
+# Phase 183: every strict hand frame is a hard frame of the avoidance add (the add comes off / the force cap applies)
+assert CarControllerParams.LANE_AVOID_OFF_WIRE_HARD_NM < CarControllerParams.FAST_RETURN_NM
+assert CarControllerParams.LANE_AVOID_OFF_WIRE_LIGHT_NM <= CarControllerParams.LANE_AVOID_OFF_WIRE_SOFT_NM <= CarControllerParams.LANE_AVOID_OFF_WIRE_HARD_NM
 
 
 class HyundaiSafetyFlags(IntFlag):

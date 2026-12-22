@@ -476,6 +476,8 @@ def test_flip_turn_exit_soft_exempt():
 # HOD-blind.
 HOD_STATE_ALLOWED = ("hcf_", "rpf_", "mzc_", "aci_gain_wire", "rain_lim_", "cc_wire_last_c", "cc_bus_last_c", "cc_gain_cap",
                      "txl_", "ay_msg_last",   # (ay_msg_last: Phase 176's record of the message gain sent)
+                     "la_bus_last_c",         # (Phase 183: the avoidance add's record of the bus angle sent)
+                     "pcr_last",              # (Phase 184: the climb-back lift's record of the message gain sent)
                      "pto_")                  # (Phase 182: its record of the bus angle sent and its own climb back)
 
 

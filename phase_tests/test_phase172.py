@@ -44,7 +44,7 @@ ANGLE_FIELDS = ("LKAS_ANGLE_ACTIVE", "ADAS_StrAnglReqVal", "ADAS_ACIAnglTqRedcGa
 P170_REMOVED = ("lfa_handoff", "lfa_handoff_tries", "lfa_handoff_done", "wiper_stale_frames", "parking_cruise_frames")
 _STATE_SKIP = (frozenset(ccmod._P172_TXL) | frozenset(getattr(ccmod, "_P162_CC", ())) | frozenset(P170_REMOVED)
                | frozenset(getattr(ccmod, "_P182_PTO", ())))   # (Phase 182: the step after this one, its own state)
-_STATE_SKIP_PREFIX = ("ay_",)   # Phase 176 (later in the same build; held off in the digest tests)
+_STATE_SKIP_PREFIX = ("ay_", "la_", "pcr_")   # Phase 176 / 183 / 184 (later in the same build; held off in the digest tests)
 
 
 def _state(cc):
@@ -316,12 +316,16 @@ def _kill_digest(pnd):
 
 def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build)
+  monkeypatch.setattr(P, "LANE_AVOID_RELEASE_OFF_WIRE", False)   # Phase 183 (later in the same build)
+  monkeypatch.setattr(P, "POST_STEP_CUT_RISE", 0.0)         # Phase 184 (later): the climb back after a post-step's cut
   assert _kill_digest(panda) == KILL_DIGEST
 
 
 def test_both_kills_are_the_road_build(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "CMD_CATCHUP", False)
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176's own kill test pins it against the road build
+  monkeypatch.setattr(P, "LANE_AVOID_RELEASE_OFF_WIRE", False)   # Phase 183 (its own kill test pins it)
+  monkeypatch.setattr(P, "POST_STEP_CUT_RISE", 0.0)         # Phase 184 (later; its own kill test pins it against 6629c4257b)
   assert _kill_digest(panda) == ROAD_DIGEST
 
 

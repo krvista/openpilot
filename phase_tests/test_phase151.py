@@ -127,8 +127,10 @@ ST_SKIP = set(getattr(ccmod, '_P151_POST', ())) | {'rain_w', 'rain_active', 'wip
                                      'wiper_mode_last', 'gw_relay', 'gw_flags',
                                      'mzc_gain_sent',   # Phase 155: the message gain sent (an output, as aci_gain_wire)
                                      'ay_msg_last',     # Phase 176: the message gain sent last (the lift's rise limit)
+                                     *getattr(ccmod, '_P184_PCR', ()),   # Phase 184: the message gain sent last (its climb), quiet count, lifted flag
                                      *getattr(ccmod, '_P155_MZC', ()),   # Phase 156: the shift's own state (the bus angle sent)
                                      *getattr(ccmod, '_P172_TXL', ()),   # Phase 172: the last bus step's state (the bus angle sent)
+                                     *getattr(ccmod, '_P183_LA', ()),    # Phase 183: the avoidance add's state (the bus angle sent)
                                      *getattr(ccmod, '_P182_PTO', ()),   # Phase 182: a dry-only step's own state (the bus angle sent)
                                      'hcf_low', 'hcf_floor', 'hcf_since', 'hcf_rg', 'hcf_sgn', 'hcf_regrab'}   # (Phase 154 freeze state)
 

@@ -61,6 +61,12 @@ DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_"
               "txl_",
               # Phase 176: the kept accel-yield path's own state (absent before it)
               "ay_",
+              # Phase 183: the avoidance add's own state (constant with LANE_AVOID_RELEASE_OFF_WIRE = False or no
+              # laneAvoidWithheldDeg fed; absent before it). Compare two trees that both have it with the messages.
+              "la_",
+              # Phase 184: the climb-back lift's own state (constant with POST_STEP_CUT_RISE = 0.0; absent before it;
+              # the lifted gain itself is in the 0x110 bytes)
+              "pcr_",
               # Phase 182: the pre-turn removal's own state (constant with CORNER_PRETURN_OFF_WIRE = False; absent before
               # it). Two trees that both have it compare on the messages (the shift is in the 0x110 bytes).
               "pto_")
@@ -68,7 +74,9 @@ DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "
                "_delay_match", "_delay_extra_eff",
                "_ant_pkey",   # holds id() values: differs between two processes of one tree
                # constant at the shipped switches and removed with them in Phase 170 (Phase 155 b feed-forward I_b)
-               "_lcb_ib")
+               "_lcb_ib",
+               # Phase 183: the withheld share of the avoidance release (published only; absent before it)
+               "_lc_wh")
 DROPPED_LAC = ("_fb_integ", "_des_slow", "_fb_err_lp", "_trim_7a6", "direct")
 
 
@@ -182,9 +190,9 @@ class Car:
            mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0, lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2,
            cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True, fault_lfa=0, mads=False,
            cam_frozen=False, press_fade_deg=None, corner_ahead=None, corner_ahead_add_deg=None, slip_hold_side=None,
-           mdps_zero_fast=None, hod_state=None):
+           mdps_zero_fast=None, hod_state=None, lane_avoid_withheld_deg=None):
     """Phase 166: press_fade_deg / corner_ahead / corner_ahead_add_deg / slip_hold_side = CarControlSP.pressFadeDeg /
-    cornerAhead / cornerAheadAddDeg / slipHoldSide, mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
+    cornerAhead / cornerAheadAddDeg / slipHoldSide (Phase 183: lane_avoid_withheld_deg = laneAvoidWithheldDeg), mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
     blocks; a bare number = the target), hod_state = CarState.hod_state. None (the default) leaves the field as it is
     (absent on a fresh Car, which the car controller reads as 0 / no offset / unknown), so the digests are unchanged."""
     cc, structs = self.cc, self.structs
@@ -254,6 +262,8 @@ class Car:
       sp.cornerAheadAddDeg = float(corner_ahead_add_deg)
     if slip_hold_side is not None:
       sp.slipHoldSide = int(slip_hold_side)
+    if lane_avoid_withheld_deg is not None:
+      sp.laneAvoidWithheldDeg = float(lane_avoid_withheld_deg)
     cc.lead_visible = lead_dist is not None
     cc.lead_distance = float(lead_dist) if lead_dist is not None else 0.0
     self.msgs = cc.create_canfd_msgs(bool(lat_active), 0, 0.0, 0.0, False, None, CS, CC)

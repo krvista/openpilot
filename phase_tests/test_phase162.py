@@ -195,7 +195,7 @@ def _kill_trace():
     for m in s.last_msgs:
       h.update(repr((m[0], m[1], sorted(m[2].items()))).encode())
     h.update(repr(sorted((a, v) for a, v in vars(s.cc).items()
-                         if a not in NEW and a not in P170_REMOVED and not a.startswith(('ay_', 'pto_'))
+                         if a not in NEW and a not in P170_REMOVED and not a.startswith(('ay_', 'la_', 'pcr_', 'pto_'))
                          and (v is None or isinstance(v, (bool, int, float, str)))
                          )).encode())
   for sc, b, c in _kill_scenarios():
@@ -205,6 +205,8 @@ def _kill_trace():
 
 def test_kill_is_the_build_before(monkeypatch):
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build; its state ay_* left out)
+  monkeypatch.setattr(P, "LANE_AVOID_RELEASE_OFF_WIRE", False)   # Phase 183 (later in the same build; its state la_* left out)
+  monkeypatch.setattr(P, "POST_STEP_CUT_RISE", 0.0)         # Phase 184 (later; its state pcr_* left out)
   monkeypatch.setattr(P, "CORNER_PRETURN_OFF_WIRE", False)  # Phase 182 (later in the same build; its state pto_* left out)
   assert _kill_trace() == KILL_DIGEST
   # ... and the scenarios of that digest do use the step when it is on

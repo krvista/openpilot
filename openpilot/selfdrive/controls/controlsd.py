@@ -419,6 +419,13 @@ LANE_AVOID_USUAL_S = 10.0
 LANE_AVOID_RECOVER_S = 1.5
 LANE_AVOID_RESET_S = 5.0
 LANE_AVOID_WARMUP_S = 3.0
+# Phase 183 (report 213): the release stays as it is for the request; what it withholds is published for the car
+# controller (CarControlSP.laneAvoidWithheldDeg, wheel degrees, steeringAngleDeg sign): the P / own-offset / fit parts
+# computed again with the release weight at 1, minus the parts sent, through the parts' own low-pass (LANE_CENTER_TAU_S;
+# by linearity = the shadow filters' output minus the real ones, one scalar). The integral is not in it (the release only
+# holds its learning). The car adds it to the bus angle on frames without a hand (values.py
+# LANE_AVOID_RELEASE_OFF_WIRE). Nothing of the request changes. Kill: LANE_AVOID_WITHHELD = False (field 0).
+LANE_AVOID_WITHHELD = True
 # Phase 84 (report 116, consistency audit): the Phase 80b / 82 / 83 states are cleared wherever the older lane-term states
 # already were - lateral off cleared _lc_p/_lc_i/_lc_e but left the fit part (0.1e-3 on the first frame after 5 s off),
 # the usual spot of the road before (lane terms at a quarter for seconds) and the 1 s blend exemption; a lane change
@@ -750,6 +757,25 @@ def _update_lane_integrals(self, integ, frozen, w_i, k_action, e0, seen, wa):
   return updated
 
 
+def _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap):
+  """The capped lane-term parts before their low-pass (Phase 73c P, Phase 77 own offset, Phase 82 fit) at weight w.
+  Phase 183 evaluates them a second time at the release weight 1."""
+  raw_e = 0.0; raw_f = 0.0
+  raw = float(_clip(LANE_CENTER_WEIGHT * w * 2.0 * ((cd_ + LANE_CENTER_BIAS_M) - pd) / dist ** 2, -cap, cap))
+  if not LANE_CENTER_COMPACT or any(LANE_CENTER_KE):   # Phase 77: disabled since Phase 82
+    ke = float(_interp(v, LANE_CENTER_KE_SPEED_MS, LANE_CENTER_KE))
+    raw_e = float(_clip(ke * w * e0, -cap - raw, cap - raw)) if ke > 0.0 else 0.0
+  wf = w * float(_interp(v, LANE_FIT_SPEED_MS, [0.0, 1.0])) if LANE_FIT_GAIN > 0.0 else 0.0
+  if wf > 0.0 and math.isfinite(k_action):                              # Phase 82: fit to the lane near the car
+    ft = mf.lane_fit(float(_clip(v * LANE_FIT_RANGE_S, LANE_FIT_RANGE_M[0], LANE_FIT_RANGE_M[1])))
+    if ft is not None:
+      _, psi_l, k_l = ft
+      lf = max(v * LANE_FIT_T_S, 10.0)
+      fit = 1.432 * e0 / lf ** 2 + 1.653 * (psi_l - LANE_FIT_ARM_M * k_l) / lf + k_l
+      raw_f = float(_clip(LANE_FIT_GAIN * wf * (fit - k_action), -cap - raw - raw_e, cap - raw - raw_e))
+  return raw, raw_e, raw_f
+
+
 def _lane_filters(self, raw, raw_e, raw_f):
   """Filter the capped P + F command together. Keep F for diagnostics and separate Phase 84 resets."""
   primary = getattr(self, "_lc_p", 0.0)
@@ -920,6 +946,7 @@ class Controls(ControlsExt):
     integ = getattr(self, "_lc_i", 0.0)
     w = 0.0; raw = 0.0; e0 = 0.0; raw_e = 0.0
     raw_f = 0.0
+    w_pre = 0.0; wh_in = 0.0   # Phase 183
     usual = getattr(self, "_lc_usual", None); wa = getattr(self, "_lc_wa", 1.0); seen = False; w_i = 0.0
     n_us = getattr(self, "_lc_usual_n", 0)
     rw, rs = _lane_rain_fade(self, mf.lane_min_p)
@@ -954,24 +981,17 @@ class Controls(ControlsExt):
               usual += max(a_us, 1.0 / (n_us + 1.0)) * (off - usual)
               n_us = min(n_us + 1, 10 ** 6)
             seen = True
+            w_pre = w                                                             # (Phase 183: the weight at 1)
             w *= wa
             w_i = w if wa >= 0.5 else 0.0                                          # mostly released: the integral is held
           else:
             w_i = w
           cap = LANE_CENTER_ACC / v ** 2
-          raw = float(_clip(LANE_CENTER_WEIGHT * w * 2.0 * ((cd_ + LANE_CENTER_BIAS_M) - pd) / dist ** 2, -cap, cap))
           e0 = c0 + LANE_CENTER_BIAS_M
-          if not LANE_CENTER_COMPACT or any(LANE_CENTER_KE):   # Phase 77: disabled since Phase 82
-            ke = float(_interp(v, LANE_CENTER_KE_SPEED_MS, LANE_CENTER_KE))
-            raw_e = float(_clip(ke * w * e0, -cap - raw, cap - raw)) if ke > 0.0 else 0.0
-          wf = w * float(_interp(v, LANE_FIT_SPEED_MS, [0.0, 1.0])) if LANE_FIT_GAIN > 0.0 else 0.0
-          if wf > 0.0 and math.isfinite(k_action):                              # Phase 82: fit to the lane near the car
-            ft = mf.lane_fit(float(_clip(v * LANE_FIT_RANGE_S, LANE_FIT_RANGE_M[0], LANE_FIT_RANGE_M[1])))
-            if ft is not None:
-              _, psi_l, k_l = ft
-              lf = max(v * LANE_FIT_T_S, 10.0)
-              fit = 1.432 * e0 / lf ** 2 + 1.653 * (psi_l - LANE_FIT_ARM_M * k_l) / lf + k_l
-              raw_f = float(_clip(LANE_FIT_GAIN * wf * (fit - k_action), -cap - raw - raw_e, cap - raw - raw_e))
+          raw, raw_e, raw_f = _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap)
+          if LANE_AVOID_WITHHELD and w < w_pre:                                  # Phase 183: the release's share
+            r1, re1, rf1 = _lane_raw_parts(mf, v, w_pre, cd_, pd, dist, e0, k_action, cap)
+            wh_in = (r1 + re1 + rf1) - (raw + raw_e + raw_f)
     wa_i = wa   # the learned integral uses the raw release weight, the hand reference uses the recovered one
     # Phase 83 bookkeeping: no usable lane for LANE_AVOID_RESET_S forgets the usual spot (another road)
     gap = 0 if seen else getattr(self, "_lc_avoid_gap", 0) + 1
@@ -989,6 +1009,13 @@ class Controls(ControlsExt):
       self._lcb_ih = 0.0
     if not filters_ok or not math.isfinite(integ):
       primary = integ = pe = pf = 0.0
+    if LANE_AVOID_WITHHELD:   # Phase 183: the parts' low-pass on the withheld share (reset with them)
+      wh = getattr(self, "_lc_wh", 0.0)
+      wh += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (wh_in - wh)
+      if not filters_ok or not math.isfinite(integ) or not math.isfinite(wh):
+        wh = 0.0
+      self._lc_wh = wh
+      self._lc_wh_out = os_g * wh if os_g < 1.0 else wh
     self._lc_p = primary - pf if LANE_CENTER_COMPACT else primary
     self._lc_i, self._lc_e, self._lc_f = integ, pe, pf
     integ = _lcb_bias(self, integ)
@@ -1330,9 +1357,16 @@ class Controls(ControlsExt):
           _nf_ramp = _clip((MODEL_NONFINITE_RAMP_END_S - self._model_nonfinite_frames * DT_CTRL) /
                            (MODEL_NONFINITE_RAMP_END_S - MODEL_NONFINITE_HOLD_S), 0.0, 1.0)
           self._ant_add_deg = float(getattr(self, '_ant_add_deg', 0.0)) * float(_nf_ramp)
+          if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share follows the same ramp
+            self._lc_wh_deg = float(getattr(self, '_lc_wh_deg', 0.0)) * float(_nf_ramp)
       else:
         k_act = new_desired_curvature
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
+        if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share in wheel degrees (as the Phase 107 add)
+          whk = float(getattr(self, "_lc_wh_out", 0.0))
+          wd = (math.degrees(float(self.VM.get_steer_from_curvature(-whk, max(float(CS.vEgo), 1.0), 0.0)))
+                if (whk != 0.0 and math.isfinite(whk) and math.isfinite(float(CS.vEgo))) else 0.0)
+          self._lc_wh_deg = wd if math.isfinite(wd) else 0.0
         el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
         if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
           el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
@@ -1367,6 +1401,8 @@ class Controls(ControlsExt):
       self._entry_lead_lp = 0.0
       self._entry_lead_wo = 0.0
       self._ant_lp1 = self._ant_lp2 = self._ant_firm = self._ant_add_deg = 0.0   # Phase 107
+      if LANE_AVOID_WITHHELD:
+        self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
 
     # Model uncertainty damping: when the model is unsure about lane position
     # (e.g. lead car occluding lane lines, ambiguous lane split), blend toward

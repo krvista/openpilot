@@ -274,6 +274,9 @@ class ControlsExt(ModelStateBase):
     except (TypeError, ValueError):
       sh = 0
     CC_SP.slipHoldSide = sh if sh in (-1, 1) else 0
+    # Phase 183: the lane terms the Phase 83 release withholds from the request, wheel degrees (controlsd LANE_AVOID_WITHHELD)
+    wh = float(getattr(self, '_lc_wh_deg', 0.0) or 0.0)
+    CC_SP.laneAvoidWithheldDeg = min(max(wh, -5.0), 5.0) if math.isfinite(wh) else 0.0
 
     return CC_SP
 

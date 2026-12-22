@@ -421,6 +421,11 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # wheel-angle curvature), steeringAngleDeg sign: +1 / -1, 0 = none (default: old logs, replay). The car controller
   # acts on it only in rain mode: the wire does not move further out on that side (values.py RAIN_SLIP_HOLD).
   slipHoldSide @13 :Int8;
+  # i6n Phase 183: what the Phase 83 avoidance release withholds from the request (the lane terms with the release weight
+  # at 1 minus the lane terms sent; controlsd), wheel degrees (steeringAngleDeg sign). The request keeps the release; the
+  # car controller adds this to the bus angle only on frames without a hand (values.py LANE_AVOID_RELEASE_OFF_WIRE).
+  # 0.0 = none (default: old logs, replay).
+  laneAvoidWithheldDeg @14 :Float32;
 
   struct Param {
     key @0 :Text;
@@ -554,12 +559,12 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # in from 0, under a hand, or with the compensation off). (controlsd's widened integral range, switched off and removed in
   # Phase 170, followed this, not the target.)
   # Phase 162: bus angle - wire in total, i.e. plus the trend catch-up step (cc_q / 10: -0.1 / 0 / +0.1).
-  # Phase 182: plus the corner pre-turn add taken off the bus angle (pto_c / 10).
+  # Phase 182 / 183: plus the corner pre-turn add taken off the bus angle (pto_c / 10) and the avoidance add (la_q / 10).
   mdpsZeroBusDeg @22 :Float32;
   # i6n Phase 155 review r2: the wire shift's telemetry (moved out of steerGuardFlags, whose bits 5-7 Phase 151 uses;
   # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),
   # mirrored by card.py. Telemetry only: nothing reads it. Phase 182: bit 2 the corner pre-turn add is off the bus angle
-  # this frame (the bus angle is not the one the build without Phase 182 sends).
+  # this frame (the last step moved the bus angle). Phase 183: bit 3 the avoidance release's withheld share is on it.
   mdpsZeroFlags @23 :UInt8;
 }
 

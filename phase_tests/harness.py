@@ -124,11 +124,11 @@ class Sim:
            wiper=False, wiper_stale=False, wiper_mode=None, blinker_right=False, cc_blinker_left=False, cc_blinker_right=False, cc_lc_active=False, mdps_angle_2=None, tx_rejected=False, mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0,
            lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2, cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True,
            fault_lfa=0, press_fade_deg=None, corner_ahead=None, corner_ahead_add_deg=None, slip_hold_side=None,
-           mdps_zero_fast=None):
+           mdps_zero_fast=None, lane_avoid_withheld_deg=None):
     """Run one 100 Hz control frame through the real create_canfd_msgs.
 
     Phase 166: press_fade_deg / corner_ahead / corner_ahead_add_deg / slip_hold_side = CarControlSP.pressFadeDeg /
-    cornerAhead / cornerAheadAddDeg / slipHoldSide, mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
+    cornerAhead / cornerAheadAddDeg / slipHoldSide (Phase 183: lane_avoid_withheld_deg = laneAvoidWithheldDeg), mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
     blocks; a bare number = the target). None (the default) leaves the field as it is, so tests that set
     sim.cc._cc_sp.<field> themselves keep working and every existing digest is unchanged."""
     cc = self.cc
@@ -204,6 +204,8 @@ class Sim:
       cc._cc_sp.cornerAheadAddDeg = float(corner_ahead_add_deg)
     if slip_hold_side is not None:
       cc._cc_sp.slipHoldSide = int(slip_hold_side)
+    if lane_avoid_withheld_deg is not None:            # Phase 183
+      cc._cc_sp.laneAvoidWithheldDeg = float(lane_avoid_withheld_deg)
 
     # lead data (LeadDataCarController outputs)
     cc.lead_visible = lead_dist is not None

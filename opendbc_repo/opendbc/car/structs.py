@@ -153,6 +153,7 @@ class CarControlSP:
   cornerAheadAddDeg: float = auto_field()        # Phase 107: anticipation add in the request, wheel deg (default 0.0)
   pressFadeDeg: float = auto_field()             # Phase 106: wire may move this far off the request toward the wheel (0 = none)
   slipHoldSide: int = auto_field()               # Phase 151: slip guard's held side (+1 / -1 wheel-angle sign, 0 = none)
+  laneAvoidWithheldDeg: float = auto_field()     # Phase 183: lane terms withheld by the Phase 83 release, wheel deg (0 = none)
 
   @auto_dataclass
   class Param:

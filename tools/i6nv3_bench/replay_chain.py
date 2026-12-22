@@ -6,9 +6,10 @@ CarController (the e184 Car harness, the inputs of replay_cc.py), 100 Hz, open l
 card.py and controlsd hand each other is carried both ways:
   car -> controlsd   carStateSP.handFlags (with the HOD bit), steerGuardFlags, rainWeight, mdpsZeroFastDeg / CompDeg /
                      BusDeg, and the logged yaw rate as liveLocationKalman (the slip guard's input)
-  controlsd -> car   the command, and CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg / slipHoldSide as
-                     controlsd_ext.state_control_ext fills them (--no-carry drops the four fields, which is what the
-                     earlier chain replay did: controlsd computed the press fade and the car never saw it)
+  controlsd -> car   the command, and CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg / slipHoldSide (and
+                     Phase 183's laneAvoidWithheldDeg, column wh) as controlsd_ext.state_control_ext fills them
+                     (--no-carry drops the fields, which is what the earlier chain replay did: controlsd computed the
+                     press fade and the car never saw it)
 Per tick: crc = crc32 of CarControl, the lateral log, the curvature state and the four fields; ccrc / sth = the car
 controller's message CRC and state hash (replay_cc.py); dt = state_control time (ns); cmd, lat, fade, corner, add, slip.
 
@@ -46,6 +47,13 @@ def ccsp_fields(s):
           min(max(ad, -5.0), 5.0) if math.isfinite(ad) else 0.0, sh if sh in (-1, 1) else 0)
 
 
+def ccsp_withheld(s):
+  """Phase 183: CarControlSP.laneAvoidWithheldDeg of a Controls object, as controlsd_ext.state_control_ext publishes it
+  (kept out of ccsp_fields and the tick CRC, so the controlsd CRC compares with trees from before the field)."""
+  wh = float(getattr(s, "_lc_wh_deg", 0.0) or 0.0)
+  return min(max(wh, -5.0), 5.0) if math.isfinite(wh) else 0.0
+
+
 def run(route_npz, win=None, carry=True, mdps_zero="none"):
   e = rc.load_e184()
   R = rc.Route(route_npz)
@@ -66,7 +74,7 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
   L = n1 - n0
   out = dict(crc=np.zeros(L, np.uint32), ccrc=np.zeros(L, np.uint32), sth=np.zeros(L, np.uint32), dt=np.zeros(L, np.uint32),
              cmd=np.zeros(L), lat=np.zeros(L, np.int8), fade=np.zeros(L, np.float32), corner=np.zeros(L, np.float32),
-             add=np.zeros(L, np.float32), slip=np.zeros(L, np.int8), idx=np.arange(n0, n1))
+             add=np.zeros(L, np.float32), slip=np.zeros(L, np.int8), wh=np.zeros(L, np.float32), idx=np.arange(n0, n1))
   model, mi, hod = None, 0, -1
   for k in range(n0, n1):
     j = k - n0
@@ -114,8 +122,10 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
     out["cmd"][j] = cmd; out["lat"][j] = kw["lat_active"]
     out["fade"][j], out["corner"][j], out["add"][j], out["slip"][j] = f4
     x = dict(kw, cmd=cmd if math.isfinite(cmd) else kw["wheel"], wiper_mode=wm, hod_state=hod_k)
+    out["wh"][j] = wh = ccsp_withheld(s)
     if carry:
       x.update(press_fade_deg=f4[0], corner_ahead=f4[1], corner_ahead_add_deg=f4[2], slip_hold_side=f4[3])
+      x["lane_avoid_withheld_deg"] = wh   # Phase 183
     if mz is not None:
       x["mdps_zero_fast"] = mz[k]
     car.step(**x)

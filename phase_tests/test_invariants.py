@@ -269,6 +269,8 @@ def run(sc, pnd=None, wheel=None, state=False):
       cc._cc_sp.slipHoldSide = 0 if warm else L["hold"][j]
       cc._cc_sp.pressFadeDeg = 0.0 if warm else L["fade"][j]
       cc._cc_sp.cornerAheadAddDeg = 0.0 if warm else L["add"][j]
+      if "wh" in L:   # Phase 183: the avoidance release's withheld share, where a scenario carries one (test_phase183)
+        cc._cc_sp.laneAvoidWithheldDeg = 0.0 if warm else L["wh"][j]
       _X[0] = x = {"hod_state": -1 if warm else L["hod"][j]}
       if L["c_on"][j] and not warm:
         x["mdps_zero_fast"] = (L["c"][j], L["c"][j], 30)
