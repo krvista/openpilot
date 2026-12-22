@@ -1865,6 +1865,14 @@ class CarControllerParams:
   LANE_AVOID_OFF_WIRE_STEPS          = 1      # 0.1 deg per frame (10 deg/s) at most, on and off
   LANE_AVOID_OFF_WIRE_PLAY           = 1      # 0.1 deg steps of play on incoming angle + add (0: none)
   LANE_AVOID_OFF_WIRE_AHEAD          = 3      # 0.1 deg steps the add may stand beyond the wheel without a hand (1000: no limit)
+  # Phase 191 (report 222): without a hand an add that turns the wheel less falls one step every FALL_FRAMES frames (3.3 deg/s;
+  # one that turns it more, after an S-bend has changed side, still leaves at the step limit): rain mode, a blinker
+  # or lost lane lines took up to 2.5 deg off within 0.25 s, a wheel movement the build without the add does not have. And a
+  # hand that pushes the way the add points keeps the add, inside the hand range: taking it off turned the bus against a
+  # driver who nudges to the outside of a curve (force over 0.5 s 1.07 against 0.60 without the add). 1 / False: Phase 190.
+  LANE_AVOID_OFF_WIRE_FALL_FRAMES    = 3
+  LANE_AVOID_OFF_WIRE_FALL_MIN       = 3      # 0.1 deg steps still to go before the slow fall applies
+  LANE_AVOID_OFF_WIRE_KEEP_WITH_HAND = True
   LANE_AVOID_RELEASE_OFF_WIRE        = True
   LANE_AVOID_OFF_WIRE_MAX_DEG        = 3.0    # |add| on the bus at most (wheel deg)
   LANE_AVOID_OFF_WIRE_HARD_NM        = 115.0  # raw column torque: hand range that frame (below FAST_RETURN_NM: every strict frame)

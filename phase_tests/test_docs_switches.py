@@ -29,7 +29,7 @@ CODE_FILES = ("opendbc_repo/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc", "o
               "openpilot/sunnypilot/models/tuned_alert.py", "openpilot/system/ubloxd/pigeond.py",
               "openpilot/common/hardware/comma/hardware.py", "openpilot/system/manager/manager.py",
               "openpilot/selfdrive/pandad/pandad.cc", "openpilot/sunnypilot/mads/mads.py",
-              "openpilot/selfdrive/pandad/panda_safety.cc")
+              "openpilot/selfdrive/pandad/panda_safety.cc", "openpilot/selfdrive/locationd/lagd.py")
 
 # names the document uses that are not identifiers in the code: the two road-simulator gate rows of section 10
 # (roadsim_cal presets CAL_HI_G1 / CAL_SMALL_G1 with the step input)

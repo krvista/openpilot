@@ -8,6 +8,7 @@ from functools import partial
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.vehicle_model import VehicleModel
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
@@ -77,6 +78,13 @@ LAGD_PRESS_FREE_S = MOVING_WINDOW_SEC
 LAGD_SOLO_SEED_S = 0.32
 LAGD_SOLO_PUBLISH_MAX_S = 0.50
 LAGD_MODE_SPLIT_S = 0.50
+# i6n Phase 191 (report 222): the hands-off bus angle is no longer the request - the corner pre-turn add is in the request and
+# off the bus (Phase 182), the lane shares are on the bus and not in the request (183 / 189). Correlating the request with the
+# yaw rate then reads a longer delay (closed loop: 0.32 -> 0.42 s). The estimator takes the curvature the bus carried: the
+# request minus the steps on the bus (carStateSP.mdpsZeroBusDeg without the zero-offset shift, mdpsZeroCompDeg, which
+# moves the bus to where the MDPS reads the request). Kill: LAGD_BUS_STEPS = False (the request alone, as before).
+LAGD_BUS_STEPS = True
+LAGD_BUS_STEPS_FRESH_S = 0.5
 GW_LFA_ACTIVE = 1 << 2             # carStateSP.gatewayFlags bit (opendbc hyundai carcontroller.py GW_LFA_ACTIVE)
 CCNC_PROFILE_KW = dict(min_vego=60.0 * CV.KPH_TO_MS, min_ncc=0.9, min_confidence=0.5, min_recovery_buffer_sec=1.0,
                        min_press_sec=0.5, initial_lag_seed=LAGD_SOLO_SEED_S, max_lag=MAX_LAG, press_free_sec=LAGD_PRESS_FREE_S,
@@ -260,6 +268,12 @@ class LateralLagEstimator:
     self.steering_saturated = False
     self.desired_curvature = 0.0
     self.v_ego = 0.0
+    self.bus_step_deg = 0.0   # i6n Phase 191: the steps on the bus angle (deg, + = left) and when they were read
+    self.bus_step_t = -1e9
+    try:
+      self.VM = VehicleModel(CP)
+    except Exception:   # (a CarParams without the vehicle model's fields: no correction)
+      self.VM = None
     self.yaw_rate = 0.0
     self.yaw_rate_std = 0.0
     self.pose_valid = False
@@ -321,6 +335,8 @@ class LateralLagEstimator:
       self.lat_active = msg.latActive
     elif which == "carStateSP":   # i6n Phase 72
       self.factory_lfa_active = bool(int(getattr(msg, "gatewayFlags", 0)) & GW_LFA_ACTIVE)
+      off = float(getattr(msg, "mdpsZeroBusDeg", 0.0)) - float(getattr(msg, "mdpsZeroCompDeg", 0.0))   # i6n Phase 191
+      self.bus_step_deg, self.bus_step_t = (off if np.isfinite(off) else 0.0), t
     elif which == "carState":
       if msg.steeringPressed:
         self.last_press_raw_t = t
@@ -358,7 +374,12 @@ class LateralLagEstimator:
     return self.points.num_okay >= int(self.okay_window_sec / self.dt)
 
   def update_points(self):
-    la_desired = self.desired_curvature * self.v_ego * self.v_ego
+    k_des = self.desired_curvature
+    if (LAGD_BUS_STEPS and self.VM is not None and self.bus_step_deg != 0.0 and self.t - self.bus_step_t < LAGD_BUS_STEPS_FRESH_S
+        and np.isfinite(self.v_ego)):
+      # (curvature + = right, wheel angle + = left)
+      k_des -= float(self.VM.calc_curvature(np.radians(self.bus_step_deg), max(self.v_ego, 1.0), 0.0))
+    la_desired = k_des * self.v_ego * self.v_ego
     la_actual_pose = self.yaw_rate * self.v_ego
 
     fast = self.v_ego > self.min_vego

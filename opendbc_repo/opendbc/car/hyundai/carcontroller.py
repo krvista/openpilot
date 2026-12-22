@@ -2263,6 +2263,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _sh = int(getattr(self, 'slip_hold', 0) or 0)
     if _sh and (want - q0) * _sh > 0:
       want = q0                                # Phase 151 slip hold: no outward motion on the held side
+    want_all = want                            # (Phase 191: where the add is to go, before the play and the step limit)
     b_c = int(round(bus_tx * 10.0))
     h_lo, h_hi = self._cc_hand_range(b_c, wheel, s2, s2_ok)
     if hand:
@@ -2277,6 +2278,20 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         less = want - int(math.copysign(min(P.LANE_AVOID_OFF_WIRE_PLAY, abs(want)), want))
         want = int(_clip(self.la_bus_last_c - b_c, min(less, want), max(less, want)))
       want = int(_clip(want, q0 - P.LANE_AVOID_OFF_WIRE_STEPS, q0 + P.LANE_AVOID_OFF_WIRE_STEPS))   # and no faster than this
+    if gentle and not rejected and q0 and want * q0 >= 0 and abs(want) < abs(q0):   # Phase 191: the add is being taken off
+      if hand:
+        # a hand that pushes the way the add points keeps it (the hand range below still applies): taking it off would turn
+        # the bus against that hand
+        # (under a blinker / lane-change hold / rain / LFA band it still goes, at the slow rate)
+        if (P.LANE_AVOID_OFF_WIRE_KEEP_WITH_HAND and float(getattr(CS.out, 'steeringTorque', 0.0) or 0.0) * q0 > 0.0
+            and (not gated or self.frame % max(P.LANE_AVOID_OFF_WIRE_FALL_FRAMES, 1))):
+          want = q0
+      elif (q0 * b_c < 0 and (want_all * q0 <= 0 or abs(q0) - abs(want_all) >= P.LANE_AVOID_OFF_WIRE_FALL_MIN)
+            and self.frame % max(P.LANE_AVOID_OFF_WIRE_FALL_FRAMES, 1)):
+        # without a hand an add that is being taken off (FALL_MIN steps or more to go: rain, blinker, lost lines) falls one
+        # step every FALL_FRAMES frames - while it turns the wheel less; one that turns it more (the bend has changed side)
+        # leaves at the step limit, and the add's own small changes are followed as before
+        want = q0
     if hand or gentle:
       want = int(_clip(want, f_lo, f_hi))      # (the two ranges above go first, whatever the play and the step limit want)
     ref = self.la_bus_last_c                   # the angle sent last frame (after a passive frame: its STEERING_ANGLE_2)

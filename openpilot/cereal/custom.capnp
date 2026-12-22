@@ -421,9 +421,12 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # wheel-angle curvature), steeringAngleDeg sign: +1 / -1, 0 = none (default: old logs, replay). The car controller
   # acts on it only in rain mode: the wire does not move further out on that side (values.py RAIN_SLIP_HOLD).
   slipHoldSide @13 :Int8;
-  # i6n Phase 183: what the Phase 83 avoidance release withholds from the request (the lane terms with the release weight
-  # at 1 minus the lane terms sent; controlsd), wheel degrees (steeringAngleDeg sign). The request keeps the release; the
-  # car controller adds this to the bus angle only on frames without a hand (values.py LANE_AVOID_RELEASE_OFF_WIRE).
+  # i6n Phase 183 / 186 / 189: the lane share for the hands-off bus angle, wheel degrees (steeringAngleDeg sign), the sum
+  # of two parts (controlsd): what the Phase 83 avoidance release withholds from the request (the lane terms with the
+  # release weight at 1 minus the lane terms sent), only in a curve and toward its outside (Phase 186); and the inner
+  # margin share (Phase 189: less turning into a curve whose planned line comes too close to the inner lane line). Neither
+  # is in the request. The car controller adds it to the bus angle only on frames without a hand (values.py
+  # LANE_AVOID_RELEASE_OFF_WIRE, LANE_AVOID_OFF_WIRE_*); what is on the bus: carStateSP.mdpsZeroBusDeg, mdpsZeroFlags bit 3.
   # 0.0 = none (default: old logs, replay).
   laneAvoidWithheldDeg @14 :Float32;
 

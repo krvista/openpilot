@@ -54,6 +54,7 @@ def sw():
   P.LANE_AVOID_RELEASE_OFF_WIRE = True
   P.LANE_AVOID_OFF_WIRE_PLAY = 0           # (Phase 190: the play on request + share and the limit against the wheel, which
   P.LANE_AVOID_OFF_WIRE_AHEAD = 1000       # stands still in these tests: test_phase190.py)
+  P.LANE_AVOID_OFF_WIRE_FALL_FRAMES, P.LANE_AVOID_OFF_WIRE_KEEP_WITH_HAND = 1, False   # (Phase 191: test_phase191.py)
   yield
   for k, v in saved.items():
     setattr(cd, k, v)

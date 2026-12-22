@@ -488,6 +488,12 @@ LANE_AVOID_WITHHELD_TAU_S = [0.1, 0.3]
 # cut it: in an S of two bends of about the same size noise picks the larger one, and the share would switch on and off)
 LANE_AVOID_WITHHELD_WAIT_S = 0.5
 LANE_AVOID_WITHHELD_WAIT_G = 0.1
+# Phase 191 (report 222): where the lane reads wider than this at the car (a merge lane that has joined, a lane that opens)
+# the withheld share pulled the hands-off car toward the new lane centre, up to the 3 deg cap - the pull the release holds
+# back for exactly that reason. The share is gated off there as by a blinker, and comes back only below WIDTH_M - HYST_M.
+# 1000: Phase 186.
+LANE_AVOID_WITHHELD_WIDTH_M = 4.0
+LANE_AVOID_WITHHELD_WIDTH_HYST_M = 0.3
 # Phase 189 (report 220): INNER MARGIN SHARE - in curves the model plans a line inside of the lane centre and the lane terms
 # hold only part of it back (most of the hands-off entries left closer than 0.30 m to the inner line, report 218; below 45
 # km/h they fade out as well). Where the plan's distance car side - inner line LANE_INNER_T_S ahead falls short of the
@@ -1124,8 +1130,10 @@ class Controls(ControlsExt):
     v, kn, kp = max(float(CS.vEgo), 1.0), float(self.curvature), mf.k_ahead if usable else None      # curvature + = right
     past = getattr(self, "_lc_whn_past", None)                # the share as published over the last LANE_INNER_DELAY_S
     if past is None or kp is None or not math.isfinite(v + kn + k_req + self._lc_whn + self._lc_whn_y + sum(past)):
-      n = int(round(LANE_INNER_DELAY_S / DT_CTRL))
-      self._lc_whn_past, self._lc_whn_d = deque([0.0] * n, maxlen=n), []
+      if past is None or self._lc_whn != 0.0 or self._lc_whn_y != 0.0 or any(past) or not math.isfinite(sum(past)):
+        n = int(round(LANE_INNER_DELAY_S / DT_CTRL))      # (not rebuilt on every frame of a press / blinker / lane change)
+        self._lc_whn_past = deque([0.0] * n, maxlen=n)
+      self._lc_whn_d = []
       self._lc_whn_y = self._lc_whn = 0.0; self._lc_whn_side = 0
       return 0.0
     past.append(self._lc_whn * (getattr(self, "_lc_whn_g", 1.0) if LANE_AVOID_WITHHELD_CURVE else 1.0))
@@ -1525,7 +1533,14 @@ class Controls(ControlsExt):
         if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share in wheel degrees (as the Phase 107 add)
           whk = float(getattr(self, "_lc_wh_out", 0.0))
           free = mf.lane_change_state == LaneChangeState.off and not (CS.leftBlinker or CS.rightBlinker)
-          self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, free)
+          wide = False
+          if LANE_AVOID_WITHHELD_WIDTH_M < 100.0:   # Phase 191: not in a lane that reads wider than this at the car
+            wide = getattr(self, "_lc_wh_wide", False)
+            lanes = mf.lane_preview(0.0)
+            if lanes is not None:   # (back on only HYST_M below it: a width that hovers at the limit switched the share on and off)
+              wide = not lanes[3] <= LANE_AVOID_WITHHELD_WIDTH_M - (LANE_AVOID_WITHHELD_WIDTH_HYST_M if wide else 0.0)
+            self._lc_wh_wide = wide
+          self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, free and not wide)
           if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
             whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
             self._lc_wh_deg += self._lane_share_deg(mf, CS, self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok), free, "_lc_whn")
@@ -1567,6 +1582,7 @@ class Controls(ControlsExt):
         self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
         if LANE_AVOID_WITHHELD_CURVE:
           self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
+          self._lc_wh_wide = False   # Phase 191
         if LANE_INNER_SHARE:   # Phase 189
           self._lc_whn = self._lc_whn_y = self._lc_whn_g = self._lc_whn_cut = 0.0
           self._lc_whn_past, self._lc_whn_d = None, []
