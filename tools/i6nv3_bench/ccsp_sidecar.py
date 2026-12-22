@@ -1,9 +1,9 @@
 """Phase 166: the route_extract v18 carControlSP columns for an npz that was extracted before v18.
 
 cc_fade / cc_corner / cc_corner_add / cc_slip (carControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg /
-slipHoldSide; v20: cc_avoid_wh = laneAvoidWithheldDeg, 0 in logs without the field) on the grid of an existing route npz, read from the route's rlogs - all of them or any subset of segments
-(a window), in any order. cc_ok marks the frames the given segments cover; the others read 0. The result is what
-replay_cc.py --feed takes.
+slipHoldSide; v20: cc_avoid_wh = laneAvoidWithheldDeg, 0 in logs without the field) on the grid of an existing route
+npz, read from the route's rlogs - all of them or any subset of segments (a window), in any order. cc_ok marks the
+frames the given segments cover; the others read 0. The result is what replay_cc.py --feed takes.
 
 The npz grid is log time minus the time of the route's first message, which a subset of segments does not contain. It is
 recovered from the carState times of the first segment read: the intervals between consecutive carState messages are a

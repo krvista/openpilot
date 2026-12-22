@@ -277,6 +277,22 @@ def test_avoidance_pull_back_has_the_side_and_the_size():
   assert r["inward"] > 8.0 and r["outward"] < r["inward"] / 4
 
 
+def test_a_line_the_camera_does_not_read_is_not_a_move():
+  # an unread line is 0.0 in the archive: half a lane of false move, and the wrong side, if the row were used
+  for rows in (slice(1300, 1340), slice(790, 830)):                       # inside the avoidance / at its reference row
+    d, mv = _avoid(+0.8, 0.4)
+    d["fcam_l"][rows] = 0.0
+    d["fcam_ql"][rows] = 0
+    (r,), _ = f.avoidances(d, mv)
+    assert r["moved"] == pytest.approx(40.0) and r["against"] > 8.0
+  d, mv = _avoid(+0.8, 0.4)                                               # ... nor one that jumps to the next lane's line
+  d["fcam_l"][1300:1340] = 1.2
+  assert f.avoidances(d, mv)[0][0]["moved"] == pytest.approx(40.0)
+  d["fcam_ql"][900:1400] = 0                                              # no lines for the most part: no move is claimed
+  (r,), _ = f.avoidances(d, mv)
+  assert math.isnan(r["moved"]) and r["against"] == 0.0
+
+
 def test_avoidance_with_a_hand_or_a_blinker_is_not_judged():
   d, mv = _avoid(+0.8, 0.4)
   d["tq_s"][1000:1400] = 150.0
@@ -325,6 +341,72 @@ def test_main_runs_the_whole_check(tmp_path, capsys, grabbed):
   assert "no cc_avoid_wh column" in capsys.readouterr().out
   with pytest.raises(SystemExit):
     f.main(["p182", path, "--replay"])
+
+
+def test_no_data_is_said_and_not_printed_as_zero(tmp_path, capsys, grabbed):
+  _, d, res = grabbed
+  # no STEERING_ANGLE_2, no hand, no 0x110 to compare with
+  s = f.p182_drive(dict(d, mdps_ang=np.full(3000, np.nan)), dict(res, strict=np.zeros_like(res["strict"])))
+  f.print_p182("x", s)
+  t = capsys.readouterr().out
+  assert "force on S2: no data" in t and "force on SAS: no data" in t and "nothing was tested" in t
+  s = f.p182_drive({k: v for k, v in d.items() if not k.startswith("tx_step") and k != "tx_reject"}, res)
+  f.print_p182("x", s)
+  t = capsys.readouterr().out
+  assert "force on S2 (100 frames)" in t and "no frame to compare with the 0x110 really sent" in t and "3. blocked frames: no data" in t
+  assert "has no tx_reject" in t
+  # openpilot never steered
+  n = len(d["T"])
+  f.print_p182("x", f.p182_drive(dict(d, lat=np.zeros(n, bool), tx_step_active=np.ones(n), tx_active=np.ones(n))))
+  t = capsys.readouterr().out
+  assert "have no data" in t and " 1. " not in t and "0.00 %" not in t
+  # the field is published and no step ever acts: not an older build
+  f.print_p182("x", f.p182_drive(dict(d, mz_flags=np.zeros(n, int))))
+  t = capsys.readouterr().out
+  assert "WARNING: controlsd published a withheld share on 1500 rows" in t and "a build before Phase 182" not in t
+
+
+def test_an_archive_is_never_its_own_earlier_drive(tmp_path, capsys):
+  new, old = _curve(0.3), _curve(0.2)
+  old["T"] = old["T"] + np.random.default_rng(1).uniform(0, 1e-3, 3000)
+  new["mz_flags"][1300:1500] = 4
+  p, q = _save(tmp_path / "a_long_drive_name_1.npz", new), _save(tmp_path / "a_long_drive_name_2.npz", old)
+  again = _save(tmp_path / "copy.npz", {k: v for k, v in new.items() if k != "cc_avoid_wh"})   # another archive of the new drive
+  cut = _save(tmp_path / "cut.npz", {k: v[:2500] if np.ndim(v) else v for k, v in old.items()})
+  out = f.main(["p182", p, "--no-replay", "--earlier", again, q, cut])
+  t = capsys.readouterr().out
+  assert len(out["earlier_blocked"]) == 1 and "copy.npz = a_long_drive_name_1.npz" in t and "cut.npz = a_long_drive_name_2.npz" in t
+  assert out["place"]["stats"]["all"]["n"] == 1 and "95 %" not in t and f"under {f.CI_MIN_N} places: no interval" in t
+  # two new drives whose names begin alike are both kept; an earlier drive with the steps on is named
+  out = f.main(["p182", p, q, "--no-replay"])
+  assert len(out["drives"]) == 2
+  capsys.readouterr()
+  f.main(["p182", q, "--no-replay", "--earlier", p])
+  assert "the steps were on in a_long_drive_name_1.npz" in capsys.readouterr().out
+  with pytest.raises(SystemExit):
+    f.main(["p182", p, again, "--no-replay"])
+
+
+def test_a_replay_of_another_drive_is_refused(tmp_path, grabbed):
+  path, d, res = grabbed
+  rep = _save(tmp_path / "rep.npz", res)
+  other = _save(tmp_path / "other.npz", dict(d, ang=d["ang"] + 0.5))
+  with pytest.raises(SystemExit):
+    f.main(["p182", other, "--replay", rep])
+  assert f.main(["p182", path, "--replay", rep])["drives"]["new.npz"]["ledger"]["strict"] >= 100
+
+
+def test_the_ledger_finds_a_controller_that_ignores_the_hand(tmp_path):
+  # the wheel 1 deg short of the request, the add pointing away from it, and the add's own hand tests out of reach
+  d = _drive(wh=2.5, hand=(2000, 2100, 200.0))
+  d["ang"] = d["ang"] - 1.0
+  d["mdps_ang"] = d["ang"].copy()
+  path = _save(tmp_path / "in.npz", d)
+  deaf = "head:CORNER_PRETURN_OFF_WIRE=False;" + ";".join(f"LANE_AVOID_OFF_WIRE_{k}_NM=1e6" for k in ("HARD", "SOFT", "LIGHT"))
+  g = f.p182_ledger(f.run_replay(path, (deaf, f.P182_OFF), ref="off"), d)
+  assert g["strict"] == g["SAS"]["force_gt"] == g["S2"]["force_gt"] == 100 and g["SAS"]["max_force"] == pytest.approx(2.5 * g["top"][0]["gain"], abs=0.01)
+  g = f.p182_ledger(f.run_replay(path, ("head", f.P182_OFF), ref="off"), d)
+  assert g["strict"] == 100 and g["SAS"]["either_gt"] == g["S2"]["either_gt"] == 0
 
 
 def test_off_configuration_is_the_three_kills():

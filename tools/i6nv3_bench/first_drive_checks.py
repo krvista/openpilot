@@ -68,9 +68,12 @@ car-side steps). Post-drive only, on route_extract archives; nothing here runs i
       5 corner entries of report 206 (no hand; smallest inner margin of the entry), each against the same entry on the
         earlier drives - curve start within 50 m, heading within 30 deg, same turn, speed within 15 km/h, nearest one per
         drive and mutual - with the same comparison of every earlier drive against the others as the scatter to beat;
+        A second or cut archive of the same drive is left out, a drive with the steps on is named;
       6 the parts of avoidances (the release acting, controlsd steerFlags bit 15) driven without a hand: on a straight how
         far the add pulled the car back against its own move, in a curve the shift outward / inward (simulated from the add
         on the bus, _lateral_shift; a mean of 12 runs, below about 2 cm it says nothing).
+      What a line has no data for (a column the archive lacks, no hand, no STEERING_ANGLE_2, no steering, no lines) is said
+      there; a 0 is a count over the frames named beside it.
 
 Run from the repository root with PYTHONPATH=.:opendbc_repo (the replay imports the car controller)."""
 import argparse
@@ -879,6 +882,7 @@ STEER_FLAG_LANE_AVOID = 1 << 15             # controlsd.py: the Phase 83 release
 P182_OFF = 'off:CORNER_PRETURN_OFF_WIRE=False;LANE_AVOID_RELEASE_OFF_WIRE=False;POST_STEP_CUT_RISE=0.0'   # = 6629c4257b
 AVOID_MAX_DEG = 3.0                         # values.py LANE_AVOID_OFF_WIRE_MAX_DEG
 MATCH_M, MATCH_HDG, MATCH_KPH = 50.0, 30.0, 15.0   # the same corner entry on another drive
+CI_MIN_N = 5                                # a resampled interval of fewer places than this is far too narrow (of one: 0 wide)
 P182_COLS = ('T', 'v', 'lat', 'pressed', 'tq_s', 'ang', 'lb', 'rb', 'lcs', 'a_ego', 'k_meas', 'fcam_l', 'fcam_r', 'fcam_ql', 'fcam_qr',
              'gps_lat', 'gps_lon', 'cb_lvl2', 'mdps_active', 'lfa_sym', 'hod', 'cb_esa', 'sf_ctl', 'cc_corner_add', 'cc_avoid_wh',
              'mz_flags', 'mz_bus', 'tx_reject', 'tx_active', 'tx_step_angle', 'tx_step_gain', 'tx_step_active', 'rain_w', 'rain_act',
@@ -1085,6 +1089,15 @@ def _hold_hand(d):
   return np.maximum(0.0, np.abs(_col(d, 'tq_s')) - hold) >= 40
 
 
+def curves_driven(d):
+  """How many curves the entries are picked from (|k| >= 1e-3 for 1 s and more, begun at 30 km/h or above, steering on at
+  the start), and how many of those have the camera's two lines at the start."""
+  v, lat = _col(d, 'v'), _col(d, 'lat') > 0
+  fok = (_col(d, 'fcam_ql') >= 2) & (_col(d, 'fcam_qr') >= 2)
+  C = [s for s, _ in _merge_runs(np.abs(_sm(_col(d, 'k_meas'), 50)) >= 1e-3, 50, 100) if v[s] >= 30 and lat[s]]
+  return len(C), int(sum(fok[s] for s in C))
+
+
 def corner_entries(d, moves=None):
   """The corner entries of report 206: |k| (0.5 s mean) >= 1e-3 for 1 s and more, begun at 30 km/h or above, driven by
   openpilot without a hand, blinker or lane change from 2 s before the entry window to the row with the smallest inner
@@ -1234,8 +1247,10 @@ def avoidances(d, moves):
       hand[s:e] = True
   bad = ~lat | (v < 30) | _prior(hand, 100) | _prior((_col(d, 'lb') > 0) | (_col(d, 'rb') > 0) | (_col(d, 'lcs') > 0), 300)
   stop = ~lat | hand
-  pos = (_col(d, 'fcam_l') + _col(d, 'fcam_r')) / 2.0       # + = the car is LEFT of the lane centre
-  fok = (_col(d, 'fcam_ql') >= 2) & (_col(d, 'fcam_qr') >= 2)
+  fL, fR = _col(d, 'fcam_l'), _col(d, 'fcam_r')
+  pos = (fL + fR) / 2.0                                     # + = the car is LEFT of the lane centre
+  # (a line the camera does not read is 0.0 in the archive: half a lane of false move if such a row were used)
+  fok = (_col(d, 'fcam_ql') >= 2) & (_col(d, 'fcam_qr') >= 2) & (fR - fL >= 2.5) & (fR - fL <= 4.3)
   av = np.where(_sending(d), moves[1], 0.0)
   vm, ev = None, []
   for s, e in _merge_runs(rel & ~bad, 30, 30):
@@ -1248,8 +1263,9 @@ def avoidances(d, moves):
     straight = bool(np.abs(k[a0:e]).max() < 5e-4 and v[a0:e].min() >= 40)
     r = dict(t=float(d['T'][s]), dur=(e - s) / 100.0, v=float(v[s:e].mean()), straight=straight, add=float(av[s:b][np.argmax(np.abs(av[s:b]))]),
              add_s=float((av[s:b] != 0).sum()) / 100.0, shift=0.0, sd=0.0, against=0.0, against_5cm_s=0.0, outward=0.0, inward=0.0, moved=math.nan)
-    if fok[a0:e].mean() > 0.8:
-      disp = -(pos[s:e] - pos[a0])                          # + = the car moved right
+    g = np.flatnonzero(fok[a0:e]) + a0
+    if fok[a0:e].mean() > 0.8 and (g >= s).any():
+      disp = -(pos[g[g >= s]] - pos[g[0]])                  # + = the car moved right
       r['moved'] = float(disp[np.argmax(np.abs(disp))] * 100.0)
     if r['add'] != 0.0:
       if vm is None:
@@ -1270,7 +1286,9 @@ def avoidances(d, moves):
 def p182_drive(d, res=None):
   mv = bus_moves(d, res)
   out = dict(commit=str(d.get('commit', '')), version=int(d['version']) if 'version' in d else 0, has_field='cc_avoid_wh' in d,
-             shares=step_shares(d, res), cuts=gain_cuts(d, res), blocked=blocked(d), entries=corner_entries(d, mv), avoid=avoidances(d, mv))
+             shares=step_shares(d, res), cuts=gain_cuts(d, res), blocked=blocked(d), entries=corner_entries(d, mv), avoid=avoidances(d, mv),
+             curves=curves_driven(d), wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
+             lacks=[k for k in ('tx_reject', 'mz_flags', 'sf_ctl', 'cc_corner_add', 'fcam_l', 'gps_lat') if k not in d])
   if res is not None:
     out['ledger'] = p182_ledger(res, d)
     i = [str(x) for x in res['names']].index('head')
@@ -1290,7 +1308,15 @@ def print_p182(name, s):
   print(f"{name}: commit {s['commit']}, archive v{s['version']}, sending {h['sending_min']:.1f} min, of it quiet (no 60 Nm for 1.5 s) {h['quiet_min']:.1f} min")
   if not s['has_field']:
     print('  NOTE: no cc_avoid_wh column - extract the drive again with route_extract v20 (the avoidance add cannot be fed or sized)')
-  if not h['bits_seen'] & (MZF_PRETURN | MZF_AVOID):
+  if s['lacks']:
+    print(f"  NOTE: the archive has no {', '.join(s['lacks'])}: what is read from there shows as 0 below and is NOT a measurement")
+  if not h['sending_min']:
+    print(f"  openpilot sent no active 0x110 on this drive ({b['hours'] * 60:.1f} min with steering on): nothing to check, lines 1 - 6 have no data")
+    return
+  if not h['bits_seen'] & (MZF_PRETURN | MZF_AVOID) and s['wh_rows']:
+    print(f"  WARNING: controlsd published a withheld share on {s['wh_rows']} rows (so this is a build with the steps) and no step ever moved the angle: "
+          'the wiring or a switch, see the share of quiet frames in 1')
+  elif not h['bits_seen'] & (MZF_PRETURN | MZF_AVOID):
     print('  NOTE: neither step was ever on (mdpsZeroFlags bits 2 / 3): a build before Phase 182, or its switches are off. What the replay adds below is '
           'what this tree would have done on the drive, not what the car did')
   print(' 1. steps on (share of the sending frames)')
@@ -1320,34 +1346,44 @@ def print_p182(name, s):
   cuts(c['log'], f"log, bit 1 with bit 2 / 3 ({c['log_frames']} frames; upper bound, bit 1 also marks the zero-offset shift yielding)")
   if 'rep' in c:
     cuts(c['rep'], f"replay, these steps' own cut ({c['rep_frames']} frames, {c['marked_and_cut']} of them marked in the log)")
-  print(f" 3. blocked frames (rejected echo) while steering: {b['frames']} in {len(b['events'])} events, {b['hours'] * 60:.1f} min of steering"
+  print(' 3. blocked frames: no data (no tx_reject column)' if 'tx_reject' in s['lacks'] else
+        f" 3. blocked frames (rejected echo) while steering: {b['frames']} in {len(b['events'])} events, {b['hours'] * 60:.1f} min of steering"
         f" ({len(b['events']) / b['hours'] if b['hours'] else math.nan:.1f} events per hour); {b['off_frames']} more at the start of the drive or with steering off")
   for x in b['events'][:12]:
     print(f"      T {x['t']:7.1f} {x['v']:3.0f} km/h {x['frames']} frames, max {x['tq']:.0f} Nm, steps on around it: "
           f"{' + '.join(n for n, m in (('182', MZF_PRETURN), ('183', MZF_AVOID)) if x['steps'] & m) or 'none'}{', first second of steering' if x['first_second'] else ''}")
   if 'ledger' in s:
     g = s['ledger']
-    print(f" 4. strict hand frames, replay with the logged inputs, shipped against the three steps off: {g['strict']} frames with steering on, message differs on {g['differ']}")
+    print(f" 4. strict hand frames, replay with the logged inputs, shipped against the three steps off: {g['strict']} frames with steering on, message differs on {g['differ']}"
+          + ('' if g['strict'] else ' - no hand on this drive, nothing was tested'))
     for wn in ('SAS', 'S2'):
       q = g[wn]
-      print(f"    force on {wn}: gain above {q['gain_gt']} (max +{q['max_gain']:.3f}), gain x |bus - wheel| above {q['force_gt']} (max +{q['max_force']:.3f})"
+      if not q['frames']:
+        print(f'    force on {wn}: no data')
+        continue
+      print(f"    force on {wn} ({q['frames']} frames): gain above {q['gain_gt']} (max +{q['max_gain']:.3f}), gain x |bus - wheel| above {q['force_gt']} (max +{q['max_force']:.3f})"
             + (f"; one sends and the other does not on {g['act_diff']}" if wn == 'SAS' else ''))
     for x in g['top']:
       print(f"      T {x['t']:7.1f} {x['v']:3.0f} km/h {x['tq']:.0f} Nm: gain {x['gain']:.3f} / off {x['gain_off']:.3f}, force {x['force']:.3f} / off {x['force_off']:.3f}")
-    if 'reproduced' in g:
+    if not g.get('sent'):
+      print('    no frame to compare with the 0x110 really sent' + ('' if 'reproduced' in g else ' (an archive before route_extract v19)'))
+    else:
       print(f"    the replay sends exactly what the car sent on {100 * g['reproduced']:.1f} % of {g['sent']} frames (strict: {100 * g['strict_reproduced']:.1f} % of "
             f"{g['strict_sent']}); of the {g['odd']} strict frames it does not reproduce, the message really sent is above the build without the steps on "
             f"{g['odd_over']} (max gain +{g['odd_max_gain']:.3f}, force +{g['odd_max_force']:.3f}): replay error or a real excess, not told apart here")
-    print(f"    bits 2 / 3 of the replay equal the logged ones on {100 * s['bits_agree']:.2f} % of the sending frames")
+    print(f"    bits 2 / 3 of the replay equal the logged ones on {100 * s['bits_agree']:.2f} % of the sending frames" if math.isfinite(s['bits_agree'])
+          else '    bits 2 / 3: no frame to compare')
   else:
     print(' 4. strict hand frames: needs the replay')
-  print(f" 5. corner entries without a hand: {len(s['entries'])} (below, against the earlier drives)")
+  print(f" 5. corner entries without a hand: {len(s['entries'])} of {s['curves'][0]} curves begun with steering on at 30 km/h or above ({s['curves'][1]} with both camera "
+        f"lines at the start){', ' + str(sum(not math.isfinite(x['hdg']) for x in s['entries'])) + ' without a GPS heading (cannot be matched)' if any(not math.isfinite(x['hdg']) for x in s['entries']) else ''}"
+        + ('; compared with the earlier drives below' if s['entries'] else ': nothing to compare'))
   ev, total = s['avoid']
   st, cu = [x for x in ev if x['straight']], [x for x in ev if not x['straight']]
   wi, wc = [x for x in st if x['add'] != 0.0], [x for x in cu if x['add'] != 0.0]
   pb = [x for x in wi if x['against'] >= PULL_CM]
   print(f" 6. avoidances (the release acting): {total} episodes; driven without a hand or blinker: straight {len(st)}, in a curve {len(cu)}")
-  print(f"    straight: add on the bus in {len(wi)}, pulled the car back by {PULL_CM:.0f} cm or more in {len(pb)}"
+  print(f"    straight: add on the bus in {len(wi)}" + (f", pulled the car back by {PULL_CM:.0f} cm or more in {len(pb)}" if wi else ': no pull back to measure')
         + (f" (mean {np.mean([x['against'] for x in pb]):.1f}, max {max(x['against'] for x in pb):.1f} cm; 5 cm or more in {sum(x['against'] >= 5 for x in pb)}, "
            f"10 cm or more in {sum(x['against'] >= 10 for x in pb)})" if pb else '')
         + (f"; {sum(not abs(x['moved']) > 3.0 for x in wi)} without a move of its own over 3 cm (no side to judge)" if wi else ''))
@@ -1364,11 +1400,16 @@ def print_p182(name, s):
 def print_p182_earlier(new, earlier, place):
   """The two comparisons with the earlier drives: blocked frames and the inner margin at the same corner entries."""
   print(f"\nagainst {len(earlier)} earlier drives")
+  if not earlier:
+    print(' none left to compare with')
+    return
   he, ne = sum(b['hours'] for b in earlier.values()), sum(len(b['events']) for b in earlier.values())
   hn, nn = sum(s['blocked']['hours'] for s in new.values()), sum(len(s['blocked']['events']) for s in new.values())
   if he and hn:
     print(f" 3. blocked-frame events while steering: these drives {nn} in {hn:.2f} h ({nn / hn:.2f} per hour), earlier {ne} in {he:.2f} h ({ne / he:.2f} per hour; at most "
           f"{max(len(b['events']) for b in earlier.values())} in a drive); chance of {nn} or more at an unchanged rate {rate_tail(nn, hn, ne, he):.2f}")
+  else:
+    print(f" 3. blocked-frame events: no data ({hn:.2f} h of steering on these drives, {he:.2f} h on the earlier ones)")
   R, S = place['rows'], place['stats']
   en, eo = [np.array([x['inner'] for E in A for x in E]) for A in place['entry_sets']]
   if len(en) and len(eo):
@@ -1382,34 +1423,61 @@ def print_p182_earlier(new, earlier, place):
   for k, lab in (('all', 'all matched places'), ('moved', 'places where a step moved the bus by 0.3 deg or more'), ('inside', 'places with an earlier margin under 0.30 m')):
     q = S[k]
     f = place['floor'].get(k)
-    print(f"    {lab}: {q['n']}" + (f", mean {100 * q['mean']:+.1f} cm (95 % {100 * q['lo']:+.1f} to {100 * q['hi']:+.1f})" if q['n'] else '')
-          + (f"; an earlier drive against the others: mean {100 * f['mean']:+.1f}, single place sd {100 * f['sd']:.1f} cm (n {f['n']}), drive means {100 * f['drive_means'][0]:+.1f} to "
-             f"{100 * f['drive_means'][1]:+.1f} cm ({f['drives']} drives)" if f and f['n'] else ''))
+    ci = f" (95 % {100 * q['lo']:+.1f} to {100 * q['hi']:+.1f})" if q['n'] >= CI_MIN_N else f' (under {CI_MIN_N} places: no interval)'
+    print(f"    {lab}: {q['n']}" + (f", mean {100 * q['mean']:+.1f} cm" + ci if q['n'] else ', nothing to compare')
+          + (f"; an earlier drive against the others: mean {100 * f['mean']:+.1f}, single place sd {100 * f['sd']:.1f} cm (n {f['n']})" if f and f['n'] else '')
+          + (f", drive means {100 * f['drive_means'][0]:+.1f} to {100 * f['drive_means'][1]:+.1f} cm ({f['drives']} drives)" if f and f['drives'] else ''))
+
+
+def _drive_id(d, n=2000):
+  """The first rows of a drive (log times in ns, speed, torque, wheel, a camera line): equal in two archives of the same
+  drive, whatever their version, and in one of its first segments."""
+  return b''.join(np.round(np.nan_to_num(np.asarray(d[k][:n], float)), 6).tobytes() for k in ('T', 'v', 'tq_s', 'ang', 'fcam_l'))
 
 
 def p182(archives, earlier=(), replay=None, no_replay=False, save=None, slip=None, name=os.path.basename):
   """The check of the build with Phases 182-184 (see the module doc). Returns the numbers."""
-  new = {}
+  new, seen = {}, {}
+  full = name
+
+  def name(p, D=new):                                       # two archives whose short names are the same must not replace each other
+    return full(p) if full(p) not in D else os.path.basename(p) if os.path.basename(p) not in D else str(p)
   for i, p in enumerate(archives):
     d = _load_cols(p)
+    key = _drive_id(d)
+    if key in seen:
+      raise SystemExit(f'{p} and {seen[key]} are the same drive')
+    seen[key] = p
     res = None
     if replay is not None:
       res = _load(replay[i])
+      if len(res['idx']) == 0 or res['idx'][-1] >= len(d['T']) or (np.abs(np.nan_to_num(res['wheel']) - np.nan_to_num(d['ang'][res['idx']])) > 0.01).any():
+        raise SystemExit(f'{replay[i]} is not a replay of {p}')
     elif not no_replay:
       res = run_replay(p, ('head', P182_OFF), ref='off', slip=slip)
       if save:
         os.makedirs(save, exist_ok=True)
         np.savez_compressed(os.path.join(save, 'p182_' + os.path.basename(p)), **res)
-    new[name(p)] = p182_drive(d, res)
-    print_p182(name(p), new[name(p)])
+    nm = name(p)
+    new[nm] = p182_drive(d, res)
+    print_p182(nm, new[nm])
   out = dict(drives=new)
   if earlier:
-    old = {}
+    old, left_out, stepped = {}, [], []
     for p in earlier:
-      if os.path.abspath(p) in {os.path.abspath(x) for x in archives}:
-        continue
       d = _load_cols(p)
-      old[name(p)] = (blocked(d), corner_entries(d))
+      key = _drive_id(d)                                    # (a second or a cut archive of a drive would be its own earlier drive)
+      if key in seen:
+        left_out.append(f'{os.path.basename(p)} = {os.path.basename(seen[key])}')
+        continue
+      seen[key] = p
+      if (step_flags(d) & (MZF_PRETURN | MZF_AVOID)).any():
+        stepped.append(os.path.basename(p))
+      old[name(p, old)] = (blocked(d), corner_entries(d))
+    if left_out:
+      print(f"\nleft out of the earlier drives (the same drive again): {', '.join(left_out)}")
+    if stepped:
+      print(f"\nNOTE: the steps were on in {', '.join(stepped)}: not a drive before the build, the comparison below is diluted")
     out['earlier_blocked'] = {k: v[0] for k, v in old.items()}
     out['place'] = same_place({k: s['entries'] for k, s in new.items()}, {k: v[1] for k, v in old.items()})
     print_p182_earlier(new, out['earlier_blocked'], out['place'])
