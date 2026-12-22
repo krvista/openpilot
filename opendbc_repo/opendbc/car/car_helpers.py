@@ -83,7 +83,10 @@ def can_fingerprint(can_recv: CanRecvCallable) -> tuple[str | None, dict[int, di
 
 
 # **** for use live only ****
-def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, num_pandas: int,
+FW_CACHE_WITHOUT_VIN = True  # see fingerprint(): accept CarParamsCache on its FW list when the VIN is unknown
+
+
+def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback,
                 cached_params: CarParamsT | None,
                 fixed_fingerprint: str | None) -> tuple[str | None, dict, str, list[CarParams.CarFw], CarParams.FingerprintSource, bool]:
   fixed_fingerprint = fixed_fingerprint or os.environ.get('FINGERPRINT', "")
@@ -93,9 +96,21 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
 
   start_time = time.monotonic()
   if not skip_fw_query:
+    # i6nv3 (Ioniq 6 N, CCNC): the VIN query never succeeds on this car (carVin stays
+    # 00000000000000000, "vin query retry" every boot), so the upstream VIN condition kept
+    # the cache from ever being used and every boot ran the full FW query (~8 s of the
+    # 23 s boot) with two OBD-multiplexing windows (bus 1 on the OBD-II port: FDCAN2
+    # error-interrupt storm, interruptRateCan2 fault). With FW_CACHE_WITHOUT_VIN the
+    # cache is accepted on its FW list alone (9 ECU entries, rewritten from the live
+    # CarParams every boot). The cache is single-car state: remove CarParamsPersistent (card
+    # falls back to it at boot; CarParamsCache is cleared at every manager start) when the
+    # device moves to another car or to force a full FW query (Phase 138, audit boot-2).
+    # Kill: FW_CACHE_WITHOUT_VIN = False (upstream rule).
+    vin_ok = cached_params is not None and \
+      (cached_params.carVin != VIN_UNKNOWN or os.environ.get("REPLAY") or FW_CACHE_WITHOUT_VIN)
     if cached_params is not None and cached_params.brand != "mock" and len(cached_params.carFw) > 0 and \
-       not disable_fw_cache:
-      carlog.warning("Using cached CarParams")
+       vin_ok and not disable_fw_cache:
+      carlog.warning("Using cached CarParams" + (" (no VIN)" if cached_params.carVin == VIN_UNKNOWN else ""))
       vin_rx_addr, vin_rx_bus, vin = -1, -1, cached_params.carVin
       car_fw = list(cached_params.carFw)
       cached = True
@@ -106,8 +121,8 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
       set_obd_multiplexing(True)
       # VIN query only reliably works through OBDII
       vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, (0, 1))
-      ecu_rx_addrs = get_present_ecus(can_recv, can_send, set_obd_multiplexing, num_pandas=num_pandas)
-      car_fw = get_fw_versions_ordered(can_recv, can_send, set_obd_multiplexing, vin, ecu_rx_addrs, num_pandas=num_pandas)
+      ecu_rx_addrs = get_present_ecus(can_recv, can_send, set_obd_multiplexing)
+      car_fw = get_fw_versions_ordered(can_recv, can_send, set_obd_multiplexing, vin, ecu_rx_addrs)
       cached = False
 
     exact_fw_match, fw_candidates = match_fw_to_car(car_fw, vin)
@@ -152,9 +167,9 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
 
 
 def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, alpha_long_allowed: bool,
-            is_release: bool, num_pandas: int = 1, cached_params: CarParamsT | None = None,
+            is_release: bool, cached_params: CarParamsT | None = None,
             fixed_fingerprint: str | None = None, init_params_list_sp: list[dict[str, str]] | None = None, is_release_sp: bool = False):
-  candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(can_recv, can_send, set_obd_multiplexing, num_pandas, cached_params,
+  candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(can_recv, can_send, set_obd_multiplexing, cached_params,
                                                                           fixed_fingerprint)
 
   if candidate is None:

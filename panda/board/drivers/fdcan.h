@@ -67,6 +67,18 @@ void update_can_health_pkt(uint8_t can_number, uint32_t ir_reg) {
     // Clear error interrupts
     FDCANx->IR |= (FDCAN_IR_PED | FDCAN_IR_PEA | FDCAN_IR_EP | FDCAN_IR_BO | FDCAN_IR_RF0L);
     can_health[can_number].total_error_cnt += 1U;
+    // Protocol-error interrupt storm guard: a bus the core cannot decode (e.g. bus 1 while
+    // multiplexed to the OBD-II port during the boot-time FW query on the Ioniq 6 N: REC pinned
+    // at 127, ~18k stuff/form errors per second, no frames) fires PED/PEA faster than the CAN
+    // interrupt rate limit. Once this IRQ has fired more than CAN_ERROR_IRQ_STORM_LIMIT times in
+    // the current second, mask the two protocol-error interrupts until the next llcan_init (every
+    // mode switch / speed change re-enables them). Bus-off, error-passive and RX-lost interrupts
+    // stay enabled, frames keep flowing, only the per-error bookkeeping stops.
+    if (((ir_reg & (FDCAN_IR_PED | FDCAN_IR_PEA)) != 0U) &&
+        (interrupts[can_irq_number[can_number][0]].call_counter > CAN_ERROR_IRQ_STORM_LIMIT)) {
+      FDCANx->IE &= ~(FDCAN_IE_PEDE | FDCAN_IE_PEAE);
+      print(CAN_NAME_FROM_CANIF(FDCANx)); print(" protocol-error IRQ storm, PED/PEA masked until re-init\n");
+    }
     // Check for RX FIFO overflow
     if ((ir_reg & (FDCAN_IR_RF0L)) != 0U) {
       can_health[can_number].total_rx_lost_cnt += 1U;
@@ -170,10 +182,10 @@ void can_rx(uint8_t can_number) {
 
     uint32_t RxFIFO0SA = FDCAN_START_ADDRESS + (can_number * FDCAN_OFFSET);
     CANPacket_t to_push;
-    canfd_fifo *fifo;
+    const canfd_fifo *fifo;
 
     // getting address
-    fifo = (canfd_fifo *)(RxFIFO0SA + (rx_fifo_idx * FDCAN_RX_FIFO_0_EL_SIZE));
+    fifo = (const canfd_fifo *)(RxFIFO0SA + (rx_fifo_idx * FDCAN_RX_FIFO_0_EL_SIZE));
 
     bool canfd_frame = ((fifo->header[1] >> 21) & 0x1U);
     bool brs_frame = ((fifo->header[1] >> 20) & 0x1U);
@@ -214,6 +226,10 @@ void can_rx(uint8_t can_number) {
       can_send(&to_send, bus_fwd_num, true);
       can_health[can_number].total_fwd_cnt += 1U;
     }
+
+    #ifdef PANDA_BODY
+    body_can_rx(&to_push);
+    #endif
 
     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
     ignition_can_hook(&to_push);

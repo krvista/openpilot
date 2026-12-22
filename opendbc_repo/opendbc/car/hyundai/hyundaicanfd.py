@@ -1,8 +1,8 @@
+import binascii
 import copy
 import numpy as np
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import CarControllerParams, HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.lead_data_ext import CanFdLeadData
 
@@ -12,7 +12,7 @@ class CanBus(CanBusBase):
     super().__init__(CP, fingerprint)
 
     if lka_steering is None:
-      lka_steering = CP.flags & HyundaiFlags.CANFD_LKA_STEERING.value if CP is not None else False
+      lka_steering = CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value if CP is not None else False
 
     # On the CAN-FD platforms, the LKAS camera is on both A-CAN and E-CAN. LKA steering cars
     # have a different harness than the LFA steering variants in order to split
@@ -38,14 +38,18 @@ class CanBus(CanBusBase):
     return self._cam
 
 
+_F_CCNC = int(HyundaiFlags.CCNC)
+_F_LKA_ALT = int(HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+
+
 def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque, lkas_icon,
                              apply_angle=0.0, lkas_alt_cam_msg=None,
                              mads_lka_icon=None, effective_aci_gain=None,
                              mads_force_assist=False, cam_invalid=False,
-                             lfa_sync_pulse=False):
+                             lfa_sync_pulse=False, meas_angle=None, wire_active=None):
   """
   Create LKAS_ALT message for the HDA2-ALT + CCNC angle-control platform
-  (any Hyundai/Kia with `CCNC | CANFD_LKA_STEERING_ALT` flags; Ioniq 6 N
+  (any Hyundai/Kia with `CCNC | CANFD_LKA_STEER_MSG_ALT` flags; Ioniq 6 N
   2026 is the first member).
 
   lat_active: carcontroller's `effective_lat_active`. Gated upstream on
@@ -57,13 +61,14 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
     packer just forwards it.
   mads_lka_icon: MADS-driven LKA_ICON override (2 = green / 0 = off-but-visible /
     None = mirror camera).
-  lfa_sync_pulse: short LFA_BUTTON high pulse emitted on every MADS
-    enabled-state edge so the stock gateway toggles the cluster LFA icon.
+  lfa_sync_pulse: short LFA_BUTTON high pulse from the car controller's
+    hold-off loop (switches the factory LFA off while it is on).
   cam_invalid: cam_stale or fault_lfa from carcontroller — forces
     LKA_ASSIST=0 and LKAS_ANGLE_ACTIVE=1 even when MADS would otherwise
     keep the icon green.
   """
-  ccnc_lka_alt = bool(CP.flags & HyundaiFlags.CCNC) and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT)
+  _f = int(CP.flags)
+  ccnc_lka_alt = bool(_f & _F_CCNC) and bool(_f & _F_LKA_ALT)
 
   if ccnc_lka_alt:
     # IMPORTANT: no separate passthrough code path. Earlier builds had an
@@ -80,6 +85,10 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
     # to MDPS. ACIGain (continuous 0.0..1.0) modulates effort while the
     # ACTIVE flag stays stable.
     steering_active = bool(lat_active)
+    # Phase 38-3: the ANGLE part of the frame (active bit, angle, gain) may be passive while op is
+    # still lat-active (wheel outrunning the panda allowance); icons / warnings / assist stay on
+    # steering_active so the cluster does not flicker or get the camera's warning handed back
+    angle_active = steering_active if wire_active is None else bool(wire_active)
 
     if mads_lka_icon is not None:
       icon_value = mads_lka_icon
@@ -108,12 +117,30 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
       if effective_aci_gain is None:
         effective_aci_gain = cam_aci_gain
 
-      # Angle command: when not steering, mirror camera's advisory so ADAS
-      # DRV sees no delta from op's side. This closes the remaining window
-      # where `apply_angle` (set by the rate limiter to actual wheel angle
-      # when inactive) could briefly disagree with the camera's frame.
-      effective_angle = apply_angle if steering_active else lkas_alt_cam_msg.get("ADAS_StrAnglReqVal", apply_angle)
+      # Angle command when NOT steering: send the MEASURED wheel angle
+      # (meas_angle, clipped by the caller), not the camera's advisory.
+      # i6nv3 first road test (route 00000002, 2026-09-06): the stock
+      # camera's ADAS_StrAnglReqVal saturates at +/-176.7 deg, and it also
+      # lags the wheel by ~20 deg at 300 deg/s; the panda inactive-angle
+      # check requires the request to sit inside the measured-angle sample
+      # window, so at parking lock (wheel 348 deg) 100% of our frames were
+      # rejected (1386/5936 in the segment) and the cluster's ADAS warning
+      # flickered as the car lost the LKAS stream. The frame is inert here
+      # anyway (LKAS_ANGLE_ACTIVE = inactive, gain 0), so the measured angle
+      # is the neutral value. Camera mirror kept only as a fallback when the
+      # caller passes no measurement.
+      if angle_active:
+        effective_angle = apply_angle
+      elif meas_angle is not None:
+        effective_angle = meas_angle
+      else:
+        effective_angle = lkas_alt_cam_msg.get("ADAS_StrAnglReqVal", apply_angle)
 
+      # Passive frames carry gain 0 on the WIRE: the panda rejects an inactive
+      # frame with a non-zero torque-reduction gain (hyundai_canfd.h
+      # gain_violation), and the internal gain ramps DOWN over ~2.5 s after a
+      # deactivation — i6nv3 route 00000003 seg 6: 154 passive frames rejected
+      # per pause. The internal state keeps ramping for re-engage continuity.
       # Suppress camera takeover-request signals while op is actively steering.
       # The stock camera raises LKA_WARNING and FCA_SYSWARN in moderate corners
       # — false positives when op has its own model-based plan.
@@ -134,15 +161,10 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
         "FCA_SYSWARN":               fca_syswarn_out,
         "TORQUE_REQUEST":            0,
         "STEER_REQ":                 0,
-        # LFA_BUTTON drives the stock gateway ECU's internal LFA toggle which in
-        # turn controls the cluster's LFA green icon on bus 1's CCNC_0x161/0x162
-        # (we don't publish those addresses — see carcontroller's note on the
-        # dual-publisher hazard, c6a33de). To keep cluster green in lockstep
-        # with MADS, the carcontroller emits a synthetic one-frame `lfa_sync_pulse`
-        # on every MADS enabled-state edge. When that pulse is active we force
-        # the bit high; otherwise we mirror the camera's bit so any direct
-        # press the camera still observes also propagates to the gateway.
-        "LFA_BUTTON":                1 if lfa_sync_pulse else lkas_alt_cam_msg["LFA_BUTTON"],
+        # LFA_BUTTON drives the ADAS controller's factory-LFA toggle. The camera's bit is NOT forwarded - while openpilot
+        # is in charge the factory LFA stays off, and only the car controller's own pulse (`lfa_sync_pulse`, the
+        # Phase 72a hold-off loop) toggles it. The press still reaches MADS through carstate (lfa_button_oem).
+        "LFA_BUTTON":                1 if lfa_sync_pulse else 0,
         # Force LKA_ASSIST=1 when MADS is enabled, even during transient
         # passive states (in_passthrough, was_in_reverse, VM rate-limit
         # hold). Without this the cluster's green steering icon falls off
@@ -162,10 +184,14 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
         # Override stale camera value with explicit passive (1) when the
         # camera is broken, so we never forward a frozen "active=2"
         # snapshot from a dead camera to MDPS.
-        "LKAS_ANGLE_ACTIVE":         2 if steering_active else (1 if cam_invalid else lkas_alt_cam_msg["LKAS_ANGLE_ACTIVE"]),
+        # passive frames are always flagged INACTIVE (1): the panda derives
+        # steer_angle_req from these wire bits, and a mirrored camera 0/2 would
+        # put the frame under the active rate check (review). Corpus: the camera
+        # sends 1 whenever idle (29,635/29,635 frames, route 00000003).
+        "LKAS_ANGLE_ACTIVE":         2 if angle_active else 1,
         "HAS_LANE_SAFETY":           lkas_alt_cam_msg["HAS_LANE_SAFETY"],
         "ADAS_StrAnglReqVal":        effective_angle,
-        "ADAS_ACIAnglTqRedcGainVal": effective_aci_gain,
+        "ADAS_ACIAnglTqRedcGainVal": (effective_aci_gain if angle_active else 0.0),
         "LKAS_BYTE7_BITS4_5":        3 if steering_active else lkas_alt_cam_msg["LKAS_BYTE7_BITS4_5"],
         "LKAS_BYTE7_BIT7":           1 if steering_active else lkas_alt_cam_msg["LKAS_BYTE7_BIT7"],
         "LKAS_BYTE13":               lkas_alt_cam_msg["LKAS_BYTE13"] if lkas_alt_cam_msg["LKAS_BYTE13"] else (0x09 if steering_active else 0),
@@ -202,7 +228,7 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
         "HAS_LANE_SAFETY": 0,
         "LKAS_BYTE9_HIDDEN": 0x5,
         "LKAS_ANGLE_ACTIVE": 1,
-        "ADAS_StrAnglReqVal": 0.0,
+        "ADAS_StrAnglReqVal": (meas_angle if meas_angle is not None else 0.0),
         "ADAS_ACIAnglTqRedcGainVal": 0,
         "LKAS_BYTE7_BITS4_5": 0,
         "LKAS_BYTE7_BIT7": 0,
@@ -233,8 +259,8 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
   lfa_values["NEW_SIGNAL_1"] = 0
 
   ret = []
-  if CP.flags & HyundaiFlags.CANFD_LKA_STEERING:
-    lkas_msg = "LKAS_ALT" if CP.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT else "LKAS"
+  if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
+    lkas_msg = "LKAS_ALT" if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT else "LKAS"
     if CP.openpilotLongitudinalControl:
       ret.append(packer.make_can_msg("LFA", CAN.ECAN, lfa_values))
     ret.append(packer.make_can_msg(lkas_msg, CAN.ACAN, lkas_values))
@@ -280,7 +306,7 @@ def create_buttons(packer, CP, CAN, cnt, btn):
     "CRUISE_BUTTONS": btn,
   }
 
-  bus = CAN.ECAN if CP.flags & HyundaiFlags.CANFD_LKA_STEERING else CAN.CAM
+  bus = CAN.ECAN if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG else CAN.CAM
   return packer.make_can_msg("CRUISE_BUTTONS", bus, values)
 
 
@@ -553,19 +579,11 @@ def create_adrv_messages(packer, CAN, frame):
   return ret
 
 
+_HKG_CANFD_XOR = {8: 0x5F29, 16: 0x041D, 24: 0x819D, 32: 0x9F5B}
+
+
 def hkg_can_fd_checksum(address: int, sig, d: bytearray) -> int:
-  crc = 0
-  for i in range(2, len(d)):
-    crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ d[i]]) & 0xFFFF
-  crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ ((address >> 0) & 0xFF)]) & 0xFFFF
-  crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ ((address >> 8) & 0xFF)]) & 0xFFFF
-  if len(d) == 8:
-    crc ^= 0x5F29
-  elif len(d) == 16:
-    crc ^= 0x041D
-  elif len(d) == 24:
-    crc ^= 0x819D
-  elif len(d) == 32:
-    crc ^= 0x9F5B
-  return crc
+  # CRC-16/XMODEM (binascii.crc_hqx, init 0) over bytes 2.. and the address' two low bytes, then the length's xor
+  crc = binascii.crc_hqx(bytes(d[2:]) + bytes((address & 0xFF, (address >> 8) & 0xFF)), 0)
+  return crc ^ _HKG_CANFD_XOR.get(len(d), 0)
 

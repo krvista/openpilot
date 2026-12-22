@@ -1,8 +1,7 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
+from opendbc.car.carlog import carlog
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, \
-                                                   CANFD_UNSUPPORTED_LONGITUDINAL_CAR, \
-                                                   UNSUPPORTED_LONGITUDINAL_CAR, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, UNSUPPORTED_LONGITUDINAL_CAR, HyundaiSafetyFlags
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
@@ -12,7 +11,7 @@ from opendbc.car.hyundai.radar_interface import RadarInterface
 
 from opendbc.sunnypilot.car.hyundai.escc import ESCC_MSG
 from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import get_longitudinal_tune
-from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP, ANGLE_STEERING_MODEL_BY_CAR, encode_angle_model_id
 
 ButtonType = structs.CarState.ButtonEvent.Type
 Ecu = structs.CarParams.Ecu
@@ -32,17 +31,25 @@ class CarInterface(CarInterfaceBase):
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
     ret.brand = "hyundai"
 
-    # "LKA steering" if LKAS or LKAS_ALT messages are seen coming from the camera.
-    # Generally means our LKAS message is forwarded to another ECU (commonly ADAS ECU)
-    # that finally retransmits our steering command in LFA or LFA_ALT to the MDPS.
-    # "LFA steering" if camera directly sends LFA to the MDPS
-    cam_can = CanBus(None, fingerprint).CAM
-    lka_steering = 0x50 in fingerprint[cam_can] or 0x110 in fingerprint[cam_can]
-    CAN = CanBus(None, fingerprint, lka_steering)
-
     if ret.flags & HyundaiFlags.CANFD:
       # Shared configuration for CAN-FD cars
-      ret.alphaLongitudinalAvailable = candidate not in CANFD_UNSUPPORTED_LONGITUDINAL_CAR
+
+      # "LKA steering" if LKAS or LKAS_ALT messages are seen coming from the camera.
+      # Generally means our LKAS message is forwarded to another ECU (commonly ADAS ECU)
+      # that finally retransmits our steering command in LFA or LFA_ALT to the MDPS.
+      # "LFA steering" if camera directly sends LFA to the MDPS
+      cam_can = CanBus(None, fingerprint).CAM
+      lka_steering = 0x50 in fingerprint[cam_can] or 0x110 in fingerprint[cam_can]
+      if candidate == CAR.HYUNDAI_IONIQ_6_N and 0x110 not in fingerprint[cam_can] and any(len(f) for f in fingerprint.values()):
+        # Phase 138 (audit safety-1): the Ioniq 6 N is HDA2-ALT by platform; without LKAS_ALT in the ~1 s fingerprint
+        # window every flag below would describe an LFA-steering car (swapped buses, wrong panda TX list). Fail safe:
+        # no output for this drive; the next ignition fingerprints again. (An all-empty fingerprint is the docs /
+        # non-essential-params path, not a drive.)
+        carlog.warning("i6n: LKAS_ALT (0x110) not seen on camera bus during fingerprint -> dashcam for this drive")
+        ret.dashcamOnly = True
+      CAN = CanBus(None, fingerprint, lka_steering)
+
+      ret.alphaLongitudinalAvailable = not (ret.flags & HyundaiFlags.CANFD_NO_RADAR_DISABLE)
       if lka_steering and Ecu.adas not in [fw.ecu for fw in car_fw]:
         # this needs to be figured out for cars without an ADAS ECU
         ret.alphaLongitudinalAvailable = False
@@ -54,26 +61,25 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= HyundaiFlags.HYBRID.value
 
       if lka_steering:
-          ret.flags |= HyundaiFlags.CANFD_LKA_STEERING.value
-          # HDA2-ALT + CCNC angle-control platform auto-detection:
-          # presence of LKAS_ALT (0x110) on the camera bus indicates the
-          # ADAS architecture that commands MDPS via ADAS_StrAnglReqVal.
-          # Combined with HyundaiFlags.CCNC from the car's static config
-          # in values.py, this auto-enables angle-based steering, rate
-          # limiter, hysteresis, camera-ref blend, low-speed camera
-          # passthrough, ACI gain policy, and op-only alert suppression
-          # — no per-car code is required; future 2025+ Hyundai/Kia/
-          # Genesis cars sharing this ADAS architecture inherit all
-          # behaviour automatically via this fingerprint-driven flag.
-          if 0x110 in fingerprint[CAN.CAM]:
-              ret.flags |= HyundaiFlags.CANFD_LKA_STEERING_ALT.value
+        # detect LKA steering
+        ret.flags |= HyundaiFlags.CANFD_LKA_STEER_MSG.value
+        # i6nv3 (i6n port): presence of LKAS_ALT (0x110) on the camera bus is
+        # also the CCNC angle-control architecture marker — combined with
+        # HyundaiFlags.CCNC from the car's static config this auto-enables
+        # the Ioniq 6 N angle stack (rate limiter, hysteresis, ACI gain
+        # policy, low-speed passthrough) with no per-car code.
+        if 0x110 in fingerprint[CAN.CAM]:
+          ret.flags |= HyundaiFlags.CANFD_LKA_STEER_MSG_ALT.value
       else:
-          if not ret.flags & HyundaiFlags.RADAR_SCC:
-              ret.flags |= HyundaiFlags.CANFD_CAMERA_SCC.value
-      
-      # CANFD_ALT_BUTTONS detection applies to both LKA and non-LKA variants.
+        # no LKA steering
+        if not ret.flags & HyundaiFlags.CANFD_RADAR_SCC:
+          ret.flags |= HyundaiFlags.CANFD_CAMERA_SCC.value
+
+      # CANFD_ALT_BUTTONS detection applies to BOTH LKA and non-LKA variants
+      # (i6n port: the CCNC car is LKA-steering AND uses ALT buttons — upstream
+      # only checks this in the non-LKA branch).
       if 0x1cf not in fingerprint[CAN.ECAN]:
-          ret.flags |= HyundaiFlags.CANFD_ALT_BUTTONS.value
+        ret.flags |= HyundaiFlags.CANFD_ALT_BUTTONS.value
 
       # Some LKA steering cars have alternative messages for gear checks
       # ICE cars do not have 0x130; GEARS message on 0x40 or 0x70 instead
@@ -88,10 +94,10 @@ class CarInterface(CarInterfaceBase):
         cfgs.insert(0, get_safety_config(structs.CarParams.SafetyModel.noOutput))
       ret.safetyConfigs = cfgs
 
-      if ret.flags & HyundaiFlags.CANFD_LKA_STEERING:
-        ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_LKA_STEERING.value
-        if ret.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT:
-          ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_LKA_STEERING_ALT.value
+      if ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
+        ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_LKA_STEER_MSG.value
+        if ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT:
+          ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_LKA_STEER_MSG_ALT.value
       if ret.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ALT_BUTTONS.value
       if ret.flags & HyundaiFlags.CANFD_CAMERA_SCC:
@@ -99,14 +105,14 @@ class CarInterface(CarInterfaceBase):
       # CCNC safety flag: required for panda to allow 0x161/0x162 TX on
       # any member of the HDA2-ALT + CCNC angle-control platform (Ioniq
       # 6 N and future 2025+ Hyundai/Kia/Genesis cars that share the
-      # CCNC | CANFD_LKA_STEERING_ALT flag combo), so we can suppress
+      # CCNC | CANFD_LKA_STEER_MSG_ALT flag combo), so we can suppress
       # spurious hands-on / HDP takeover alerts while openpilot steers.
       # Note: on HDA2-ALT the 0x161/0x162 publisher is native on bus 1
       # (not camera-forwarded), so panda cannot block the stock source;
       # suppression is best-effort (see c6a33de for the safety-side
       # check_relay=false requirement on this platform).
       if ret.flags & HyundaiFlags.CCNC and (
-        not (ret.flags & HyundaiFlags.CANFD_LKA_STEERING) or (ret.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT)
+        not (ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG) or (ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
       ):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CCNC.value
 
@@ -143,14 +149,25 @@ class CarInterface(CarInterfaceBase):
     ret.steerLimitTimer = 0.4
 
     # HDA2-ALT + CCNC angle-control platform (Ioniq 6 N 2026 and future
-    # 2025+ Hyundai/Kia/Genesis cars with CCNC | CANFD_LKA_STEERING_ALT)
+    # 2025+ Hyundai/Kia/Genesis cars with CCNC | CANFD_LKA_STEER_MSG_ALT)
     # uses angle-based control via LKAS_ALT's ADAS_StrAnglReqVal field.
     # LatControlAngle provides live steerRatio, angleOffsetDeg, and roll
     # compensation from liveParameters, which are critical for accurate
     # angle commands.
-    if ret.flags & HyundaiFlags.CCNC and ret.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT:
+    if ret.flags & HyundaiFlags.CCNC and ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT:
       ret.steerControlType = structs.CarParams.SteerControlType.angle
-      ret.minSteerSpeed = 20.0 / 3.6
+      # Phase 11: 20 km/h -> 5 km/h. controlsd's standstill gate
+      # (vEgo <= minSteerSpeed) silently killed CC.latActive below 20 km/h:
+      # routes 0x10-0x28 measured 27% of MADS-enabled time (1.4 h) with the
+      # UI green but no steering, 31 silent dropouts/h in city stop-and-go.
+      # The carcontroller's own low-speed machinery (LOW_SPEED_PASSTHROUGH
+      # 20/22 km/h latch, traffic_following hold, parking-mode latch) was
+      # built to manage exactly this regime and never ran because this gate
+      # sits upstream of it. 5 km/h keeps a floor at walking pace (angle
+      # control while nearly stopped serves no purpose; resume is wheel-
+      # anchored) and lets the low-speed latches own 5-20 km/h as designed.
+      # Kill switch: 20.0 / 3.6 restores the pre-Phase-11 gate.
+      ret.minSteerSpeed = 5.0 / 3.6
     else:
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
 
@@ -168,9 +185,6 @@ class CarInterface(CarInterfaceBase):
     ret.radarUnavailable = RADAR_START_ADDR not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
     ret.pcmCruise = not ret.openpilotLongitudinalControl
-    ret.startingState = True
-    ret.vEgoStarting = 0.1
-    ret.startAccel = 1.0
     ret.longitudinalActuatorDelay = 0.5
 
     if ret.openpilotLongitudinalControl:
@@ -252,6 +266,11 @@ class CarInterface(CarInterfaceBase):
 
     ret.intelligentCruiseButtonManagementAvailable = not (stock_cp.flags & HyundaiFlags.CANFD_ALT_BUTTONS)
 
+    # Encode angle steering vehicle model ID so the panda can use per-vehicle physics
+    if stock_cp.flags & (HyundaiFlags.CANFD_ANGLE_STEERING | HyundaiFlags.CCNC):
+      angle_model_id = ANGLE_STEERING_MODEL_BY_CAR.get(candidate, 0)
+      ret.safetyParam |= encode_angle_model_id(angle_model_id)
+
     return ret
 
   @staticmethod
@@ -270,15 +289,18 @@ class CarInterface(CarInterfaceBase):
     if CP.openpilotLongitudinalControl and not ((CP.flags & (HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CAMERA_SCC)) or
                                                 (CP_SP.flags & HyundaiFlagsSP.ENHANCED_SCC)):
       addr, bus = 0x7d0, CanBus(CP).ECAN if CP.flags & HyundaiFlags.CANFD else 0
-      if CP.flags & HyundaiFlags.CANFD_LKA_STEERING.value:
+      if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value:
         addr, bus = 0x730, CanBus(CP).ECAN
       disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control)
 
     # for blinkers
-    if CP.flags & HyundaiFlags.ENABLE_BLINKERS:
+    if CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:
       disable_ecu(can_recv, can_send, bus=CanBus(CP).ECAN, addr=0x7B1, com_cont_req=communication_control)
 
   @staticmethod
-  def deinit(CP, can_recv, can_send):
+  def deinit(CP, can_recv, can_send, CP_SP=None):
+    """Re-enable the ECUs init disabled. Callers should pass CP_SP: without it ENHANCED_SCC is unknown and an ESCC
+    car would get ENABLE_RX_ENABLE_TX sent to a radar init never disabled (no caller exists today)."""
     communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.ENABLE_RX_ENABLE_TX, uds.MESSAGE_TYPE.NORMAL])
-    CarInterface.init(CP, can_recv, can_send, communication_control)
+    # Phase 138 (audit can-6): init takes CP_SP second; the old call shifted every argument by one
+    CarInterface.init(CP, CP_SP if CP_SP is not None else structs.CarParamsSP(), can_recv, can_send, communication_control)

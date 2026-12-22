@@ -25,7 +25,7 @@ class CarStateExt:
 
     if self.CP.flags & HyundaiFlags.CANFD:
       if self.CP_SP.flags & HyundaiFlagsSP.SPEED_LIMIT_AVAILABLE:
-        bus = cp if self.CP.flags & HyundaiFlags.CANFD_LKA_STEERING else cp_cam
+        bus = cp if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG else cp_cam
         speed_limit = bus.vl["FR_CMR_02_100ms"]["ISLW_SpdCluMainDis"]
     else:
       nav, cam = 0, 0
@@ -84,8 +84,3 @@ class CarStateExt:
     self.aBasis = cp.vl["TCS"]["aBasis"]
 
     ret_sp.speedLimit = self.update_speed_limit(cp, cp_cam) * speed_factor
-
-    ret_sp.mdpsSteeringAngle = cp.vl["MDPS"]["STEERING_ANGLE"]
-    ret_sp.mdpsLkaAngleActive = int(cp.vl["MDPS"]["LKA_ANGLE_ACTIVE"])
-    ret_sp.mdpsLkaAngleFault = cp.vl["MDPS"]["LKA_ANGLE_FAULT"] != 0
-    ret_sp.mdpsCounter = int(cp.vl["MDPS"]["COUNTER"])

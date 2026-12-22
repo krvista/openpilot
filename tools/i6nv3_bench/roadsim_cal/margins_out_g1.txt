@@ -1,0 +1,60 @@
+
+== nominal: gain margin x / delay margin s (s-bend: peak cm at 0 extra / delay margin s)
+  straight 50 km/h   CAL_G1 3.54/0.57 | CAL_G097 3.65/0.59 | CAL_HI_G1 2.94/0.50 | CAL_SMALL_G1 2.83/0.48
+  straight 60 km/h   CAL_G1 3.16/0.50 | CAL_G097 3.27/0.52 | CAL_HI_G1 2.61/0.44 | CAL_SMALL_G1 2.50/0.42
+  straight 70 km/h   CAL_G1 3.00/0.48 | CAL_G097 3.05/0.50 | CAL_HI_G1 2.50/0.42 | CAL_SMALL_G1 2.39/0.40
+  straight 80 km/h   CAL_G1 2.78/0.46 | CAL_G097 2.89/0.48 | CAL_HI_G1 2.34/0.40 | CAL_SMALL_G1 2.29/0.38
+  straight 90 km/h   CAL_G1 2.61/0.44 | CAL_G097 2.72/0.46 | CAL_HI_G1 2.23/0.38 | CAL_SMALL_G1 2.12/0.35
+  straight 100 km/h  CAL_G1 2.45/0.40 | CAL_G097 2.50/0.42 | CAL_HI_G1 2.07/0.33 | CAL_SMALL_G1 2.01/0.33
+  straight 110 km/h  CAL_G1 2.29/0.37 | CAL_G097 2.39/0.38 | CAL_HI_G1 1.96/0.31 | CAL_SMALL_G1 1.90/0.29
+  straight 120 km/h  CAL_G1 2.18/0.33 | CAL_G097 2.23/0.35 | CAL_HI_G1 1.85/0.27 | CAL_SMALL_G1 1.79/0.25
+  curve 40 m @30     CAL_G1 1.48/1.20 | CAL_G097 1.51/1.20 | CAL_HI_G1 1.48/1.20 | CAL_SMALL_G1 1.48/1.18
+  curve 60 m @40     CAL_G1 2.49/0.93 | CAL_G097 2.57/0.64 | CAL_HI_G1 2.49/0.58 | CAL_SMALL_G1 2.49/0.56
+  curve 80 m @50     CAL_G1 2.13/0.45 | CAL_G097 2.19/0.46 | CAL_HI_G1 2.13/0.40 | CAL_SMALL_G1 2.13/0.37
+  curve 150 m @60    CAL_G1 4.21/0.41 | CAL_G097 4.32/0.42 | CAL_HI_G1 3.58/0.34 | CAL_SMALL_G1 3.45/0.32
+  curve 250 m @80    CAL_G1 2.93/0.35 | CAL_G097 3.01/0.38 | CAL_HI_G1 2.13/0.30 | CAL_SMALL_G1 2.03/0.28
+  curve 500 m @100   CAL_G1 2.24/0.30 | CAL_G097 2.30/0.31 | CAL_HI_G1 1.86/0.25 | CAL_SMALL_G1 1.78/0.23
+  sbend 60 m @40     CAL_G1 40.5cm/0.34 | CAL_G097 61.3cm/0.43 | CAL_HI_G1 38.4cm/0.28 | CAL_SMALL_G1 38.3cm/0.26
+  sbend 150 m @60    CAL_G1 17.7cm/0.26 | CAL_G097 14.6cm/0.25 | CAL_HI_G1 11.1cm/0.14 | CAL_SMALL_G1 9.2cm/0.10
+  sbend 300 m @80    CAL_G1 16.8cm/0.29 | CAL_G097 14.0cm/0.28 | CAL_HI_G1 11.8cm/0.17 | CAL_SMALL_G1 10.2cm/0.14
+  sbend 600 m @100   CAL_G1 12.8cm/0.34 | CAL_G097 10.6cm/0.34 | CAL_HI_G1 9.4cm/0.20 | CAL_SMALL_G1 8.8cm/0.17
+
+== stiff: gain margin x / delay margin s (s-bend: peak cm at 0 extra / delay margin s)
+  straight 50 km/h   CAL_G1 3.21/0.52 | CAL_G097 3.32/0.53 | CAL_HI_G1 2.67/0.46 | CAL_SMALL_G1 2.56/0.44
+  straight 60 km/h   CAL_G1 2.89/0.46 | CAL_G097 3.00/0.48 | CAL_HI_G1 2.45/0.40 | CAL_SMALL_G1 2.34/0.37
+  straight 70 km/h   CAL_G1 2.67/0.44 | CAL_G097 2.78/0.44 | CAL_HI_G1 2.29/0.38 | CAL_SMALL_G1 2.18/0.35
+  straight 80 km/h   CAL_G1 2.50/0.40 | CAL_G097 2.56/0.42 | CAL_HI_G1 2.12/0.35 | CAL_SMALL_G1 2.01/0.33
+  straight 90 km/h   CAL_G1 2.34/0.37 | CAL_G097 2.39/0.38 | CAL_HI_G1 1.96/0.31 | CAL_SMALL_G1 1.90/0.29
+  straight 100 km/h  CAL_G1 2.12/0.33 | CAL_G097 2.23/0.35 | CAL_HI_G1 1.85/0.27 | CAL_SMALL_G1 1.74/0.25
+  straight 110 km/h  CAL_G1 2.01/0.29 | CAL_G097 2.07/0.31 | CAL_HI_G1 1.68/0.22 | CAL_SMALL_G1 1.63/0.22
+  straight 120 km/h  CAL_G1 1.85/0.25 | CAL_G097 1.90/0.27 | CAL_HI_G1 1.57/0.20 | CAL_SMALL_G1 1.52/0.18
+  curve 40 m @30     CAL_G1 1.81/0.96 | CAL_G097 1.86/0.99 | CAL_HI_G1 1.81/0.90 | CAL_SMALL_G1 1.81/0.89
+  curve 60 m @40     CAL_G1 3.91/0.49 | CAL_G097 4.02/0.50 | CAL_HI_G1 3.42/0.44 | CAL_SMALL_G1 3.34/0.42
+  curve 80 m @50     CAL_G1 3.47/0.39 | CAL_G097 3.58/0.41 | CAL_HI_G1 3.37/0.32 | CAL_SMALL_G1 3.26/0.30
+  curve 150 m @60    CAL_G1 2.60/0.34 | CAL_G097 2.68/0.36 | CAL_HI_G1 2.13/0.29 | CAL_SMALL_G1 2.03/0.27
+  curve 250 m @80    CAL_G1 2.22/0.29 | CAL_G097 2.30/0.30 | CAL_HI_G1 1.86/0.22 | CAL_SMALL_G1 1.75/0.21
+  curve 500 m @100   CAL_G1 1.92/0.22 | CAL_G097 1.97/0.24 | CAL_HI_G1 1.59/0.16 | CAL_SMALL_G1 1.51/0.15
+  sbend 60 m @40     CAL_G1 27.6cm/0.29 | CAL_G097 42.0cm/0.36 | CAL_HI_G1 26.0cm/0.21 | CAL_SMALL_G1 26.0cm/0.19
+  sbend 150 m @60    CAL_G1 18.9cm/0.28 | CAL_G097 16.0cm/0.27 | CAL_HI_G1 13.3cm/0.15 | CAL_SMALL_G1 11.7cm/0.13
+  sbend 300 m @80    CAL_G1 17.7cm/0.33 | CAL_G097 15.4cm/0.30 | CAL_HI_G1 13.7cm/0.21 | CAL_SMALL_G1 12.4cm/0.17
+  sbend 600 m @100   CAL_G1 13.4cm/0.29 | CAL_G097 11.6cm/0.30 | CAL_HI_G1 10.8cm/0.20 | CAL_SMALL_G1 10.8cm/0.18
+
+== lagged: gain margin x / delay margin s (s-bend: peak cm at 0 extra / delay margin s)
+  straight 50 km/h   CAL_G1 2.61/0.46 | CAL_G097 2.72/0.48 | CAL_HI_G1 2.23/0.40 | CAL_SMALL_G1 2.18/0.38
+  straight 60 km/h   CAL_G1 2.34/0.40 | CAL_G097 2.39/0.42 | CAL_HI_G1 2.01/0.33 | CAL_SMALL_G1 1.90/0.31
+  straight 70 km/h   CAL_G1 2.23/0.38 | CAL_G097 2.29/0.40 | CAL_HI_G1 1.90/0.33 | CAL_SMALL_G1 1.85/0.31
+  straight 80 km/h   CAL_G1 2.12/0.37 | CAL_G097 2.18/0.38 | CAL_HI_G1 1.85/0.29 | CAL_SMALL_G1 1.74/0.29
+  straight 90 km/h   CAL_G1 1.96/0.33 | CAL_G097 2.01/0.35 | CAL_HI_G1 1.74/0.27 | CAL_SMALL_G1 1.68/0.25
+  straight 100 km/h  CAL_G1 1.85/0.29 | CAL_G097 1.90/0.31 | CAL_HI_G1 1.63/0.23 | CAL_SMALL_G1 1.57/0.23
+  straight 110 km/h  CAL_G1 1.74/0.27 | CAL_G097 1.79/0.29 | CAL_HI_G1 1.52/0.20 | CAL_SMALL_G1 1.46/0.18
+  straight 120 km/h  CAL_G1 1.63/0.23 | CAL_G097 1.68/0.25 | CAL_HI_G1 1.41/0.18 | CAL_SMALL_G1 1.36/0.16
+  curve 40 m @30     CAL_G1 1.48/1.17 | CAL_G097 1.51/1.17 | CAL_HI_G1 1.48/1.09 | CAL_SMALL_G1 1.48/1.07
+  curve 60 m @40     CAL_G1 2.49/0.54 | CAL_G097 2.57/0.55 | CAL_HI_G1 2.49/0.47 | CAL_SMALL_G1 2.52/0.45
+  curve 80 m @50     CAL_G1 2.13/0.35 | CAL_G097 2.19/0.36 | CAL_HI_G1 2.13/0.30 | CAL_SMALL_G1 2.13/0.28
+  curve 150 m @60    CAL_G1 3.17/0.30 | CAL_G097 3.28/0.31 | CAL_HI_G1 2.79/0.25 | CAL_SMALL_G1 2.68/0.23
+  curve 250 m @80    CAL_G1 1.89/0.26 | CAL_G097 1.94/0.28 | CAL_HI_G1 1.59/0.19 | CAL_SMALL_G1 1.53/0.17
+  curve 500 m @100   CAL_G1 1.64/0.20 | CAL_G097 1.70/0.21 | CAL_HI_G1 1.40/0.15 | CAL_SMALL_G1 1.34/0.13
+  sbend 60 m @40     CAL_G1 47.3cm/0.14 | CAL_G097 65.8cm/0.18 | CAL_HI_G1 67.0cm/0.17 | CAL_SMALL_G1 74.0cm/0.18
+  sbend 150 m @60    CAL_G1 20.0cm/0.11 | CAL_G097 16.2cm/0.09 | CAL_HI_G1 30.9cm/0.11 | CAL_SMALL_G1 34.7cm/0.11
+  sbend 300 m @80    CAL_G1 16.3cm/0.12 | CAL_G097 12.7cm/0.10 | CAL_HI_G1 24.5cm/0.15 | CAL_SMALL_G1 27.3cm/0.15
+  sbend 600 m @100   CAL_G1 12.1cm/0.15 | CAL_G097 9.0cm/0.11 | CAL_HI_G1 17.4cm/0.18 | CAL_SMALL_G1 19.1cm/0.17

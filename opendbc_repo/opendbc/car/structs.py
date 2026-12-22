@@ -6,12 +6,8 @@ import os
 import capnp
 from opendbc.car.common.basedir import BASEDIR
 
-# TODO: remove car from cereal/__init__.py and always import from opendbc
-try:
-  from cereal import car
-except ImportError:
-  capnp.remove_import_hook()
-  car = capnp.load(os.path.join(BASEDIR, "car.capnp"))
+capnp.remove_import_hook()
+car = capnp.load(os.path.join(BASEDIR, "car.capnp"), imports=[BASEDIR])
 
 CarState = car.CarState
 RadarData = car.RadarData
@@ -148,6 +144,19 @@ class CarControlSP:
   leadOne: 'LeadData' = field(default_factory=lambda: LeadData())
   leadTwo: 'LeadData' = field(default_factory=lambda: LeadData())
   intelligentCruiseButtonManagement: 'IntelligentCruiseButtonManagement' = field(default_factory=lambda: IntelligentCruiseButtonManagement())
+  lateralLaneChangeActive: bool = auto_field()   # Phase 37b-2: model laneChangeStarting
+  laneLineProbMin: float = auto_field()          # Phase 45: min inner lane-line prob (0.0 = unknown)
+  stockLfaWithOp: bool = auto_field()            # Phase 72 profile switch; unused since Phase 89 (always False, kept in step with custom.capnp)
+  latGranted: bool = True                        # Phase 75e: the panda allows lateral control (absent / default = True)
+  gpsFixSeen: bool = True                        # Phase 76: GPS has had a fix since start (absent / default = True)
+  cornerAhead: float = auto_field()              # Phase 107c: corner-ahead firm-up weight 0..1 (absent / default = 0.0)
+  cornerAheadAddDeg: float = auto_field()        # Phase 107: anticipation add in the request, wheel deg (default 0.0)
+  pressFadeDeg: float = auto_field()             # Phase 106: wire may move this far off the request toward the wheel (0 = none)
+  slipHoldSide: int = auto_field()               # Phase 151: slip guard's held side (+1 / -1 wheel-angle sign, 0 = none)
+  laneAvoidWithheldDeg: float = auto_field()     # Phase 183 / 189: lane share for the hands-off bus angle, wheel deg (0 = none)
+  laneShareWithheldDeg: float = auto_field()     # Phase 194 (log only): its withheld part (Phases 183 / 186)
+  laneShareInnerDeg: float = auto_field()        # Phase 194 (log only): its inner margin part (Phase 189)
+  laneShareInnerFlags: int = auto_field()        # Phase 194 (log only): why the inner part is 0 or reduced (controlsd LIS_*)
 
   @auto_dataclass
   class Param:
@@ -170,7 +179,7 @@ class CarControlSP:
 @auto_dataclass
 class CarStateSP:
   speedLimit: float = auto_field()
-  mdpsSteeringAngle: float = auto_field()
-  mdpsLkaAngleActive: int = auto_field()
-  mdpsLkaAngleFault: bool = auto_field()
-  mdpsCounter: int = auto_field()
+  # i6n Phase 27: mirrored from the CarController by card.py (not set by
+  # carstate) — True while lateral is intentionally passive with latActive on.
+  lateralControlPaused: bool = auto_field()
+  steerFlags: int = auto_field()            # i6n Phase 46: CarController steering flags (carcontroller.py SF_*)

@@ -1,0 +1,646 @@
+using Cxx = import "/include/c++.capnp";
+$Cxx.namespace("cereal");
+
+@0xb526ba661d550a59;
+
+# custom.capnp: a home for empty structs reserved for custom forks
+# These structs are guaranteed to remain reserved and empty in mainline
+# cereal, so use these if you want custom events in your fork.
+
+# DO rename the structs
+# DON'T change the identifier (e.g. @0x81c2f05a394cf4af)
+
+struct ModularAssistiveDrivingSystem {
+  state @0 :ModularAssistiveDrivingSystemState;
+  enabled @1 :Bool;
+  active @2 :Bool;
+  available @3 :Bool;
+
+  enum ModularAssistiveDrivingSystemState {
+    disabled @0;
+    paused @1;
+    enabled @2;
+    softDisabling @3;
+    overriding @4;
+  }
+}
+
+struct IntelligentCruiseButtonManagement {
+  state @0 :IntelligentCruiseButtonManagementState;
+  sendButton @1 :SendButtonState;
+  vTarget @2 :Float32;
+
+  enum IntelligentCruiseButtonManagementState {
+    inactive @0;      # No button press or default state
+    preActive @1;     # Pre-active state before transitioning to increasing or decreasing
+    increasing @2;    # Increasing speed
+    decreasing @3;    # Decreasing speed
+    holding @4;       # Holding steady speed
+  }
+
+  enum SendButtonState {
+    none @0;
+    increase @1;
+    decrease @2;
+  }
+}
+
+# Same struct as Log.RadarState.LeadData
+struct LeadData {
+  dRel @0 :Float32;
+  yRel @1 :Float32;
+  vRel @2 :Float32;
+  aRel @3 :Float32;
+  vLead @4 :Float32;
+  dPath @6 :Float32;
+  vLat @7 :Float32;
+  vLeadK @8 :Float32;
+  aLeadK @9 :Float32;
+  fcw @10 :Bool;
+  status @11 :Bool;
+  aLeadTau @12 :Float32;
+  modelProb @13 :Float32;
+  radar @14 :Bool;
+  radarTrackId @15 :Int32 = -1;
+
+  aLeadDEPRECATED @5 :Float32;
+}
+
+struct SelfdriveStateSP @0x81c2f05a394cf4af {
+  mads @0 :ModularAssistiveDrivingSystem;
+  intelligentCruiseButtonManagement @1 :IntelligentCruiseButtonManagement;
+  buttonsPressed @2 :UInt16;
+  buttonsReleaseToggle @3 :UInt16;
+
+  enum AudibleAlert {
+    none @0;
+
+    engage @1;
+    disengage @2;
+    refuse @3;
+
+    warningSoft @4;
+    warningImmediate @5;
+
+    prompt @6;
+    promptRepeat @7;
+    promptDistracted @8;
+
+    # unused, these are reserved for upstream events so we don't collide
+    reserved9 @9;
+    reserved10 @10;
+    reserved11 @11;
+    reserved12 @12;
+    reserved13 @13;
+    reserved14 @14;
+    reserved15 @15;
+    reserved16 @16;
+    reserved17 @17;
+    reserved18 @18;
+    reserved19 @19;
+    reserved20 @20;
+    reserved21 @21;
+    reserved22 @22;
+    reserved23 @23;
+    reserved24 @24;
+    reserved25 @25;
+    reserved26 @26;
+    reserved27 @27;
+    reserved28 @28;
+    reserved29 @29;
+    reserved30 @30;
+
+    promptSingleLow @31;
+    promptSingleHigh @32;
+  }
+}
+
+struct ModelManagerSP @0xaedffd8f31e7b55d {
+  activeBundle @0 :ModelBundle;
+  selectedBundle @1 :ModelBundle;
+  availableBundles @2 :List(ModelBundle);
+
+  struct DownloadUri {
+    uri @0 :Text;
+    sha256 @1 :Text;
+  }
+
+  enum DownloadStatus {
+    notDownloading @0;
+    downloading @1;
+    downloaded @2;
+    cached @3;
+    failed @4;
+    verifying @5;
+  }
+
+  struct DownloadProgress {
+    status @0 :DownloadStatus;
+    progress @1 :Float32;
+    eta @2 :UInt32;
+  }
+
+  struct Chunk {
+    fileName @0 :Text;
+    sha256 @1 :Text;
+  }
+
+  struct Artifact {
+    fileName @0 :Text;
+    downloadUri @1 :DownloadUri;
+    downloadProgress @2 :DownloadProgress;
+    chunks @3 :List(Chunk);
+  }
+
+  struct Model {
+    type @0 :Type;
+    artifact @1 :Artifact;  # Main artifact
+    metadata @2 :Artifact;  # Metadata artifact
+
+    enum Type {
+      supercombo @0;
+      navigation @1;
+      vision @2;
+      policy @3;
+      offPolicy @4;
+      onPolicy @5;
+      chunked @6;
+    }
+  }
+
+  enum Runner {
+    snpe @0;
+    tinygrad @1;
+    stock @2;
+  }
+
+  struct Override {
+    key @0 :Text;
+    value @1 :Text;
+  }
+
+  struct ModelBundle {
+    index @0 :UInt32;
+    internalName @1 :Text;
+    displayName @2 :Text;
+    models @3 :List(Model);
+    status @4 :DownloadStatus;
+    generation @5 :UInt32;
+    environment @6 :Text;
+    runner @7 :Runner;
+    is20hz @8 :Bool;
+    ref @9 :Text;
+    minimumSelectorVersion @10 :UInt32;
+    overrides @11 :List(Override);
+  }
+}
+
+struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
+  dec @0 :DynamicExperimentalControl;
+  longitudinalPlanSource @1 :LongitudinalPlanSource;
+  smartCruiseControl @2 :SmartCruiseControl;
+  speedLimit @3 :SpeedLimit;
+  vTarget @4 :Float32;
+  aTarget @5 :Float32;
+  events @6 :List(OnroadEventSP.Event);
+  e2eAlerts @7 :E2eAlerts;
+
+  struct DynamicExperimentalControl {
+    state @0 :DynamicExperimentalControlState;
+    enabled @1 :Bool;
+    active @2 :Bool;
+
+    enum DynamicExperimentalControlState {
+      acc @0;
+      blended @1;
+    }
+  }
+
+  struct SmartCruiseControl {
+    vision @0 :Vision;
+    map @1 :Map;
+
+    struct Vision {
+      state @0 :VisionState;
+      vTarget @1 :Float32;
+      aTarget @2 :Float32;
+      currentLateralAccel @3 :Float32;
+      maxPredictedLateralAccel @4 :Float32;
+      enabled @5 :Bool;
+      active @6 :Bool;
+    }
+
+    struct Map {
+      state @0 :MapState;
+      vTarget @1 :Float32;
+      aTarget @2 :Float32;
+      enabled @3 :Bool;
+      active @4 :Bool;
+    }
+
+    enum VisionState {
+      disabled @0; # System disabled or inactive.
+      enabled @1; # No predicted substantial turn on vision range.
+      entering @2; # A substantial turn is predicted ahead, adapting speed to turn comfort levels.
+      turning @3; # Actively turning. Managing acceleration to provide a roll on turn feeling.
+      leaving @4; # Road ahead straightens. Start to allow positive acceleration.
+      overriding @5; # System overriding with manual control.
+    }
+
+    enum MapState {
+      disabled @0; # System disabled or inactive.
+      enabled @1; # No predicted substantial turn on map range.
+      turning @2; # Actively turning. Managing acceleration to provide a roll on turn feeling.
+      overriding @3; # System overriding with manual control.
+    }
+  }
+
+  struct SpeedLimit {
+    resolver @0 :Resolver;
+    assist @1 :Assist;
+
+    struct Resolver {
+      speedLimit @0 :Float32;
+      distToSpeedLimit @1 :Float32;
+      source @2 :Source;
+      speedLimitOffset @3 :Float32;
+      speedLimitLast @4 :Float32;
+      speedLimitFinal @5 :Float32;
+      speedLimitFinalLast @6 :Float32;
+      speedLimitValid @7 :Bool;
+      speedLimitLastValid @8 :Bool;
+    }
+
+    struct Assist {
+      state @0 :AssistState;
+      enabled @1 :Bool;
+      active @2 :Bool;
+      vTarget @3 :Float32;
+      aTarget @4 :Float32;
+    }
+
+    enum Source {
+      none @0;
+      car @1;
+      map @2;
+    }
+
+    enum AssistState {
+      disabled @0;
+      inactive @1; # No speed limit set or not enabled by parameter.
+      preActive @2;
+      pending @3; # Awaiting new speed limit.
+      adapting @4; # Reducing speed to match new speed limit.
+      active @5; # Cruising at speed limit.
+    }
+  }
+
+  enum LongitudinalPlanSource {
+    cruise @0;
+    sccVision @1;
+    sccMap @2;
+    speedLimitAssist @3;
+  }
+
+  struct E2eAlerts {
+    greenLightAlert @0 :Bool;
+    leadDepartAlert @1 :Bool;
+  }
+}
+
+struct OnroadEventSP @0xda96579883444c35 {
+  events @0 :List(Event);
+
+  struct Event {
+    name @0 :EventName;
+
+    # event types
+    enable @1 :Bool;
+    noEntry @2 :Bool;
+    warning @3 :Bool;   # alerts presented only when  enabled or soft disabling
+    userDisable @4 :Bool;
+    softDisable @5 :Bool;
+    immediateDisable @6 :Bool;
+    preEnable @7 :Bool;
+    permanent @8 :Bool; # alerts presented regardless of openpilot state
+    overrideLateral @10 :Bool;
+    overrideLongitudinal @9 :Bool;
+  }
+
+  enum EventName {
+    lkasEnable @0;
+    lkasDisable @1;
+    manualSteeringRequired @2;
+    manualLongitudinalRequired @3;
+    silentLkasEnable @4;
+    silentLkasDisable @5;
+    silentBrakeHold @6;
+    silentWrongGear @7;
+    silentReverseGear @8;
+    silentDoorOpen @9;
+    silentSeatbeltNotLatched @10;
+    silentParkBrake @11;
+    controlsMismatchLateral @12;
+    hyundaiRadarTracksConfirmed @13;
+    experimentalModeSwitched @14;
+    wrongCarModeAlertOnly @15;
+    pedalPressedAlertOnly @16;
+    laneTurnLeft @17;
+    laneTurnRight @18;
+    speedLimitPreActive @19;
+    speedLimitActive @20;
+    speedLimitChanged @21;
+    speedLimitPending @22;
+    e2eChime @23;
+    laneChangeRoadEdge @24;
+    # i6n Phase 75
+    cruiseMainRequired @25;   # LFA button pressed with SCC main off: lateral cannot be granted
+    lateralPaused @26;        # the steering request is passive with lateral on (prompt)
+    factoryLfaActive @27;     # the factory LFA is steering instead of openpilot
+    lfaHoldOffPaused @28;     # the factory LFA is no longer being switched off (hold-off paused)
+    lateralPausedStatus @29;  # i6n Phase 102: persistent status line while the request stays passive
+    escModeOff @30;           # i6n Phase 117 (removed in Phase 137, 12-08): no longer raised; ordinal kept
+    modelOutputInvalid @31;   # i6n Phase 140 (audit ctl-3): the model action stayed non-finite (fault, MADS soft disable)
+    heavyRainNotice @32;      # i6n Phase 151: wiper lever LOW / HIGH with MADS active - informational status line only
+  }
+}
+
+struct CarParamsSP @0x80ae746ee2596b11 {
+  flags @0 :UInt32;        # flags for car specific quirks in sunnypilot
+  safetyParam @1 : Int16;  # flags for sunnypilot's custom safety flags
+  pcmCruiseSpeed @3 :Bool;
+  intelligentCruiseButtonManagementAvailable @4 :Bool;
+  enableGasInterceptor @5 :Bool;
+
+  neuralNetworkLateralControl @2 :NeuralNetworkLateralControl;
+
+  struct NeuralNetworkLateralControl {
+    model @0 :Model;
+    fuzzyFingerprint @1 :Bool;
+
+    struct Model {
+      path @0 :Text;
+      name @1 :Text;
+    }
+  }
+}
+
+struct CarControlSP @0xa5cd762cd951a455 {
+  mads @0 :ModularAssistiveDrivingSystem;
+  params @1 :List(Param);
+  leadOne @2 :LeadData;
+  leadTwo @3 :LeadData;
+  intelligentCruiseButtonManagement @4 :IntelligentCruiseButtonManagement;
+  # Phase 37b-2: model laneChangeState == laneChangeStarting (op is actively
+  # crossing); lets the car controller tell op's own lane change from a queued one
+  lateralLaneChangeActive @5 :Bool;
+  # Phase 45: min(inner-left, inner-right) model lane-line probability. Lets the car controller release the
+  # parking-mode latch once the car is plainly on a marked road. 0.0 when absent (old logs) = never releases.
+  laneLineProbMin @6 :Float32;
+  # i6n Phase 72: True = the pre-72 behaviour (factory LFA switched on with MADS, Phase 6-69 stack); False (default) =
+  # openpilot steers alone. Phase 89: that behaviour was removed - never written (always False), kept for old logs.
+  stockLfaWithOp @7 :Bool;
+  # i6n Phase 75: the panda currently allows lateral control (controlsd, from pandaStates). While False with latActive
+  # the car controller sends passive frames and keeps its request on the wheel. Default true: a message without the
+  # field (old logs, replay) behaves as before.
+  latGranted @8 :Bool = true;
+  # i6n Phase 76: GPS has had a fix since openpilot started (controlsd, latched). False = not yet: with low speed that is
+  # a parking-mode signature (underground car park / cold start). Default true: old logs carry no such signature.
+  gpsFixSeen @9 :Bool = true;
+  # i6n Phase 107c: a corner is coming and op is pre-turning into it, hands off (controlsd, 0..1, held ~1 s). The car
+  # controller raises the hands-off ACI gain toward its own error-boost ceiling with it. 0.0 = none (old logs, replay).
+  cornerAhead @10 :Float32;
+  # i6n Phase 107: the anticipation add (pre-turn / pre-unwind) in the request, wheel degrees (steeringAngleDeg sign).
+  # The car controller runs its gain path on the request without it, so no gain comes from the add. 0.0 = none.
+  cornerAheadAddDeg @11 :Float32;
+  # i6n Phase 106: degrees the car controller may move its WIRE off the request toward the wheel while the driver presses
+  # (the request without the Phase 106 fade minus the request with it; controlsd). actuators.steeringAngleDeg stays the
+  # request without the fade, so every gain path of the car controller reads it as before. 0 (default) = no fade.
+  pressFadeDeg @12 :Float32;
+  # i6n Phase 151: the slip / understeer guard's held side (controlsd selfdrive/controls/lib/rain_guard.py; yaw-rate vs
+  # wheel-angle curvature), steeringAngleDeg sign: +1 / -1, 0 = none (default: old logs, replay). The car controller
+  # acts on it only in rain mode: the wire does not move further out on that side (values.py RAIN_SLIP_HOLD).
+  slipHoldSide @13 :Int8;
+  # i6n Phase 183 / 186 / 189: the lane share for the hands-off bus angle, wheel degrees (steeringAngleDeg sign), the sum
+  # of two parts (controlsd): what the Phase 83 avoidance release withholds from the request (the lane terms with the
+  # release weight at 1 minus the lane terms sent), only in a curve and toward its outside (Phase 186); and the inner
+  # margin share (Phase 189: less turning into a curve whose planned line comes too close to the inner lane line). Neither
+  # is in the request. The car controller adds it to the bus angle only on frames without a hand (values.py
+  # LANE_AVOID_RELEASE_OFF_WIRE, LANE_AVOID_OFF_WIRE_*); what is on the bus: carStateSP.mdpsZeroBusDeg, mdpsZeroFlags bit 3.
+  # 0.0 = none (default: old logs, replay).
+  laneAvoidWithheldDeg @14 :Float32;
+  # i6n Phase 194 (log only: nothing reads them): the two parts of laneAvoidWithheldDeg after their gates, wheel degrees
+  # (the withheld share of Phases 183 / 186, the inner margin share of Phase 189), and why the inner share is 0 or reduced
+  # this frame (controlsd LIS_*: bit 0 unusable (blinker / lane change / press / dropout / unreadable / non-finite model
+  # action), 1 not in a curve, 2 speed, 3 lane-line probability, 4 blind spot on the outer side (or the published part
+  # within the hold and rise after one on its side), 5 lane width, 6 the plan leaves the lane, 7 the car stands outside
+  # of the lane centre, 8 limited by the request, 9 the planned margin is not short, 10 Phase 186's weight below 1,
+  # 11 at its lateral-acceleration cap, 12 wanted but still inside its backlash: nothing published yet). Each part is
+  # limited to +-5 deg on its own, as the sum is: where that limit acts the parts need not add up to
+  # laneAvoidWithheldDeg. What the car controller has on the bus of them: carStateSP.laneShareBusDeg. 0 = none
+  # (default: old logs).
+  laneShareWithheldDeg @15 :Float32;
+  laneShareInnerDeg @16 :Float32;
+  laneShareInnerFlags @17 :UInt16;
+
+  struct Param {
+    key @0 :Text;
+    type @2 :ParamType;
+    value @3 :Data;
+
+    valueDEPRECATED @1 :Text; # The data type change may cause issues with backwards compatibility.
+  }
+
+  enum ParamType {
+    string @0;
+    bool @1;
+    int @2;
+    float @3;
+    time @4;
+    json @5;
+    bytes @6;
+  }
+}
+
+struct BackupManagerSP @0xf98d843bfd7004a3 {
+  backupStatus @0 :Status;
+  restoreStatus @1 :Status;
+  backupProgress @2 :Float32;
+  restoreProgress @3 :Float32;
+  lastError @4 :Text;
+  currentBackup @5 :BackupInfo;
+  backupHistory @6 :List(BackupInfo);
+
+  enum Status {
+    idle @0;
+    inProgress @1;
+    completed @2;
+    failed @3;
+  }
+
+  struct Version {
+    major @0 :UInt16;
+    minor @1 :UInt16;
+    patch @2 :UInt16;
+    build @3 :UInt16;
+    branch @4 :Text;
+  }
+
+  struct MetadataEntry {
+    key @0 :Text;
+    value @1 :Text;
+    tags @2 :List(Text);
+  }
+
+  struct BackupInfo {
+    deviceId @0 :Text;
+    version @1 :UInt32;
+    config @2 :Text;
+    isEncrypted @3 :Bool;
+    createdAt @4 :Text;  # ISO timestamp
+    updatedAt @5 :Text;  # ISO timestamp
+    sunnypilotVersion @6 :Version;
+    backupMetadata @7 :List(MetadataEntry);
+  }
+}
+
+struct CarStateSP @0xb86e6369214c01c8 {
+  speedLimit @0 :Float32;
+  # i6n Phase 27: True while the carcontroller intentionally holds lateral
+  # passive (parking mode / low-speed passthrough / angle-passive) with
+  # latActive still set — mirrored from the CarController by card.py so the
+  # UI can show the paused presentation instead of "engaged".
+  lateralControlPaused @1 :Bool;
+  # i6n Phase 46: which CarController steering latches / yield paths acted on the
+  # previous control step (bits: opendbc hyundai carcontroller.py SF_*), mirrored by card.py.
+  steerFlags @2 :UInt32;
+  # i6n Phase 72: what the vehicle's ADAS controller does with our steering request on the previous control step
+  # (bits: opendbc hyundai carcontroller.py GW_* - valid, factory LFA on / active, relayed, solo profile, button pulse,
+  # follow band binding, hold-off paused), mirrored by card.py.
+  gatewayFlags @3 :UInt8;
+  # i6n Phase 75: why the steering request is passive although lateral is on, on the previous control step
+  # (opendbc hyundai carcontroller.py PR_*; 0 = it is not passive), mirrored by card.py.
+  lateralPausedReason @4 :UInt8;
+  # i6n Phase 105: a hand on the wheel as the car controller saw it on the previous control step (bits: opendbc
+  # hyundai carcontroller.py HF_* - any hand, press, capacitive HOD, torque), mirrored by card.py. Read by controlsd only
+  # to hold its learning states; HOD never gates or scales steering.
+  handFlags @5 :UInt8;
+  # i6n Phase 117: the drive-mode controller's ESC mode (ICSC_02.DMIC_EscModSta: 2 normal, 5 in N2; -1 unknown), mirrored
+  # by card.py from CarState.esc_mode. Log only since Phase 137 (12-08): nothing reads it; the factory SCC cancels the cruise when it leaves normal.
+  escModeSta @6 :Int8;
+  # i6n Phase 128: the driver pushes toward the one blinker on (+1 left, -1 right, 0 none), computed by card.py at 100 Hz
+  # (selfdrive/controls/lib/desire_helper.py SoftLaneChangePush: column torque >= LC_DESIRE_SOFT_NM toward that side for
+  # LC_DESIRE_SOFT_FRAMES, no opposite torque in the last 0.5 s). Read by the desire helper only, to start the model lane
+  # change from preLaneChange; it never gates or scales steering.
+  laneChangeSoftPush @7 :Int8;
+  # i6n Phase 130: the factory camera's own inner lane lines (FR_CMR_03_50ms 0x1B5, ECAN; opendbc hyundai CarState.fcam_lines),
+  # mirrored by card.py: position at the car (m, + = right) and quality (0-7; -1 = unknown: not parsed / not received /
+  # stale). Input only; controlsd derives its log-only one-sided mismatch flag from them (controlsState.laneOneSide*).
+  fcamLaneLeftM @8 :Float32;
+  fcamLaneRightM @9 :Float32;
+  fcamLaneQualLeft @10 :Int8;
+  fcamLaneQualRight @11 :Int8;
+  # i6n Phase 131: the MDPS zero offset b = median(MDPS STEERING_ANGLE_2 - steeringAngleDeg + twist x torque) on
+  # near-straight, still, hands-off frames of this ignition (deg), its sample count and whether it has enough samples
+  # (opendbc hyundai values.py MDPS_ZERO_*), mirrored by card.py. Log only: nothing reads it, the sent angle is unchanged.
+  mdpsZeroOffsetDeg @12 :Float32;
+  mdpsZeroOffsetN @13 :UInt32;
+  mdpsZeroOffsetValid @14 :Bool;
+  # i6n Phase 142 (ui-6): the car controller's rain-mode weight rain_w (0 dry .. 1 full rain; wiper-driven, Phase 37a /
+  # 133), mirrored by card.py. Display only: the mici onroad UI draws a droplet next to the steering icon while it is > 0.
+  rainWeight @15 :Float32;
+  # i6n Phase 143: the car controller's rain-mode flag rain_active (Phase 37a debounce; the Phase 143 rain latch is off since
+  # Phase 145: the bit is the wiper switch AUTO position), mirrored by
+  # card.py. Display only: the mici droplet is drawn at full opacity while it is set (an old log reads False: no droplet).
+  rainActive @16 :Bool;
+  # i6n Phase 145: the car controller's Phase 145 guard on the previous control step (bits: opendbc hyundai carcontroller.py
+  # GF_* - a clone bound the wire / gain, pre-138 clone running, dry clone running, a clone run failed and was dropped),
+  # mirrored by card.py. Telemetry only: nothing reads it.
+  steerGuardFlags @17 :UInt8;
+  # i6n Phase 151: the front-wiper lever position (CCNC_WIPER byte 18 bits 0-1: 0 OFF, 1 AUTO, 2 LOW, 3 HIGH), mirrored by
+  # card.py; -1 = not known (message stale / missing). Read by selfdrived for the heavy-rain notice (display only).
+  # (steerGuardFlags since Phase 151: bit 5 rain wire slew bound, bit 6 slip hold bound, bit 7 Phase 133 rain gain bound)
+  wiperMode @18 :Int8 = -1;
+  # i6n Phase 155 (report §191): the fast per-ignition MDPS zero offset (opendbc hyundai mdps_zero.py MdpsZeroFast) and what
+  # the wire applies of it, mirrored by card.py every frame (logged; controlsd no longer reads them since Phase 170).
+  # mdpsZeroFastDeg: the learner's target c
+  # (deg, + = left; 0 until confident; computed even when the wire compensation is off). mdpsZeroCompDeg: the part the
+  # wire applies (= mdpsZeroFastDeg with values.py MDPS_ZERO_COMP on, else 0). (controlsd's lane-centre b feed-forward,
+  # switched off and removed in Phase 170, used their difference.) mdpsZeroCompBlocks: the learner's confidence
+  # (1-s blocks with enough samples).
+  mdpsZeroFastDeg @19 :Float32;
+  mdpsZeroCompDeg @20 :Float32;
+  mdpsZeroCompBlocks @21 :UInt16;
+  # i6n Phase 155 review r1: the shift actually on the bus last step (deg; carcontroller mzc_bus_c / 10: 0 while ramping
+  # in from 0, under a hand, or with the compensation off). (controlsd's widened integral range, switched off and removed in
+  # Phase 170, followed this, not the target.)
+  # Phase 162: bus angle - wire in total, i.e. plus the trend catch-up step (cc_q / 10: -0.1 / 0 / +0.1).
+  # Phase 182 / 183: plus the corner pre-turn add taken off the bus angle (pto_c / 10) and the avoidance add (la_q / 10).
+  mdpsZeroBusDeg @22 :Float32;
+  # i6n Phase 155 review r2: the wire shift's telemetry (moved out of steerGuardFlags, whose bits 5-7 Phase 151 uses;
+  # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),
+  # mirrored by card.py. Telemetry only: nothing reads it. Phase 182: bit 2 the corner pre-turn add is off the bus angle
+  # this frame (the last step moved the bus angle). Phase 183: bit 3 the avoidance release's withheld share is on it.
+  mdpsZeroFlags @23 :UInt8;
+  # i6n Phase 194 (log only: nothing reads them), mirrored by card.py: two of the steps in mdpsZeroBusDeg on their own
+  # (deg): the lane share on the bus last step (carcontroller la_q / 10; requested: carControlSP.laneAvoidWithheldDeg and
+  # its parts) and the corner pre-turn add taken off the bus angle (pto_c / 10). laneShareBusFlags: why the lane share on
+  # the bus is not the one requested (carcontroller LSB_*: bit 0 a held hand, 1 a hard hand frame, 2 gated (blinker /
+  # lane-change hold / rain / LFA band / rejected echo), 3 limited against the wheel, 4 limited by the panda window,
+  # 5 its weight below 1 (fading out, the quiet time after a hand, fading in), 6 held back by the step limit / play /
+  # slow fall). 0 = none (default: old logs).
+  laneShareBusDeg @24 :Float32;
+  preturnOffBusDeg @25 :Float32;
+  laneShareBusFlags @26 :UInt8;
+}
+
+struct LiveMapDataSP @0xf416ec09499d9d19 {
+  speedLimitValid @0 :Bool;
+  speedLimit @1 :Float32;
+  speedLimitAheadValid @2 :Bool;
+  speedLimitAhead @3 :Float32;
+  speedLimitAheadDistance @4 :Float32;
+  roadName @5 :Text;
+}
+
+struct ModelDataV2SP @0xa1680744031fdb2d {
+  laneTurnDirection @0 :TurnDirection;
+  leftLaneChangeEdgeBlock @1 :Bool;
+  rightLaneChangeEdgeBlock @2 :Bool;
+
+  enum TurnDirection {
+    none @0;
+    turnLeft @1;
+    turnRight @2;
+  }
+}
+
+struct CustomReserved10 @0xcb9fd56c7057593a {
+}
+
+struct CustomReserved11 @0xc2243c65e0340384 {
+}
+
+struct CustomReserved12 @0x9ccdc8676701b412 {
+}
+
+struct CustomReserved13 @0xcd96dafb67a082d0 {
+}
+
+struct CustomReserved14 @0xb057204d7deadf3f {
+}
+
+struct CustomReserved15 @0xbd443b539493bc68 {
+}
+
+struct CustomReserved16 @0xfc6241ed8877b611 {
+}
+
+struct CustomReserved17 @0xa30662f84033036c {
+}
+
+struct CustomReserved18 @0xc86a3d38d13eb3ef {
+}
+
+struct CustomReserved19 @0xa4f1eb3323f5f582 {
+}

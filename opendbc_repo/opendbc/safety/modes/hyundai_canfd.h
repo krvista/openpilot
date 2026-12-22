@@ -2,16 +2,17 @@
 
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/hyundai_common.h"
+#include "opendbc/safety/modes/hyundai_canfd_angle_models.h"
 
 #define HYUNDAI_CANFD_CRUISE_BUTTON_TX_MSGS(bus) \
   {0x1CF, bus, 8, .check_relay = false},  /* CRUISE_BUTTON */   \
 
-#define HYUNDAI_CANFD_LKA_STEERING_COMMON_TX_MSGS(a_can, e_can) \
+#define HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(a_can, e_can) \
   HYUNDAI_CANFD_CRUISE_BUTTON_TX_MSGS(e_can)                        \
   {0x50,  a_can, 16, .check_relay = (a_can) == 0},  /* LKAS */      \
   {0x2A4, a_can, 24, .check_relay = (a_can) == 0},  /* CAM_0x2A4 */ \
 
-#define HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(a_can, e_can) \
+#define HYUNDAI_CANFD_LKA_STEER_MSG_ALT_COMMON_TX_MSGS(a_can, e_can) \
   HYUNDAI_CANFD_CRUISE_BUTTON_TX_MSGS(e_can)                        \
   {0x110, a_can, 32, .check_relay = (a_can) == 0},  /* LKAS_ALT */  \
   {0x362, a_can, 32, .check_relay = (a_can) == 0},  /* CAM_0x362 */ \
@@ -25,13 +26,13 @@
 // (see the `ccnc_non_hda2`-only branch around line 501 of
 // `opendbc/car/hyundai/carcontroller.py`) and therefore drop them from
 // the panda TX whitelist as well — matching the capture-side revert in
-// carstate.py (see the `CANFD_LKA_STEERING` guard around line 293 of
+// carstate.py (see the `CANFD_LKA_STEER_MSG` guard around line 293 of
 // `opendbc/car/hyundai/carstate.py`). The non-HDA2 CCNC path still TXs
 // 0x161/0x162 on bus 0 with full alert suppression (addresses are
 // camera-forwarded there, check_relay=true keeps the stock source
 // blocked).
-#define HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_COMMON_TX_MSGS(a_can, e_can) \
-  HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(a_can, e_can)
+#define HYUNDAI_CANFD_LKA_STEER_MSG_ALT_CCNC_COMMON_TX_MSGS(a_can, e_can) \
+  HYUNDAI_CANFD_LKA_STEER_MSG_ALT_COMMON_TX_MSGS(a_can, e_can)
 
 #define HYUNDAI_CANFD_LFA_STEERING_COMMON_TX_MSGS(e_can)  \
   {0x12A, e_can, 16, .check_relay = (e_can) == 0},  /* LFA */            \
@@ -43,9 +44,9 @@
 // *** Addresses checked in rx hook ***
 // EV, ICE, HYBRID: ACCELERATOR (0x35), ACCELERATOR_BRAKE_ALT (0x100), ACCELERATOR_ALT (0x105)
 #define HYUNDAI_CANFD_COMMON_RX_CHECKS(pt_bus)                                                                          \
-  {.msg = {{0x35, (pt_bus), 32, 50U, .ignore_counter = true, .max_counter = 0U, .ignore_quality_flag = true},     \
-           {0x100, (pt_bus), 32, 50U, .ignore_counter = true, .max_counter = 0U, .ignore_quality_flag = true},    \
-           {0x105, (pt_bus), 32, 50U, .ignore_counter = true, .max_counter = 0U, .ignore_quality_flag = true}}},  \
+  {.msg = {{0x35, (pt_bus), 32, 100U, .max_counter = 0xffU, .ignore_quality_flag = true},                  \
+           {0x100, (pt_bus), 32, 100U, .max_counter = 0xffU, .ignore_quality_flag = true},                 \
+           {0x105, (pt_bus), 32, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}}},               \
   {.msg = {{0x175, (pt_bus), 24, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{0xa0, (pt_bus), 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{0xea, (pt_bus), 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
@@ -58,21 +59,48 @@
   HYUNDAI_CANFD_COMMON_RX_CHECKS(pt_bus)                                                                                                         \
   {.msg = {{0x1aa, (pt_bus), 16, 50U, .ignore_checksum = true, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
+// i6n port (CCNC gateway measurement): the ACCELERATOR family arrives at
+// ~50 Hz with no rolling counter on this platform — the standard 100 Hz /
+// counter spec permanently invalidates rx and op never engages. Scoped to
+// CCNC ONLY (regression fix: the earlier port relaxed the COMMON macro for
+// every Hyundai CANFD car and broke upstream steer-req recovery tests).
+#define HYUNDAI_CANFD_COMMON_RX_CHECKS_CCNC(pt_bus)                                                                     \
+  {.msg = {{0x35, (pt_bus), 32, 50U, .ignore_counter = true, .max_counter = 0U, .ignore_quality_flag = true},     \
+           {0x100, (pt_bus), 32, 50U, .ignore_counter = true, .max_counter = 0U, .ignore_quality_flag = true},    \
+           {0x105, (pt_bus), 32, 50U, .ignore_counter = true, .max_counter = 0U, .ignore_quality_flag = true}}},  \
+  {.msg = {{0x175, (pt_bus), 24, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+  {.msg = {{0xa0, (pt_bus), 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+  {.msg = {{0xea, (pt_bus), 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+
+#define HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS_CCNC(pt_bus)                                                                                       \
+  HYUNDAI_CANFD_COMMON_RX_CHECKS_CCNC(pt_bus)                                                                                                  \
+  {.msg = {{0x1cf, (pt_bus), 8, 50U, .ignore_checksum = true, .max_counter = 0xfU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+
+#define HYUNDAI_CANFD_ALT_BUTTONS_RX_CHECKS_CCNC(pt_bus)                                                                                         \
+  HYUNDAI_CANFD_COMMON_RX_CHECKS_CCNC(pt_bus)                                                                                                    \
+  {.msg = {{0x1aa, (pt_bus), 16, 50U, .ignore_checksum = true, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+
 // SCC_CONTROL (from ADAS unit or camera)
 #define HYUNDAI_CANFD_SCC_ADDR_CHECK(scc_bus)                                                                            \
   {.msg = {{0x1a0, (scc_bus), 32, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
 static bool hyundai_canfd_alt_buttons = false;
-static bool hyundai_canfd_lka_steering_alt = false;
-static bool hyundai_ccnc = false;
 static bool hyundai_canfd_angle_steering = false;
+static bool hyundai_canfd_lka_steer_msg_alt = false;
+static uint8_t hyundai_canfd_angle_model_id = HYUNDAI_ANGLE_MODEL_BASELINE;
+
+// i6n port: CCNC platform state (BLOCKER-1 fix — dropped by a
+// theirs-side silent hunk in the 3-way merge; verified sole compile break)
+static bool hyundai_ccnc = false;
+// i6n Phase 146: angle frames must keep the LKAS_ALT torque fields idle (see hyundai_canfd_tx_hook). Kill: 0.
+#define HYUNDAI_CCNC_TORQUE_FIELDS_IDLE 1
 
 static bool get_hyundai_ccnc(void) {
   return hyundai_ccnc;
 }
 
 static unsigned int hyundai_canfd_get_lka_addr(void) {
-  return hyundai_canfd_lka_steering_alt ? 0x110U : 0x50U;
+  return hyundai_canfd_lka_steer_msg_alt ? 0x110U : 0x50U;
 }
 
 static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
@@ -92,7 +120,7 @@ static uint32_t hyundai_canfd_get_checksum(const CANPacket_t *msg) {
 
 static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
 
-  const unsigned pt_bus = hyundai_canfd_lka_steering ? 1U : 0U;
+  const unsigned pt_bus = hyundai_canfd_lka_steer_msg ? 1U : 0U;
   const unsigned int scc_bus = hyundai_camera_scc ? 2U : pt_bus;
 
   if (msg->bus == pt_bus) {
@@ -193,16 +221,13 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     .frequency = 100U,
   };
 
-  const AngleSteeringParams HYUNDAI_STEERING_PARAMS = {
-    .slip_factor = -0.0006085930193026732,
-    .steer_ratio = 13.7,
-    .wheelbase = 2.756,
-  };
+  // Per-vehicle angle steering params, resolved at init from safety_param_sp
+  const AngleSteeringParams *HYUNDAI_STEERING_PARAMS = hyundai_get_angle_params(hyundai_canfd_angle_model_id);
 
   bool tx = true;
 
   // steering
-  const unsigned int steer_addr = (hyundai_canfd_lka_steering && !hyundai_longitudinal) ? hyundai_canfd_get_lka_addr() : 0x12aU;
+  const unsigned int steer_addr = (hyundai_canfd_lka_steer_msg && !hyundai_longitudinal) ? hyundai_canfd_get_lka_addr() : 0x12aU;
   if (msg->addr == steer_addr) {
     if (hyundai_canfd_angle_steering) {
       const int lkas_angle_active = (msg->data[9] >> 4U) & 0x3U;
@@ -217,7 +242,20 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
         gain_violation = true;
       }
 
-      if (steer_angle_cmd_checks_vm(desired_angle, steer_angle_req, HYUNDAI_CANFD_ANGLE_STEERING_LIMITS, HYUNDAI_STEERING_PARAMS) || gain_violation) {
+      // i6n Phase 146 (report §178, after sunnypilot/opendbc 3644532's LFA_ALT check): on the CCNC angle platform the
+      // torque channel of LKAS_ALT is never used - both car-controller paths send TORQUE_REQUEST = 0 Nm (raw 1024, DBC
+      // 41|11 offset -1024) and STEER_REQ (bit 52) = 0 - so an angle frame carrying a torque request is a violation.
+      // Only takes authority away. Needs a panda reflash. Kill: HYUNDAI_CCNC_TORQUE_FIELDS_IDLE 0.
+#if HYUNDAI_CCNC_TORQUE_FIELDS_IDLE
+      if (get_hyundai_ccnc()) {
+        const unsigned int torque_raw = ((msg->data[6] & 0xFU) << 7U) | (msg->data[5] >> 1U);
+        if ((torque_raw != 1024U) || GET_BIT(msg, 52U)) {
+          gain_violation = true;
+        }
+      }
+#endif
+
+      if (steer_angle_cmd_checks_vm(desired_angle, steer_angle_req, HYUNDAI_CANFD_ANGLE_STEERING_LIMITS, *HYUNDAI_STEERING_PARAMS) || gain_violation) {
         tx = false;
       }
     } else {
@@ -244,7 +282,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   }
 
   // UDS: only tester present ("\x02\x3E\x80\x00\x00\x00\x00\x00") allowed on diagnostics address
-  if (((msg->addr == 0x730U) && hyundai_canfd_lka_steering) || ((msg->addr == 0x7D0U) && !hyundai_camera_scc)) {
+  if (((msg->addr == 0x730U) && hyundai_canfd_lka_steer_msg) || ((msg->addr == 0x7D0U) && !hyundai_camera_scc)) {
     if ((GET_BYTES(msg, 0, 4) != 0x00803E02U) || (GET_BYTES(msg, 4, 4) != 0x0U)) {
       tx = false;
     }
@@ -284,24 +322,27 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 }
 
 static safety_config hyundai_canfd_init(uint16_t param) {
-  const uint16_t HYUNDAI_PARAM_CANFD_LKA_STEERING_ALT = 128;
+  const uint16_t HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT = 128;
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
-  const uint16_t HYUNDAI_PARAM_CCNC = 1024;  // also implies angle steering
+  const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
+  // i6n port: moved off 1024 (upstream CANFD_ANGLE_STEERING took it).
+  // BENCH-GATED: this firmware must pass bench validation before road use.
+  const uint16_t HYUNDAI_PARAM_CCNC = 2048;  // also implies angle steering
 
-  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_TX_MSGS[] = {
-    HYUNDAI_CANFD_LKA_STEERING_COMMON_TX_MSGS(0, 1)
+  static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
   };
 
-  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_ALT_TX_MSGS[] = {
-    HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(0, 1)
+  static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_ALT_TX_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEER_MSG_ALT_COMMON_TX_MSGS(0, 1)
   };
 
-  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_TX_MSGS[] = {
-    HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_COMMON_TX_MSGS(0, 1)
+  static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_ALT_CCNC_TX_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEER_MSG_ALT_CCNC_COMMON_TX_MSGS(0, 1)
   };
 
-  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_LONG_TX_MSGS[] = {
-    HYUNDAI_CANFD_LKA_STEERING_COMMON_TX_MSGS(0, 1)
+  static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_LONG_TX_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
     HYUNDAI_CANFD_LFA_STEERING_COMMON_TX_MSGS(1)
     HYUNDAI_CANFD_SCC_CONTROL_COMMON_TX_MSGS(1, true)
     {0x51,  0, 32, .check_relay = false},  // ADRV_0x51
@@ -348,18 +389,25 @@ static safety_config hyundai_canfd_init(uint16_t param) {
 
   gen_crc_lookup_table_16(0x1021, hyundai_canfd_crc_lut);
   hyundai_canfd_alt_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT_BUTTONS);
-  hyundai_canfd_lka_steering_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEERING_ALT);
+  hyundai_canfd_angle_steering = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ANGLE_STEERING);
+  hyundai_canfd_angle_model_id = hyundai_get_angle_model_id(current_safety_param_sp);
+  // TODO: test this restriction
+  hyundai_canfd_lka_steer_msg_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT);
+  // i6n port: the CCNC platform implies angle steering (Ioniq 6 N model id
+  // must also be set via safety_param_sp so the per-model params resolve).
   hyundai_ccnc = GET_FLAG(param, HYUNDAI_PARAM_CCNC);
-  hyundai_canfd_angle_steering = hyundai_ccnc;
+  if (hyundai_ccnc) {
+    hyundai_canfd_angle_steering = true;
+  }
 
   safety_config ret;
   if (hyundai_longitudinal) {
-    if (hyundai_canfd_lka_steering) {
-      static RxCheck hyundai_canfd_lka_steering_long_rx_checks[] = {
+    if (hyundai_canfd_lka_steer_msg) {
+      static RxCheck hyundai_canfd_lka_steer_msg_long_rx_checks[] = {
         HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(1)
       };
 
-      ret = BUILD_SAFETY_CFG(hyundai_canfd_lka_steering_long_rx_checks, HYUNDAI_CANFD_LKA_STEERING_LONG_TX_MSGS);
+      ret = BUILD_SAFETY_CFG(hyundai_canfd_lka_steer_msg_long_rx_checks, HYUNDAI_CANFD_LKA_STEER_MSG_LONG_TX_MSGS);
 
     } else {
       // Longitudinal checks for LFA steering
@@ -397,32 +445,50 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     }
 
   } else {
-    if (hyundai_canfd_lka_steering) {
+    if (hyundai_canfd_lka_steer_msg) {
       // *** LKA steering checks ***
       // E-CAN is on bus 1, SCC messages are sent on cars with ADRV ECU.
-      static RxCheck hyundai_canfd_lka_steering_rx_checks[] = {
+      // Does not use the alt buttons message
+      static RxCheck hyundai_canfd_lka_steer_msg_rx_checks[] = {
         HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(1)
         HYUNDAI_CANFD_SCC_ADDR_CHECK(1)
       };
 
-      static RxCheck hyundai_canfd_lka_steering_alt_buttons_rx_checks[] = {
+      static RxCheck hyundai_canfd_lka_steer_msg_alt_buttons_rx_checks[] = {
         HYUNDAI_CANFD_ALT_BUTTONS_RX_CHECKS(1)
         HYUNDAI_CANFD_SCC_ADDR_CHECK(1)
       };
 
-      if (hyundai_canfd_alt_buttons) {
-        SET_RX_CHECKS(hyundai_canfd_lka_steering_alt_buttons_rx_checks, ret);
-      } else {
-        SET_RX_CHECKS(hyundai_canfd_lka_steering_rx_checks, ret);
-      }
-      if (hyundai_canfd_lka_steering_alt) {
-        if (get_hyundai_ccnc()) {
-          SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_TX_MSGS, ret);
+      static RxCheck hyundai_canfd_lka_steer_msg_ccnc_rx_checks[] = {
+        HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS_CCNC(1)
+      };
+
+      static RxCheck hyundai_canfd_lka_steer_msg_alt_buttons_ccnc_rx_checks[] = {
+        HYUNDAI_CANFD_ALT_BUTTONS_RX_CHECKS_CCNC(1)
+        HYUNDAI_CANFD_SCC_ADDR_CHECK(1)
+      };
+
+      // i6n port: the CCNC car is LKA-msg steering AND uses ALT buttons;
+      // its gateway needs the relaxed accelerator rx spec (see macro note)
+      if (get_hyundai_ccnc()) {
+        if (hyundai_canfd_alt_buttons) {
+          SET_RX_CHECKS(hyundai_canfd_lka_steer_msg_alt_buttons_ccnc_rx_checks, ret);
         } else {
-          SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_ALT_TX_MSGS, ret);
+          SET_RX_CHECKS(hyundai_canfd_lka_steer_msg_ccnc_rx_checks, ret);
+        }
+      } else if (hyundai_canfd_alt_buttons) {
+        SET_RX_CHECKS(hyundai_canfd_lka_steer_msg_alt_buttons_rx_checks, ret);
+      } else {
+        SET_RX_CHECKS(hyundai_canfd_lka_steer_msg_rx_checks, ret);
+      }
+      if (hyundai_canfd_lka_steer_msg_alt) {
+        if (get_hyundai_ccnc()) {
+          SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEER_MSG_ALT_CCNC_TX_MSGS, ret);
+        } else {
+          SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEER_MSG_ALT_TX_MSGS, ret);
         }
       } else {
-        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_TX_MSGS, ret);
+        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS, ret);
       }
 
     } else if (!hyundai_camera_scc) {
@@ -473,7 +539,23 @@ static safety_config hyundai_canfd_init(uint16_t param) {
         SET_TX_MSGS(hyundai_canfd_lfa_steering_camera_scc_tx_msgs, ret);
       }
 
-      if (hyundai_canfd_alt_buttons) {
+      static RxCheck hyundai_canfd_ccnc_rx_checks[] = {
+        HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS_CCNC(0)
+        HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      };
+
+      static RxCheck hyundai_canfd_alt_buttons_ccnc_rx_checks[] = {
+        HYUNDAI_CANFD_ALT_BUTTONS_RX_CHECKS_CCNC(0)
+        HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      };
+
+      if (get_hyundai_ccnc()) {
+        if (hyundai_canfd_alt_buttons) {
+          SET_RX_CHECKS(hyundai_canfd_alt_buttons_ccnc_rx_checks, ret);
+        } else {
+          SET_RX_CHECKS(hyundai_canfd_ccnc_rx_checks, ret);
+        }
+      } else if (hyundai_canfd_alt_buttons) {
         SET_RX_CHECKS(hyundai_canfd_alt_buttons_rx_checks, ret);
       } else {
         SET_RX_CHECKS(hyundai_canfd_rx_checks, ret);
