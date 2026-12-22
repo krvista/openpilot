@@ -22,13 +22,10 @@ step, gain on the same 0.004 step); wire_ref says which reference was used.
 --cmd     the command fed to the car step: 'apply' (default, carControl interpolated at carState times, every archive) or
           'used' (route_extract v19 cc_used: the last carControl before the step, the one the car controller used).
 
---mdps    the MDPS angle (STEERING_ANGLE_2 of 0xEA) fed to the car step: 'auto' (default) = mdps_ang_hold where the archive
-          has it (route_extract v21: the last value received before the step, what the car had), else mdps_ang (the value
-          interpolated at the carState time, which runs ahead of the car while the wheel turns - the stream of every
-          earlier replay, unchanged for an archive without the column); 'hold' (the column is required) or 'interp'. A
-          configuration with the option 'interp' gets the interpolated value whatever --mdps says: 'head@interp' as the
-          reference next to 'head' gives the ledger of the held angle against the interpolated one. The offset learner
-          of --mdps-zero learn reads the same column as the replay.
+--mdps    'auto' uses held bus-1 STEERING_ANGLE_2 and the peak CAN step (v22), falling back to held STEERING_ANGLE
+          (v21), then interpolated mdps_ang. 'hold' requires held data. 'interp' and 'head@interp' keep the old
+          interpolated angle and derive steps from it. The offset learner uses the selected angle.
+          v22 also feeds carState.vEgoRaw (m/s) and the held 0xCB angle for every configuration.
 
 What the car controller gets besides the command:
   --feed   CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg as logged, and laneAvoidWithheldDeg (Phase 183;
@@ -38,7 +35,7 @@ What the car controller gets besides the command:
   --slip   CarControlSP.slipHoldSide: 'guard' (default) = the controlsd slip guard run offline on the npz, 'logged' (the
            feed's cc_slip) or 'none'.
   --mdps-zero  CarState.mdps_zero_fast: 'none' (default), 'learn' = the Phase 155 learner run offline over the whole
-           drive from its first frame (no logged drive carries a learned offset), a number (deg) or a .npy of the
+           drive from its first frame, 'logged' = the recorded mz_fast and mz_nb, a number (deg) or a .npy of the
            target per frame.
 Configurations: NAME[@opt,...][:SWITCH=value;...] - CarControllerParams switches for that configuration only; options
 nofeed (no --feed fields), nomz (no --mdps-zero), dry (no wiper input), interp (--mdps interp for this one). Names starting with 'dry' / 'plain' imply dry /
@@ -143,10 +140,14 @@ class Route:
       raise SystemExit(f"--cmd {cmd}: 'apply' or 'used'")
     if mdps not in ("auto", "hold", "interp"):
       raise SystemExit(f"--mdps {mdps}: 'auto', 'hold' or 'interp'")
-    if mdps == "hold" and "mdps_ang_hold" not in self.series:
-      raise SystemExit("--mdps hold: the npz has no mdps_ang_hold (route_extract v21)")
-    # the MDPS angle of the step: the value held from the last message (v21) or, as before, the interpolated one
-    self.mdps_col = "mdps_ang_hold" if (mdps != "interp" and "mdps_ang_hold" in self.series) else "mdps_ang"
+    self.mdps_col = "mdps_ang"
+    if mdps != "interp":
+      if "mdps_ang2_hold" in self.series and np.isfinite(d["mdps_ang2_hold"]).any():
+        self.mdps_col = "mdps_ang2_hold"
+      elif "mdps_ang_hold" in self.series:
+        self.mdps_col = "mdps_ang_hold"
+      elif mdps == "hold":
+        raise SystemExit("--mdps hold: the npz has no mdps_ang_hold or mdps_ang2_hold")
     if self.cmd_col not in self.series:
       raise SystemExit(f"--cmd {cmd}: the npz has no {self.cmd_col} (route_extract v19)")
 
@@ -157,7 +158,7 @@ class Route:
     """(Car.step keyword arguments, wiper lever mode, HOD state) of frame k."""
     d, g = self.d, self.get
     fin = lambda x: x is not None and math.isfinite(x)  # noqa: E731
-    lfa, req, lvl, md, ld = g("lfa_sym", k), g("cb_req", k), g("cb_lvl2", k), g(self.mdps_col, k), g("lead_d", k)
+    lfa, req, lvl, md, ld = g("lfa_sym", k), g("cb_req_hold" if "cb_req_hold" in self.series else "cb_req", k), g("cb_lvl2", k), g(self.mdps_col, k), g("lead_d", k)
     lane_min = float(d["lane_min"][k])
     wip = g("wiper", k, -1.0)
     kw = dict(v=float(d["v"][k]) / 3.6, tq=float(d["tq_s"][k]), wheel=float(d["ang"][k]), cmd=float(d[self.cmd_col][k]),
@@ -172,6 +173,11 @@ class Route:
               lead_dist=(float(ld) if (bool(g("lead", k, False)) and fin(ld)) else None),
               mdps_angle_2=float(md) if fin(md) else None, tx_rejected=bool(g("tx_reject", k, 0)),
               cc_lc_active=bool(g("lcs", k, 0) == 2), wiper=(fin(wip) and wip > 0), wiper_stale=(not (fin(wip) and wip >= 0)))
+    if fin(g("v_raw", k)):
+      kw["v_raw"] = float(d["v_raw"][k])
+    step = g("mdps_step_can", k)
+    if self.mdps_col == "mdps_ang2_hold" and fin(step) and step >= 0:
+      kw["mdps_step_can"] = int(step)
     b18 = g("wiper_b18", k)
     wm = int(b18) & 3 if (b18 is not None and b18 >= 0) else (int(wip) if wip >= 0 else 0)
     hod = g("hod", k, -1)
@@ -202,6 +208,10 @@ def learn_mdps_zero(R):
 def mdps_zero_source(R, src):
   if src in (None, "", "none"):
     return None
+  if src == "logged":
+    if not {"mz_fast", "mz_nb"} <= R.series:
+      raise SystemExit("--mdps-zero logged requires mz_fast and mz_nb")
+    return [(float(x), float(x), int(nb)) for x, nb in zip(R.d["mz_fast"], R.d["mz_nb"], strict=True)]
   if src == "learn":
     return learn_mdps_zero(R)
   if src.endswith(".npy"):
@@ -339,8 +349,10 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
          ("mf", np.int16), ("la", np.int16), ("pt", np.int16), ("cut", np.int8), ("lift", np.int8))}
   led = [new_ledger() for _ in cfgs]
   werr = [{} for _ in cfgs]   # per 60 s segment of the drive: [sum |bus angle - logged wire|, frames], both active
-  wex = np.zeros((m, 2), np.int64)   # frames (both active) with the bus angle / the gain on the logged step
+  wex = np.zeros((m, 3), np.int64)   # frames (both active) with the bus angle / the gain on the logged step
   logged_wire, logged_gain, logged_act, wire_ref = wire_reference(R)
+  # Count a lost active frame as a mismatch, even though it is absent from the both-active error metrics.
+  logged_active = int(np.count_nonzero(logged_act[idx] == 2)) if logged_act is not None else 0
   tq_s, ang, pressed, T = d["tq_s"], d["ang"], d["pressed"], d["T"]
   cen = Census(ccmod.CarController.create_canfd_msgs.__code__) if census else None
   if cen:
@@ -376,6 +388,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
             x["mdps_zero_fast"] = mz[k]
           if c["interp"] and R.mdps_col != "mdps_ang":
             md = R.get("mdps_ang", k)
+            x.pop("mdps_step_can", None)
             x["mdps_angle_2"] = float(md) if (md is not None and math.isfinite(md)) else None
           t1 = time.perf_counter()
           car.step(slip_hold_side=side, hod_state=hod, **x)
@@ -397,7 +410,10 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
           if act and logged_wire is not None and logged_act[k] == 2:
             w = werr[i].setdefault(int(T[k] // 60), [0.0, 0])
             w[0] += abs(bus - float(logged_wire[k])); w[1] += 1
-            wex[i, 0] += abs(bus - float(logged_wire[k])) < 0.05; wex[i, 1] += abs(gain - float(logged_gain[k])) < 0.002
+            angle_ok, gain_ok = abs(bus - float(logged_wire[k])) < 0.05, abs(gain - float(logged_gain[k])) < 0.002
+            wex[i, 0] += angle_ok
+            wex[i, 1] += gain_ok
+            wex[i, 2] += angle_ok and gain_ok
         for kk, vv in base.items():
           setattr(P, kk, vv)
         # strict-frame ledger against the reference configuration
@@ -424,12 +440,15 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
               windows=wins, names=names, ref=names[iref],
               feed=("none" if fd is None else feed), feed_frames=int(fd["cc_ok"][idx].sum()) if fd is not None else 0,
               slip=slip, mdps_zero=str(mdps_zero), strict_frames=int(strict_a.sum()), seconds=round(time.monotonic() - t0, 1),
-              cmd=R.cmd_col, wire_ref=wire_ref, mdps=R.mdps_col,
+              cmd=R.cmd_col, wire_ref=wire_ref, mdps=R.mdps_col, logged_active=logged_active,
+              raw_speed="v_raw" in R.series, held_gateway="cb_req_hold" in R.series,
               cfg={c["name"]: dict(kv={k: repr(v) for k, v in c["kv"].items()}, dry=c["dry"], feed=c["feed"], mz=c["mz"],
                                    mdps=("mdps_ang" if c["interp"] else R.mdps_col),
                                    crc_ne_ref=int((crc[i] != crc[iref]).sum()), state_ne_ref=int((sth[i] != sth[iref]).sum()),
                                    ledger=led[i] if i != iref else None, step_us_mean=round(float(dtu[i].mean()), 1) if L else 0.0,
                                    step_us_p99=float(np.percentile(dtu[i], 99)) if L else 0.0,
+                                   active_exact_n=int(wex[i, 2]),
+                                   active_exact_pct=round(100.0 * wex[i, 2] / logged_active, 3) if logged_active else None,
                                    wire_err_n=sum(w[1] for w in werr[i].values()),
                                    wire_err_deg=(round(sum(w[0] for w in werr[i].values()) / sum(w[1] for w in werr[i].values()), 4)
                                                  if werr[i] else None),

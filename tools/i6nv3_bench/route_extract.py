@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v21 12-22): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v22 12-22): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -150,13 +150,16 @@ Saved (carState-rate grid, T relative to the first log message):
       1 zero-offset shift on the bus, 2 a hand cut that shift or lowered the message gain (now also the gain cut of the
       steps below and its climb back), 4 the pre-turn removal moved the angle (Phase 182), 8 the avoidance add is on the
       bus (Phase 183). As sp_guard, row k holds the controller's state after the step of row k - 2.
-  v21 (12-22, Phase 192): the MDPS angle the controller had.
+  v21 (12-22, Phase 192): held STEERING_ANGLE (the primary MDPS angle).
     mdps_ang_hold = STEERING_ANGLE of the last 0xEA received at or before the row's carState time (deg; NaN before the
       first one), mdps_ang_age = the age of that message at the carState time (ms; -1 before the first one). mdps_ang
       stays as it was: interpolated between the message before and the message AFTER the carState time, so while the
       wheel turns it runs ahead of what the car controller could know at that step (by the wheel's move over the age). An
-      older archive has neither column and every reader treats them as optional; replay_cc.py feeds mdps_ang_hold when
-      it is there.
+      older archive has neither column and every reader treats them as optional; replay_cc.py keeps this fallback for v21 archives.
+  v22: v_raw = carState.vEgoRaw in m/s (v remains filtered km/h). cb_req_hold = last bus-1 0xCB request (deg).
+    mdps_ang2_hold = bus-1 STEERING_ANGLE_2 (deg, NaN before the first sample), mdps_ang2_age in ms (-1 if absent).
+    mdps_step_can = largest absolute step between consecutive bus-1 samples received this cycle, including the step
+    from the previous cycle's last sample, in 0.1 degree CAN units. Zero if no new pair. See Hyundai CarState.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -170,7 +173,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 21
+VERSION = 22
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -344,6 +347,7 @@ class Extractor:
      self.e0m, self.lnc, self.lnt) = ([] for _ in range(16))
     self.mads, self.pnd, self.btn, self.ld, self.ccsp = [], [], [], [], []   # v6
     self.fcam, self.lpar, self.cal = [], [], []   # v7
+    self.mdps2 = []
     self.fcam_bus1 = False
     # v8
     self.blk, self.lamp, self.mdl, self.dev, self.fix, self.rx, self.alerts, self.events_sp = ([] for _ in range(8))
@@ -391,7 +395,7 @@ class Extractor:
       self.cs.append((t, s.vEgo * 3.6, s.aEgo, s.steeringAngleDeg, s.steeringRateDeg, s.steeringPressed, s.steeringTorque,
                       s.steeringTorqueEps, s.leftBlinker, s.rightBlinker, s.gasPressed, s.brakePressed, s.leftBlindspot,
                       s.rightBlindspot, s.cruiseState.enabled, s.cruiseState.available, int(s.gearShifter.raw),
-                      getattr(s, "canValid", True)))
+                      getattr(s, "canValid", True), s.vEgoRaw))
       for b in s.buttonEvents:
         self.btn.append((t - self.t0, int(b.type.raw), bool(b.pressed)))
     elif w == "carControl":
@@ -516,6 +520,8 @@ class Extractor:
       for c in m.can:
         if c.address == 234 and c.src < 128 and len(c.dat) >= 24:
           self.mp.append((t, *parse_mdps(bytes(c.dat))))
+          if c.src == 1:
+            self.mdps2.append((t, int.from_bytes(c.dat[16:18], "little", signed=True)))
         elif c.address == 272 and c.src >= 192:
           nrej += 1
         elif c.address == 203 and c.src == 1 and len(c.dat) >= 9:
@@ -616,6 +622,21 @@ class Extractor:
       out[ok, 1] = (T[ok] - M[i[ok], 0]) * 1e3
     return out
 
+  def _mdps2_samples(self, T):
+    """Mirror Hyundai CarState's sample peak. A sample at T[i] belongs to row i, even in a multi-sample CAN batch."""
+    angle, age = np.full(len(T), np.nan), np.full(len(T), -1.0)
+    step = np.zeros(len(T), dtype=np.int32)
+    if self.mdps2:
+      ts, raw = np.asarray(self.mdps2, dtype=float).T
+      last = np.searchsorted(ts, T, side="right") - 1
+      ok = last >= 0
+      angle[ok] = raw[last[ok]] * 0.1
+      age[ok] = (T[ok] - ts[last[ok]]) * 1e3
+      row = np.searchsorted(T, ts[1:], side="left")
+      valid = row < len(T)
+      np.maximum.at(step, row[valid], np.abs(np.diff(raw.astype(np.int32)))[valid])
+    return angle, age, step
+
   def result(self):
     CS = np.array(self.cs, float)
     if not len(CS):
@@ -638,6 +659,7 @@ class Extractor:
     cam, cbm, e0m, lnc, lnt = self.cam, self.cbm, self.e0m, self.lnc, self.lnt
     txs = self._tx_step(T)
     mh = self._mdps_hold(T)
+    angle2, age2, step = self._mdps2_samples(T)
     return dict(
       T=T - t0, v=CS[:, 1], a_ego=CS[:, 2], ang=CS[:, 3], rate=CS[:, 4], pressed=CS[:, 5] > 0.5,
       tq_s=CS[:, 6], tq_eps=CS[:, 7], lb=CS[:, 8] > 0.5, rb=CS[:, 9] > 0.5, gas=CS[:, 10] > 0.5,
@@ -724,6 +746,9 @@ class Extractor:
       cc_corner_add=res(self.ccsp, 5, kind="since"), cc_slip=res(self.ccsp, 6, kind="since").astype(np.int64),
       # v20
       cc_avoid_wh=res(self.ccsp, 7, kind="since"),
+      # v22
+      v_raw=CS[:, 18], mdps_ang2_hold=angle2, mdps_ang2_age=age2, mdps_step_can=step,
+      cb_req_hold=res(cbm, 1, np.nan, kind="since"),
       # v21
       mdps_ang_hold=mh[:, 0], mdps_ang_age=mh[:, 1],
       # v19

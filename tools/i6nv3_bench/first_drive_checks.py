@@ -312,8 +312,8 @@ def replay_wire(d, request, a, b):
   """Rows a..b of the drive through the real CarController (the e184 Car harness, open loop) with the given request.
   Returns (sent angle, sending). HOD, the rain guard, the learned zero offset and the logged CarControlSP fields
   (pressFadeDeg / cornerAhead / cornerAheadAddDeg, the cc_* columns of a v18 archive) are not fed: both arms of a paired
-  comparison get the same inputs, and the comparison is made on dry hands-off frames. The MDPS angle is the held one
-  of a v21 archive (mdps_ang_hold: what the step had), the interpolated mdps_ang of an older one."""
+  comparison get the same inputs, and the comparison is made on dry hands-off frames. Use v22 bus-1 MDPS samples and raw speed
+  when available, with the same v21 / older fallbacks as replay_cc.Route."""
   here = os.path.dirname(os.path.abspath(__file__))
   spec = importlib.util.spec_from_file_location('e184_solo_identity', os.path.join(here, 'probes', 'qa', 'e184_solo_identity.py'))
   argv, sys.argv = sys.argv, ['x']
@@ -329,7 +329,13 @@ def replay_wire(d, request, a, b):
   def col(name, default):
     return d[name] if name in d and np.ndim(d[name]) and len(d[name]) == n else np.full(n, default)
   fin = math.isfinite
-  lfa, req, lvl, md, ld, lead = col('lfa_sym', -1), col('cb_req', math.nan), col('cb_lvl2', 0), col('mdps_ang_hold' if 'mdps_ang_hold' in d else 'mdps_ang', math.nan), col('lead_d', math.nan), col('lead', False)
+  md = col('mdps_ang2_hold', math.nan)
+  use_s2 = np.isfinite(md).any()
+  if not use_s2:
+    md = col('mdps_ang_hold' if 'mdps_ang_hold' in d else 'mdps_ang', math.nan)
+  raw, step = col('v_raw', math.nan), col('mdps_step_can', -1)
+  req = col('cb_req_hold' if 'cb_req_hold' in d else 'cb_req', math.nan)
+  lfa, lvl, ld, lead = col('lfa_sym', -1), col('cb_lvl2', 0), col('lead_d', math.nan), col('lead', False)
   wiper, b18 = col('wiper', -1.0), col('wiper_b18', -1)
   wire, act = np.zeros(b - a), np.zeros(b - a, bool)
   for k in range(a, b):
@@ -342,6 +348,7 @@ def replay_wire(d, request, a, b):
              mads=bool(col('mads_enabled', False)[k]), cruise_enabled=bool(col('cruise', False)[k]),
              cruise_available=bool(col('cruise_avail', True)[k]), gear=e.GEAR.get(int(col('gear', 2)[k]), 'drive'),
              lat_granted=bool(col('lat_granted', True)[k]), gps_fix_seen=bool(col('gps_seen', 1)[k]),
+             v_raw=float(raw[k]) if fin(raw[k]) else None, mdps_step_can=int(step[k]) if use_s2 and fin(step[k]) and step[k] >= 0 else None,
              lead_dist=float(ld[k]) if (bool(lead[k]) and fin(ld[k])) else None, mdps_angle_2=float(md[k]) if fin(md[k]) else None,
              tx_rejected=bool(col('tx_reject', 0)[k]), cc_lc_active=bool(d['lcs'][k] == 2), wiper=fin(wp) and wp > 0,
              wiper_stale=not (fin(wp) and wp >= 0), wiper_mode=(int(b18[k]) & 3 if b18[k] >= 0 else (int(wp) if wp >= 0 else 0)))
