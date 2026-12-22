@@ -62,7 +62,8 @@ def _lane_fit_matrix(n: int) -> np.ndarray:
 class _ModelFrame:
   """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
-               "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead")
+               "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead",
+               "_inner")
   _UNSET = object()
 
   def __init__(self, model_v2, key):
@@ -74,6 +75,7 @@ class _ModelFrame:
     self._psi = _ModelFrame._UNSET   # Phase 78
     self._lfit = _ModelFrame._UNSET  # Phase 82
     self._k_ahead = _ModelFrame._UNSET   # Phase 186
+    self._inner = {}                     # Phase 189
     probs = getattr(model_v2, "laneLineProbs", [])
     self.lane_min = min(float(probs[1]), float(probs[2])) if len(probs) >= 4 else 1.0
     self.lane_max = max(float(probs[1]), float(probs[2])) if len(probs) >= 4 else 1.0   # Phase 49
@@ -149,6 +151,30 @@ class _ModelFrame:
       return None
     ld, rd = float(np.interp(dist, xl, yl)), float(np.interp(dist, xr, yr))
     return centre, 0.5 * (ld + rd), float(np.interp(dist, px, py)), width, rd - ld
+
+  def inner_short(self, side, v):
+    """Phase 189: (how far the car stands outside of the lane centre (m), [how much the planned distance car side - inner
+    line falls short of the wanted one at LANE_INNER_T_S (m, + = too close)]) for a curve to the right (side 1) or left
+    (-1), at the speed v of the first call in this model frame; None = lines / plan unreadable or too short, a lane width
+    out of LANE_INNER_WIDTH_M or one that opens or closes, a plan that leaves the lane over the inner line."""
+    if side not in self._inner:
+      self._inner[side] = None
+      if self._lanes is _ModelFrame._UNSET:
+        self.lane_preview(0.0)
+      if self._lanes is not None:
+        xl, yl, xr, yr, px, py = self._lanes[:6]
+        x = np.array((0.0, *LANE_INNER_T_S)) * v
+        if min(xl[-1], xr[-1], px[-1]) >= x[-1]:
+          left, right = np.interp(x, xl, yl) + LANE_CENTER_BIAS_M, np.interp(x, xr, yr) + LANE_CENTER_BIAS_M
+          width = right - left
+          if (LANE_INNER_WIDTH_M[0] <= width.min() and width.max() <= LANE_INNER_WIDTH_M[1]
+              and np.abs(width / width[0] - 1.0).max() <= LANE_CENTER_WIDTH_RATIO):
+            inner = right if side > 0 else -left
+            room = inner[1:] - side * np.interp(x[1:], px, py) - LANE_INNER_HALF_WIDTH_M
+            wanted = np.minimum(LANE_INNER_MARGIN_M, 0.5 * width[1:] - LANE_INNER_HALF_WIDTH_M)      # never past the centre
+            if room.min() >= -LANE_INNER_LEAVES_M:
+              self._inner[side] = float(inner[0] - 0.5 * width[0]), (wanted - room).tolist()
+    return self._inner[side]
 
   def lane_fit(self, xf):
     """Phase 82: (lane-centre y at the car, heading, curvature) of a quadratic through the lane centre (two inner lines)
@@ -462,6 +488,37 @@ LANE_AVOID_WITHHELD_TAU_S = [0.1, 0.3]
 # cut it: in an S of two bends of about the same size noise picks the larger one, and the share would switch on and off)
 LANE_AVOID_WITHHELD_WAIT_S = 0.5
 LANE_AVOID_WITHHELD_WAIT_G = 0.1
+# Phase 189 (report 220): INNER MARGIN SHARE - in curves the model plans a line inside of the lane centre and the lane terms
+# hold only part of it back (most of the hands-off entries left closer than 0.30 m to the inner line, report 218; below 45
+# km/h they fade out as well). Where the plan's distance car side - inner line LANE_INNER_T_S ahead falls short of the
+# wanted LANE_INNER_MARGIN_M (never more than what a car in the lane centre has: it does not aim past the centre), an
+# outward curvature GAIN x 2 x shortfall / (v t)^2 is published with the withheld share above and takes its way: Phase 186's
+# gate with its own state (only in a curve, only toward its outside, no blinker / lane change; the withheld share itself
+# stays what it was), CarControlSP.laneAvoidWithheldDeg, and in the car only frames without a hand, at most 3 deg, not in
+# rain. It takes off at most the inside turning of the request itself: the wheel turns less into the curve, never beyond
+# straight to the outside. Read 1.5 s ahead and more on purpose: the car follows 0.33 s later and an acceleration needs time
+# to become a distance; what comes later than that only moves the car out after the curve. What the share of the last
+# LANE_INNER_DELAY_S will still do counts as margin already won (damping). The shortfall is averaged over
+# LANE_INNER_AVG_FRAMES model frames and the share has a backlash of its own while it grows (LANE_INNER_HYST_DEG; a falling
+# share is followed at once): it is added behind the request's, and the plan's 20 Hz jitter came through (the play of the car
+# side with the sum of both: values.py LANE_AVOID_OFF_WIRE_PLAY). Not with a plan that leaves the lane over the inner line
+# (LANE_INNER_LEAVES_M: an opening lane, no corner cut), not with an inner line below LANE_CENTER_PROB, not outside of
+# LANE_INNER_SPEED_MS (in fast curves the outer margin at the exit is the one that runs short), not with a vehicle in the
+# blind spot on the outer side, less (LANE_INNER_OUT_M) and then nothing where the car already stands outside of the lane
+# centre. The request and every other state are unchanged. Kill: LANE_INNER_SHARE = False.
+LANE_INNER_SHARE = True
+LANE_INNER_T_S = (1.5, 1.875, 2.25, 2.625, 3.0)
+LANE_INNER_MARGIN_M = 0.50
+LANE_INNER_HALF_WIDTH_M = 0.94
+LANE_INNER_WIDTH_M = (2.2, 4.6)      # (from 2.2 m: the model reads some lanes narrower than they are, their centre right, report 218)
+LANE_INNER_GAIN = 0.8
+LANE_INNER_DELAY_S = 0.33
+LANE_INNER_OUT_M = [-0.10, 0.15]     # full .. none: the car this far outside of the lane centre (a steep band swings)
+LANE_INNER_SPEED_MS = [30.0 / 3.6, 35.0 / 3.6, 75.0 / 3.6, 85.0 / 3.6]      # none, full, full, none
+LANE_INNER_TAU_S = [0.3, 0.2]        # up, down
+LANE_INNER_AVG_FRAMES = 3
+LANE_INNER_HYST_DEG = 0.15
+LANE_INNER_LEAVES_M = 0.10           # a plan whose car side is this far beyond the inner line leaves the lane: no corner cut
 # Phase 84 (report 116, consistency audit): the Phase 80b / 82 / 83 states are cleared wherever the older lane-term states
 # already were - lateral off cleared _lc_p/_lc_i/_lc_e but left the fit part (0.1e-3 on the first frame after 5 s off),
 # the usual spot of the road before (lane terms at a quarter for seconds) and the 1 s blend exemption; a lane change
@@ -1060,24 +1117,71 @@ class Controls(ControlsExt):
     correction = primary + integ + pe if LANE_CENTER_COMPACT else primary + integ + pe + pf
     return os_g * correction if os_g < 1.0 else correction
 
-  def _lane_withheld_curve(self, mf, wd, usable):
+  def _lane_inner_share(self, mf, CS, k_req, usable):
+    """Phase 189: the outward curvature (+ = right) that joins the withheld share where the planned inner margin is short
+    (see LANE_INNER_SHARE); k_req = what the hands-off bus would carry without it (action + lane terms + withheld share);
+    usable False = blinker / lane change / press / dropout: 0 at once."""
+    v, kn, kp = max(float(CS.vEgo), 1.0), float(self.curvature), mf.k_ahead if usable else None      # curvature + = right
+    past = getattr(self, "_lc_whn_past", None)                # the share as published over the last LANE_INNER_DELAY_S
+    if past is None or kp is None or not math.isfinite(v + kn + k_req + self._lc_whn + self._lc_whn_y + sum(past)):
+      n = int(round(LANE_INNER_DELAY_S / DT_CTRL))
+      self._lc_whn_past, self._lc_whn_d = deque([0.0] * n, maxlen=n), []
+      self._lc_whn_y = self._lc_whn = 0.0; self._lc_whn_side = 0
+      return 0.0
+    past.append(self._lc_whn * (getattr(self, "_lc_whn_g", 1.0) if LANE_AVOID_WITHHELD_CURVE else 1.0))
+    k = kp if abs(kp) > abs(kn) else kn
+    side = 1 if k > 0.0 else -1
+    x, y = 0.0, self._lc_whn_y
+    w = (float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0])) * float(_interp(v, LANE_INNER_SPEED_MS, [0.0, 1.0, 1.0, 0.0]))
+         if abs(k) > LANE_AVOID_WITHHELD_K[0] and not (CS.leftBlindspot if side > 0 else CS.rightBlindspot) else 0.0)
+    short = mf.inner_short(side, v) if w > 0.0 else None
+    if short is None or side != self._lc_whn_side:
+      self._lc_whn_d = []
+    self._lc_whn_side = side
+    if short is not None:
+      if not self._lc_whn_d or self._lc_whn_d[-1] is not short[1]:       # a new model frame: the average of the last ones
+        self._lc_whn_d = (self._lc_whn_d + [short[1]])[-LANE_INNER_AVG_FRAMES:]
+      won = max(-side * sum(past) * DT_CTRL, 0.0) * v * v                # m per s ahead, from the share of the last DELAY_S
+      a = max(2.0 * (sum(d) / len(d) - won * t) / (t * t) for t, *d in zip(LANE_INNER_T_S, *self._lc_whn_d, strict=True))
+      a *= LANE_INNER_GAIN * w * float(_interp(short[0], LANE_INNER_OUT_M, [1.0, 0.0]))
+      x = -side * float(_clip(a, 0.0, LANE_CENTER_ACC)) / v ** 2
+    y += DT_CTRL / (LANE_INNER_TAU_S[0 if abs(x) > abs(y) and x * y >= 0.0 else 1] + DT_CTRL) * (x - y)
+    kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), v, 0.0)))  # curvature per wheel degree
+    if not math.isfinite(y) or (x == 0.0 and abs(y) < 0.05 * kpd):       # (below half a step of the bus: over)
+      y = 0.0
+    y_lo, y_hi = -max(k_req, 0.0), max(-k_req, 0.0)                      # less turning to the inside, never beyond straight
+    self._lc_whn_y = y = float(_clip(y, y_lo, y_hi))
+    z = y - math.copysign(min(LANE_INNER_HYST_DEG * kpd, abs(y)), y)     # backlash while it grows; a falling share is followed at once
+    self._lc_whn = float(_clip(_clip(self._lc_whn, min(y, z), max(y, z)), y_lo, y_hi))
+    return self._lc_whn
+
+  def _lane_share_deg(self, mf, CS, whk, usable, st="_lc_wh"):
+    """A share (curvature) as published: wheel degrees, Phase 186: only in a curve, only toward its outside."""
+    wd = (math.degrees(float(self.VM.get_steer_from_curvature(-whk, max(float(CS.vEgo), 1.0), 0.0)))
+          if (whk != 0.0 and math.isfinite(whk) and math.isfinite(float(CS.vEgo))) else 0.0)
+    wd = wd if math.isfinite(wd) else 0.0
+    return self._lane_withheld_curve(mf, wd, usable, st) if LANE_AVOID_WITHHELD_CURVE else wd
+
+  def _lane_withheld_curve(self, mf, wd, usable, st="_lc_wh"):
     """Phase 186: the published share wd (wheel degrees, + = left) weighted down to 0 outside curves, and 0 at once while
-    it points to the inside of a curve (see LANE_AVOID_WITHHELD_CURVE); usable False = blinker / lane change."""
+    it points to the inside of a curve (see LANE_AVOID_WITHHELD_CURVE); usable False = blinker / lane change. st: name of
+    the share's own weight and wait (Phase 189 sends its share through here as well: _lc_whn)."""
     kp, kn = mf.k_ahead if usable and wd != 0.0 else None, float(self.curvature)      # curvature + = right
     k = 0.0 if kp is None else (kp if abs(kp) > abs(kn) else kn)
-    g = getattr(self, "_lc_wh_g", 0.0)
-    cut = getattr(self, "_lc_wh_cut", 0.0)      # seconds left to wait after a cut, with the sign of the share that was cut
+    g = getattr(self, st + "_g", 0.0)
+    cut = getattr(self, st + "_cut", 0.0)      # seconds left to wait after a cut, with the sign of the share that was cut
     cut = math.copysign(max(abs(cut) - DT_CTRL, 0.0), cut)
     inside = kp is not None and math.isfinite(kn) and wd * k < 0.0 and abs(k) > LANE_AVOID_WITHHELD_K[0]
     if inside and (g > LANE_AVOID_WITHHELD_WAIT_G or cut * wd > 0.0):
       cut = math.copysign(LANE_AVOID_WITHHELD_WAIT_S, wd)
-    self._lc_wh_cut = cut
+    setattr(self, st + "_cut", cut)
     if kp is None or not math.isfinite(kn) or inside or cut * wd > 0.0:
-      self._lc_wh_g = 0.0
+      setattr(self, st + "_g", 0.0)
       return 0.0
     gt = float(_interp(abs(k), LANE_AVOID_WITHHELD_K, [0.0, 1.0]))      # (0 where |k| is too small to have a side)
     g += DT_CTRL / (LANE_AVOID_WITHHELD_TAU_S[0 if gt > g else 1] + DT_CTRL) * (gt - g)
-    self._lc_wh_g = g = float(_clip(g, 0.0, 1.0)) if math.isfinite(g) else 0.0
+    g = float(_clip(g, 0.0, 1.0)) if math.isfinite(g) else 0.0
+    setattr(self, st + "_g", g)
     return g * wd
 
   def _lane_oneside_update(self, model_v2):
@@ -1420,12 +1524,11 @@ class Controls(ControlsExt):
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
         if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share in wheel degrees (as the Phase 107 add)
           whk = float(getattr(self, "_lc_wh_out", 0.0))
-          wd = (math.degrees(float(self.VM.get_steer_from_curvature(-whk, max(float(CS.vEgo), 1.0), 0.0)))
-                if (whk != 0.0 and math.isfinite(whk) and math.isfinite(float(CS.vEgo))) else 0.0)
-          self._lc_wh_deg = wd if math.isfinite(wd) else 0.0
-          if LANE_AVOID_WITHHELD_CURVE:   # Phase 186: only in a curve, only toward its outside
-            self._lc_wh_deg = self._lane_withheld_curve(mf, self._lc_wh_deg, mf.lane_change_state == LaneChangeState.off
-                                                        and not (CS.leftBlinker or CS.rightBlinker))
+          free = mf.lane_change_state == LaneChangeState.off and not (CS.leftBlinker or CS.rightBlinker)
+          self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, free)
+          if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
+            whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
+            self._lc_wh_deg += self._lane_share_deg(mf, CS, self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok), free, "_lc_whn")
         el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
         if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
           el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
@@ -1464,6 +1567,9 @@ class Controls(ControlsExt):
         self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
         if LANE_AVOID_WITHHELD_CURVE:
           self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
+        if LANE_INNER_SHARE:   # Phase 189
+          self._lc_whn = self._lc_whn_y = self._lc_whn_g = self._lc_whn_cut = 0.0
+          self._lc_whn_past, self._lc_whn_d = None, []
 
     # Model uncertainty damping: when the model is unsure about lane position
     # (e.g. lead car occluding lane lines, ambiguous lane split), blend toward

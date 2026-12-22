@@ -1829,12 +1829,12 @@ class CarControllerParams:
   #    in that frame the message gain is lowered by the force ratio (0 across the wheel) and climbs back at the 37a rise
   #    cap - with the pre-turn removal on (Phase 182) once, in that last step, on the angle really sent. So a strict frame never carries more gain or force than the build with the switch off. HOD is not read.
   #  - Held hand (EPS flag, driver_pressed, raw >= SOFT_NM for SOFT_FRAMES or >= LIGHT_NM for LIGHT_FRAMES in a row): the
-  #    weight w goes to 0 (the whole add comes off at the panda rate: a hand-held avoidance keeps the build's behaviour);
-  #    after QUIET_FRAMES without one, w back to 1 over FADE_IN_FRAMES. A one-frame torque spike in a hands-off curve is a
-  #    hard frame (hand range for that frame) but not a held hand.
-  #  - w = 0 as well (the add comes off at the panda rate): a blinker, the Phase 112 lane-change hold, rain mode, the
-  #    factory-LFA follow band, a rejected echo; a passive frame (no add; it restarts from 0 inside the window). A Phase
-  #    151 slip hold: never further out on the held side.
+  #    weight w goes to 0 over FADE_OUT_FRAMES (Phase 190, below; the whole add comes off: a hand-held avoidance keeps the
+  #    build's behaviour); after QUIET_FRAMES without one, w back to 1 over FADE_IN_FRAMES. A one-frame torque spike in a
+  #    hands-off curve is a hard frame (hand range for that frame) but not a held hand.
+  #  - w = 0 as well: a blinker, the Phase 112 lane-change hold, rain mode, the factory-LFA follow band, a rejected echo; a
+  #    passive frame (no add; it restarts from 0 inside the window). A Phase 151 slip hold: never further out on the held
+  #    side.
   #  - Panda window: the bus stays within the governor's window from this step's bus angle of last frame (STEERING_ANGLE_2
   #    after a rejected echo). At the lateral-acceleration envelope, where the window holds neither last frame's add nor
   #    the one asked for, the add shrinks toward 0 only as far as the window needs (never past 0; a drop to 0 in one
@@ -1844,6 +1844,27 @@ class CarControllerParams:
   #  - With the add at 0 the incoming message goes out untouched (after a cut: the climb-back only).
   # Kill: LANE_AVOID_RELEASE_OFF_WIRE = False (= 6629c4257b's message and controller state; controlsd's field is then
   # telemetry only. controlsd LANE_AVOID_WITHHELD = False publishes 0 and has the same effect on the car).
+  # Phase 190 (report 221): the add leaves the bus gently. In a hands-off curve the road alone brings raw torque over the
+  # held-hand limits, and the wheel has followed the add: taking all of it off at the panda rate turned the wheel 1 - 3 deg
+  # to the inside within 0.05 s (in 45 drives 88 % of these with HOD 0), and pulled against a hand that had just arrived.
+  # Now w goes to 0 over FADE_OUT_FRAMES while a hand holds, and q moves at most STEPS x 0.1 deg per frame, whatever takes
+  # the add off (hand, blinker, lane change, controlsd's cut to 0). A hard frame (every strict frame) still puts q at once
+  # into the hand range, and the panda window goes first: gain and force on a strict frame stay at or below the message
+  # before both angle steps (this one and the pre-turn removal of Phase 182).
+  #  - A play on the SUM (PLAY): the incoming angle comes in 0.1 deg steps and the add in 0.1 deg steps, in a curve mostly
+  #    the other way and at other frames: the bus turned back at every pair of them, however smooth both are (turns of 0.1
+  #    deg +65 % while an add was on). The bus now stays where it was last frame as long as an add of up to PLAY steps less
+  #    than the one asked for holds it there: never more than the add asked for, never the other side, 0 stays 0. Not on a
+  #    hard frame.
+  #  - A limit against the wheel (AHEAD): on a frame without a hand the add stands at most AHEAD steps beyond the wheel (in
+  #    both angle frames). The add lets the wheel come out, it does not push it out; and a one-frame torque pulse of the
+  #    road finds nothing beyond the wheel that would have to come off or cost gain. It goes before the play and the steps.
+  # Kill: LANE_AVOID_OFF_WIRE_GENTLE = False (= 692ba1d39c's message and controller state); PLAY = 0, AHEAD = 1000 (alone).
+  LANE_AVOID_OFF_WIRE_GENTLE         = True
+  LANE_AVOID_OFF_WIRE_FADE_OUT_FRAMES = 50    # w 1 -> 0 over 0.5 s under a held hand
+  LANE_AVOID_OFF_WIRE_STEPS          = 1      # 0.1 deg per frame (10 deg/s) at most, on and off
+  LANE_AVOID_OFF_WIRE_PLAY           = 1      # 0.1 deg steps of play on incoming angle + add (0: none)
+  LANE_AVOID_OFF_WIRE_AHEAD          = 3      # 0.1 deg steps the add may stand beyond the wheel without a hand (1000: no limit)
   LANE_AVOID_RELEASE_OFF_WIRE        = True
   LANE_AVOID_OFF_WIRE_MAX_DEG        = 3.0    # |add| on the bus at most (wheel deg)
   LANE_AVOID_OFF_WIRE_HARD_NM        = 115.0  # raw column torque: hand range that frame (below FAST_RETURN_NM: every strict frame)

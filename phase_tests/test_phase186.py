@@ -27,10 +27,11 @@ A_DN = cd.DT_CTRL / (0.3 + cd.DT_CTRL)
 
 @pytest.fixture
 def curve():
-  saved = cd.LANE_AVOID_WITHHELD_CURVE
+  saved = cd.LANE_AVOID_WITHHELD_CURVE, cd.LANE_INNER_SHARE
   cd.LANE_AVOID_WITHHELD_CURVE = True
+  cd.LANE_INNER_SHARE = False   # (Phase 189 adds a share of its own to the withheld one: test_phase189.py)
   yield
-  cd.LANE_AVOID_WITHHELD_CURVE = saved
+  cd.LANE_AVOID_WITHHELD_CURVE, cd.LANE_INNER_SHARE = saved
 
 
 def test_shipped_values():

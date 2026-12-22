@@ -23,6 +23,17 @@ f = _load("first_drive_checks_p185", "first_drive_checks.py")
 N = 400
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _whole_share():
+  """the wheel of these synthetic drives stands still: the share whole on the bus, without Phase 190's play and its limit against
+  the wheel (test_phase190.py)"""
+  P = ccmod.CarControllerParams
+  saved = P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD
+  P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = 0, 1000
+  yield
+  P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = saved
+
+
 # ------------------------------------------------------------------ route_extract v20
 def _log(field=True):
   """carState at t, carStateSP 0.5 ms later (as card: the state after the step before), carControlSP 4 ms later"""

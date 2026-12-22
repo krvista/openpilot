@@ -20,6 +20,16 @@ OFF = dict(CORNER_PRETURN_OFF_WIRE=False, LANE_AVOID_RELEASE_OFF_WIRE=False, POS
 Q = P.POST_STEP_CUT_QUIET_FRAMES
 
 
+@pytest.fixture
+def whole_share():
+  """the wheel of these scenes does not follow the share: the share whole on the bus, without Phase 190's play and its limit
+  against the wheel (with them there is nothing left to cut: test_a_light_hand_finds_no_cut_as_shipped, test_phase190.py)"""
+  saved = P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD
+  P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = 0, 1000
+  yield
+  P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = saved
+
+
 def run(sc, wh, **kw):
   """rows: active, bus (CAN units), gain, strict, wheel, STEERING_ANGLE_2, pre-turn shift, avoidance add, window (CAN)"""
   rows = []
@@ -56,7 +66,7 @@ def test_order_of_the_steps():
 
 
 @pytest.mark.parametrize("which", ["both", "pre-turn", "avoidance"])
-def test_fast_climb_back_after_a_cut_of_the_new_steps(which):
+def test_fast_climb_back_after_a_cut_of_the_new_steps(whole_share, which):
   """a one-frame 130 Nm road spike while the steps hold the bus away from the build's angle: that strict frame has its
   gain cut (rule 1); from the Q-th frame without a hand the message gain is the build's again, not 0.04 per frame"""
   sc = spike_case()
@@ -87,7 +97,7 @@ def test_no_fast_climb_in_rain_or_with_a_hand():
   assert run(sc, wh)[190:240] == run(sc, wh, POST_STEP_CUT_RISE=0.0)[190:240]
 
 
-def test_telemetry_is_the_total_shift():
+def test_telemetry_is_the_total_shift(whole_share):
   sc = spike_case(tq=0.0)
   wh = np.full(sc['n'], 1.5)
   base, new = run(sc, wh, **OFF), run(sc, wh)
@@ -254,7 +264,7 @@ def test_a_resync_jump_the_panda_lets_through_keeps_the_shifts(panda, v, amp, j,
 
 @pytest.mark.parametrize("tq,frames,v,add,wh", [(117.0, 1, 80, 1.0, 1.0), (95.0, 4, 80, 1.0, 1.0), (65.0, 40, 110, 1.0, 1.0),
                                                     (117.0, 1, 80, 0.8, 1.5), (65.0, 40, 110, 0.8, 1.5)])
-def test_a_light_hand_is_no_harder_a_cut_than_the_strict_one(panda, tq, frames, v, add, wh):   # noqa: F811
+def test_a_light_hand_is_no_harder_a_cut_than_the_strict_one(panda, whole_share, tq, frames, v, add, wh):   # noqa: F811
   """raw 60 - 119 Nm (a hand for the avoidance add only) with two shifts that cancel each other and the wheel trailing the
   build's own angle: the message keeps the build's gain, as the 125 Nm frame does, instead of dropping to 0. Where a net
   shift past the wheel remains (0.8 / 1.5), the gain is lowered to the build's force and no further"""
@@ -273,6 +283,27 @@ def test_a_light_hand_is_no_harder_a_cut_than_the_strict_one(panda, tq, frames, 
     k = 504 if tq < P.LANE_AVOID_OFF_WIRE_SOFT_NM else 500                                # (60 Nm and more: a hand from the 5th frame)
     e = [x['gain'][k] * abs(x['des'][k] - w[k]) for x in (new, base)]
     assert new['gain'][500:545].min() > 0.2 and e[0] <= e[1] + 1e-6 and e[0] > e[1] - 0.05, (new['gain'][500:545].min(), e)
+
+
+@pytest.mark.parametrize("tq,frames,v", [(117.0, 1, 80), (65.0, 40, 110), (125.0, 1, 80), (125.0, 40, 80)])
+def test_a_light_hand_finds_no_cut_as_shipped(panda, tq, frames, v):   # noqa: F811
+  """the 0.8 / 1.5 scene above with Phase 190's limit against the wheel: the share stands at most 0.3 deg beyond the wheel, so a
+  light hand finds no gain cut, no more force than with the pre-turn removal alone, and a strict one no more than the build's"""
+  n = 560
+  sc = inv.quiet(n, v, 0.0)
+  sc['cmd'] = 4.8 + 0.6 * np.sin(np.arange(n) / 60.0)
+  sc['add'], sc['wh'] = np.full(n, 0.8), np.full(n, 1.5)
+  sc['tq'][500:500 + frames] = tq
+  with inv.cfg(**OFF):
+    w = inv.run(sc, panda)['des'] - 0.3
+    base = inv.run(sc, panda, wheel=w)
+  with inv.cfg(LANE_AVOID_RELEASE_OFF_WIRE=False):
+    pre = inv.run(sc, panda, wheel=w)
+  new = inv.run(sc, panda, wheel=w)
+  force = lambda o: (o['gain'] * np.abs(o['des'] - w))[500:500 + frames]  # noqa: E731
+  assert (new['gain'][500:545] >= base['gain'][500:545] - 0.02).all()
+  assert (force(new) <= force(base if tq >= P.FAST_RETURN_NM else pre) + 1e-6).all(), (force(new).max(), force(base).max(), force(pre).max())
+  assert max(abs(new['des'][400:500] - base['des'][400:500])) > 0.2      # (the two shifts were on the bus)
 
 
 @pytest.mark.parametrize("v,wh,tq", [(110, 2.0, 150.0), (95, 1.9, 200.0), (120, 1.4, -200.0)])

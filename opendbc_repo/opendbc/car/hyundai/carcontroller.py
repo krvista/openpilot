@@ -2214,9 +2214,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     STEERING_ANGLE_2; or a held hand below) puts q at once into the range that only moves the bus toward the wheel in
     BOTH angle frames, never past either (Phase 162's hand range), so gain_tx x |bus - wheel| is not above the incoming
     message's; where the window cannot get it there the gain is lowered by the force ratio (0 across the wheel) and
-    climbs back at the 37a rise cap, never above gain_tx. A held hand (EPS flag, driver_pressed, raw >= SOFT_NM for
-    SOFT_FRAMES or >= LIGHT_NM for LIGHT_FRAMES in a row) also sets w = 0 (the add comes off at the panda rate), back
-    after QUIET_FRAMES without one over FADE_IN_FRAMES. With q = 0 and no cap the inputs are returned untouched.
+    climbs back at the 37a rise cap, never above gain_tx. While a hand holds (EPS flag, driver_pressed, raw >= SOFT_NM for
+    SOFT_FRAMES or >= LIGHT_NM for LIGHT_FRAMES in a row) w goes to 0 over FADE_OUT_FRAMES (Phase 190; at once with
+    LANE_AVOID_OFF_WIRE_GENTLE off), back after QUIET_FRAMES without one over FADE_IN_FRAMES; q moves at most STEPS x 0.1
+    deg per frame, except into the hand range and inside the panda window, and has PLAY x 0.1 deg of play with the bus
+    (Phase 190). With q = 0 and no cap the inputs are returned untouched.
     With the pre-turn removal on (CORNER_PRETURN_OFF_WIRE) the gain is not lowered here but in that last step, from pto_in:
     this step's record of the angle sent leaves the removal out, so the real angle can be on the other side of the wheel.
     Passive frames: no add. The Phase 145 clones do not run it. Returns (gain, bus angle)."""
@@ -2249,8 +2251,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     gated = (bool(CS.out.leftBlinker or CS.out.rightBlinker) or self.lc_on or self.rain_active
              or self.rain_w >= P.RAIN_CLIMB_MIN_W or bool(self.gw_band_prev))
     rejected = bool(getattr(CS, "tx_rejected", False)) and s2_ok
-    if held or gated or (rejected and self.la_bus_last_c is not None):
+    gentle = P.LANE_AVOID_OFF_WIRE_GENTLE        # Phase 190
+    if gated or (rejected and self.la_bus_last_c is not None) or (held and not gentle):
       self.la_w = 0.0                          # (a rejected echo: the add comes back from 0 as well)
+    elif held:
+      self.la_w = max(self.la_w - 1.0 / max(P.LANE_AVOID_OFF_WIRE_FADE_OUT_FRAMES, 1), 0.0)
     elif self.la_quiet >= P.LANE_AVOID_OFF_WIRE_QUIET_FRAMES:
       self.la_w = min(self.la_w + 1.0 / max(P.LANE_AVOID_OFF_WIRE_FADE_IN_FRAMES, 1), 1.0)
     q0 = int(self.la_q)
@@ -2261,7 +2266,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     b_c = int(round(bus_tx * 10.0))
     h_lo, h_hi = self._cc_hand_range(b_c, wheel, s2, s2_ok)
     if hand:
-      want = int(_clip(want, h_lo, h_hi))      # a hand: only toward the wheel in both frames, never past either
+      f_lo, f_hi = h_lo, h_hi                  # a hand: only toward the wheel in both frames, never past either
+    elif gentle:                               # none: at most AHEAD steps beyond the wheel (what a hard frame would have to take back)
+      f_lo, f_hi = min(h_lo - P.LANE_AVOID_OFF_WIRE_AHEAD, 0), max(h_hi + P.LANE_AVOID_OFF_WIRE_AHEAD, 0)
+    if gentle and not rejected:                # Phase 190
+      if want and not hard and self.la_bus_last_c is not None:
+        # a play on the SUM: the bus stays where it is as long as an add of up to PLAY steps less than want holds it there
+        if not hand:
+          want = int(_clip(want, f_lo, f_hi))
+        less = want - int(math.copysign(min(P.LANE_AVOID_OFF_WIRE_PLAY, abs(want)), want))
+        want = int(_clip(self.la_bus_last_c - b_c, min(less, want), max(less, want)))
+      want = int(_clip(want, q0 - P.LANE_AVOID_OFF_WIRE_STEPS, q0 + P.LANE_AVOID_OFF_WIRE_STEPS))   # and no faster than this
+    if hand or gentle:
+      want = int(_clip(want, f_lo, f_hi))      # (the two ranges above go first, whatever the play and the step limit want)
     ref = self.la_bus_last_c                   # the angle sent last frame (after a passive frame: its STEERING_ANGLE_2)
     if ref is None or rejected:
       ref = int(round(s2 * 10.0)) if s2_ok else b_c   # (a rejected echo: the panda's reference is the measured angle)

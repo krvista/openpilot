@@ -44,13 +44,16 @@ def _load(name, *rel):
 
 @pytest.fixture
 def sw():
-  names = ("LANE_AVOID_RELEASE", "LANE_AVOID_WITHHELD", "LANE_AVOID_WITHHELD_CURVE", "LANE_CENTER_KI", "LANE_FIT_GAIN")
+  names = ("LANE_AVOID_RELEASE", "LANE_AVOID_WITHHELD", "LANE_AVOID_WITHHELD_CURVE", "LANE_INNER_SHARE", "LANE_CENTER_KI", "LANE_FIT_GAIN")
   saved = {k: getattr(cd, k) for k in names}
   psaved = {k: getattr(P, k) for k in dir(P) if k.startswith("LANE_AVOID_")}
   cd.LANE_AVOID_RELEASE = True
   cd.LANE_AVOID_WITHHELD = True
   cd.LANE_AVOID_WITHHELD_CURVE = False   # (Phase 186 weights the published share in curves: test_phase186.py)
+  cd.LANE_INNER_SHARE = False            # (Phase 189 adds a share of its own: test_phase189.py)
   P.LANE_AVOID_RELEASE_OFF_WIRE = True
+  P.LANE_AVOID_OFF_WIRE_PLAY = 0           # (Phase 190: the play on request + share and the limit against the wheel, which
+  P.LANE_AVOID_OFF_WIRE_AHEAD = 1000       # stands still in these tests: test_phase190.py)
   yield
   for k, v in saved.items():
     setattr(cd, k, v)
@@ -330,7 +333,9 @@ def test_hard_hand_frame_puts_the_add_into_the_hand_range_or_cuts_the_gain(sw):
   assert on[350][2] < base[350][2]                                       # the window could not clear it: gain cut
   for k in range(351, 420):                                              # and it climbs back at the 37a rise cap at most
     assert on[k][2] <= on[k - 1][2] + P.ACIGAIN_RATE_UP_CAP_V[0] + 1e-9
-  assert any(r[3] == 0 for r in on[350:360]) and on[419][1] == base[419][1]
+  # (Phase 190: the part that stands toward the wheel goes over the fade, not at once)
+  n = P.LANE_AVOID_OFF_WIRE_FADE_OUT_FRAMES + 5 if P.LANE_AVOID_OFF_WIRE_GENTLE else 10
+  assert any(r[3] == 0 for r in on[350:350 + n]) and on[419][1] == base[419][1]
   # the add toward the wheel stays on a single hard frame (no held hand): wheel beyond the bus with the add
   spike = _steady(hand=lambda k: 130.0 if k == 350 else 0.0)
   def inp3(k):
