@@ -44,11 +44,12 @@ def _load(name, *rel):
 
 @pytest.fixture
 def sw():
-  names = ("LANE_AVOID_RELEASE", "LANE_AVOID_WITHHELD", "LANE_CENTER_KI", "LANE_FIT_GAIN")
+  names = ("LANE_AVOID_RELEASE", "LANE_AVOID_WITHHELD", "LANE_AVOID_WITHHELD_CURVE", "LANE_CENTER_KI", "LANE_FIT_GAIN")
   saved = {k: getattr(cd, k) for k in names}
   psaved = {k: getattr(P, k) for k in dir(P) if k.startswith("LANE_AVOID_")}
   cd.LANE_AVOID_RELEASE = True
   cd.LANE_AVOID_WITHHELD = True
+  cd.LANE_AVOID_WITHHELD_CURVE = False   # (Phase 186 weights the published share in curves: test_phase186.py)
   P.LANE_AVOID_RELEASE_OFF_WIRE = True
   yield
   for k, v in saved.items():

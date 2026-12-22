@@ -62,7 +62,7 @@ def _lane_fit_matrix(n: int) -> np.ndarray:
 class _ModelFrame:
   """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
-               "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire")
+               "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead")
   _UNSET = object()
 
   def __init__(self, model_v2, key):
@@ -73,6 +73,7 @@ class _ModelFrame:
     self._bsm = self._lanes = _ModelFrame._UNSET
     self._psi = _ModelFrame._UNSET   # Phase 78
     self._lfit = _ModelFrame._UNSET  # Phase 82
+    self._k_ahead = _ModelFrame._UNSET   # Phase 186
     probs = getattr(model_v2, "laneLineProbs", [])
     self.lane_min = min(float(probs[1]), float(probs[2])) if len(probs) >= 4 else 1.0
     self.lane_max = max(float(probs[1]), float(probs[2])) if len(probs) >= 4 else 1.0   # Phase 49
@@ -107,6 +108,23 @@ class _ModelFrame:
       except (AttributeError, TypeError, ValueError):
         pass
     return self._psi
+
+  @property
+  def k_ahead(self):
+    """Phase 186: the plan's curvature (orientationRate z / velocity) that is largest in size over the next
+    LANE_AVOID_WITHHELD_AHEAD_S; None = missing, short or non-finite."""
+    if self._k_ahead is _ModelFrame._UNSET:
+      self._k_ahead = None
+      try:
+        wz = np.fromiter(self.ref.orientationRate.z, dtype=np.float64)
+        vx = np.fromiter(self.ref.velocity.x, dtype=np.float64)
+        if len(wz) == len(vx) == len(_PLAN_T_IDXS):
+          k = (wz / np.maximum(vx, 1.0))[_PLAN_T_IDXS <= LANE_AVOID_WITHHELD_AHEAD_S]
+          if np.isfinite(k).all():
+            self._k_ahead = float(k[int(np.argmax(np.abs(k)))])
+      except (AttributeError, TypeError, ValueError):
+        pass
+    return self._k_ahead
 
   def lane_preview(self, dist):
     """Phase 73c: (lane-centre y at the car, lane-centre y at dist, plan y at dist, lane width at the car, lane width at
@@ -426,6 +444,24 @@ LANE_AVOID_WARMUP_S = 3.0
 # holds its learning). The car adds it to the bus angle on frames without a hand (values.py
 # LANE_AVOID_RELEASE_OFF_WIRE). Nothing of the request changes. Kill: LANE_AVOID_WITHHELD = False (field 0).
 LANE_AVOID_WITHHELD = True
+# Phase 186 (report 217): the withheld share is published only in a curve and only while it points to the OUTSIDE of it
+# (the plan cutting a corner to the inside is what Phase 183 was built for). Hands off, a plan that leaves the lane centre
+# on a straight or toward the outside (works, a truck) is not pulled back any more. K = the larger in size of the plan's
+# curvature over the next LANE_AVOID_WITHHELD_AHEAD_S (orientationRate z / velocity) and the curvature the car drives now
+# (self.curvature, the measured one); weight g = |K| from LANE_AVOID_WITHHELD_K[0] (0) to [1] (1), followed with
+# LANE_AVOID_WITHHELD_TAU_S (up, down; so a curve that ends under a large share lets it fade, no step); published = g x
+# share, and 0 at once (g starts again from 0) while |K| is above K[0] and the share points to the inside of K's side, with
+# a blinker, in a lane change, without a readable plan and with every reset of the share itself. 0 <= g <= 1: never larger
+# than the share of Phase 183 and never of the other sign. Nothing else reads it: the request and every other state are
+# unchanged. Kill: LANE_AVOID_WITHHELD_CURVE = False (the share as Phase 183).
+LANE_AVOID_WITHHELD_CURVE = True
+LANE_AVOID_WITHHELD_AHEAD_S = 3.0
+LANE_AVOID_WITHHELD_K = [5e-4, 1e-3]
+LANE_AVOID_WITHHELD_TAU_S = [0.1, 0.3]
+# (after a cut of a share that was on - g above WAIT_G - the same side stays off until WAIT_S after the last frame that would
+# cut it: in an S of two bends of about the same size noise picks the larger one, and the share would switch on and off)
+LANE_AVOID_WITHHELD_WAIT_S = 0.5
+LANE_AVOID_WITHHELD_WAIT_G = 0.1
 # Phase 84 (report 116, consistency audit): the Phase 80b / 82 / 83 states are cleared wherever the older lane-term states
 # already were - lateral off cleared _lc_p/_lc_i/_lc_e but left the fit part (0.1e-3 on the first frame after 5 s off),
 # the usual spot of the road before (lane terms at a quarter for seconds) and the 1 s blend exemption; a lane change
@@ -1024,6 +1060,26 @@ class Controls(ControlsExt):
     correction = primary + integ + pe if LANE_CENTER_COMPACT else primary + integ + pe + pf
     return os_g * correction if os_g < 1.0 else correction
 
+  def _lane_withheld_curve(self, mf, wd, usable):
+    """Phase 186: the published share wd (wheel degrees, + = left) weighted down to 0 outside curves, and 0 at once while
+    it points to the inside of a curve (see LANE_AVOID_WITHHELD_CURVE); usable False = blinker / lane change."""
+    kp, kn = mf.k_ahead if usable and wd != 0.0 else None, float(self.curvature)      # curvature + = right
+    k = 0.0 if kp is None else (kp if abs(kp) > abs(kn) else kn)
+    g = getattr(self, "_lc_wh_g", 0.0)
+    cut = getattr(self, "_lc_wh_cut", 0.0)      # seconds left to wait after a cut, with the sign of the share that was cut
+    cut = math.copysign(max(abs(cut) - DT_CTRL, 0.0), cut)
+    inside = kp is not None and math.isfinite(kn) and wd * k < 0.0 and abs(k) > LANE_AVOID_WITHHELD_K[0]
+    if inside and (g > LANE_AVOID_WITHHELD_WAIT_G or cut * wd > 0.0):
+      cut = math.copysign(LANE_AVOID_WITHHELD_WAIT_S, wd)
+    self._lc_wh_cut = cut
+    if kp is None or not math.isfinite(kn) or inside or cut * wd > 0.0:
+      self._lc_wh_g = 0.0
+      return 0.0
+    gt = float(_interp(abs(k), LANE_AVOID_WITHHELD_K, [0.0, 1.0]))      # (0 where |k| is too small to have a side)
+    g += DT_CTRL / (LANE_AVOID_WITHHELD_TAU_S[0 if gt > g else 1] + DT_CTRL) * (gt - g)
+    self._lc_wh_g = g = float(_clip(g, 0.0, 1.0)) if math.isfinite(g) else 0.0
+    return g * wd
+
   def _lane_oneside_update(self, model_v2):
     """Phase 130: one 100 Hz step of the factory-camera one-sided mismatch flag (model inner lines at the car against
     carStateSP.fcamLane*)."""
@@ -1367,6 +1423,9 @@ class Controls(ControlsExt):
           wd = (math.degrees(float(self.VM.get_steer_from_curvature(-whk, max(float(CS.vEgo), 1.0), 0.0)))
                 if (whk != 0.0 and math.isfinite(whk) and math.isfinite(float(CS.vEgo))) else 0.0)
           self._lc_wh_deg = wd if math.isfinite(wd) else 0.0
+          if LANE_AVOID_WITHHELD_CURVE:   # Phase 186: only in a curve, only toward its outside
+            self._lc_wh_deg = self._lane_withheld_curve(mf, self._lc_wh_deg, mf.lane_change_state == LaneChangeState.off
+                                                        and not (CS.leftBlinker or CS.rightBlinker))
         el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
         if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
           el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
@@ -1403,6 +1462,8 @@ class Controls(ControlsExt):
       self._ant_lp1 = self._ant_lp2 = self._ant_firm = self._ant_add_deg = 0.0   # Phase 107
       if LANE_AVOID_WITHHELD:
         self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
+        if LANE_AVOID_WITHHELD_CURVE:
+          self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
 
     # Model uncertainty damping: when the model is unsure about lane position
     # (e.g. lead car occluding lane lines, ambiguous lane split), blend toward
