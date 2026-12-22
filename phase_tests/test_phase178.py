@@ -64,7 +64,7 @@ def r19():
 
 
 def test_version_and_every_v18_column_kept(r19):
-  assert rx.VERSION == 19 and int(r19["version"]) == 19
+  assert rx.VERSION >= 19 and int(r19["version"]) == rx.VERSION   # (Phase 185: v20)
   for k in ("apply", "wire", "gain", "tx_active", "k_model", "sf_cc", "cc_fade", "mz_bus", "mz_flags", "hod"):
     assert k in r19 and len(r19[k]) == N, k
   for k in ("cc_used", "tx_step_angle", "tx_step_gain", "tx_step_active", "sp_guard", "hand_flags"):

@@ -10,7 +10,9 @@ side. Per frame and configuration it records
 and, against the reference configuration (--ref, default the first), the strict-frame ledger: on frames with the EPS
 press flag, driver_pressed or raw |torque| >= 120 Nm not falling, is the message gain or gain x |bus angle - wheel|
 larger than the reference's (a side whose LKAS_ALT is passive or absent has gain 0 and force 0, so a configuration that
-steers where the reference does not counts as more). --full adds per-frame arrays (bus angle, message gain, flags, the fed inputs). The summary
+steers where the reference does not counts as more). --full adds per-frame arrays (bus angle, message gain, flags, the
+fed inputs; Phase 185: mf = the MZF_* bits, la / pt = the avoidance add and the pre-turn removal on the bus in 0.1 deg
+steps, cut = one of these two steps holds the message gain down, lift = the Phase 184 climb back acted). The summary
 also gives the mean |bus angle - logged wire| per 60 s segment on frames active in both: how close the replay is to what
 the car sent (not a pass / fail number: the tree replayed is not the build that drove). Phase 178: with an archive of
 route_extract v19 the reference is the 0x110 each step really sent (tx_step_angle / tx_step_gain / tx_step_active), not the
@@ -21,9 +23,10 @@ step, gain on the same 0.004 step); wire_ref says which reference was used.
           'used' (route_extract v19 cc_used: the last carControl before the step, the one the car controller used).
 
 What the car controller gets besides the command:
-  --feed   CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg as logged: 'auto' (default) = the npz's own
-           cc_* columns (route_extract v18; none in an older npz -> not fed, which is the stream of the earlier scratch
-           replays), a ccsp_sidecar.py file, or 'none'.
+  --feed   CarControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg as logged, and laneAvoidWithheldDeg (Phase 183;
+           column cc_avoid_wh, route_extract v20 - an archive or sidecar without it does not feed that field, the stream
+           of the earlier replays): 'auto' (default) = the npz's own cc_* columns (route_extract v18; none in an older
+           npz -> not fed, which is the stream of the earlier scratch replays), a ccsp_sidecar.py file, or 'none'.
   --slip   CarControlSP.slipHoldSide: 'guard' (default) = the controlsd slip guard run offline on the npz, 'logged' (the
            feed's cc_slip) or 'none'.
   --mdps-zero  CarState.mdps_zero_fast: 'none' (default), 'learn' = the Phase 155 learner run offline over the whole
@@ -197,7 +200,8 @@ def mdps_zero_source(R, src):
 
 
 def load_feed(R, feed):
-  """dict of cc_fade / cc_corner / cc_corner_add / cc_slip / cc_ok per frame, or None (not fed)."""
+  """dict of cc_fade / cc_corner / cc_corner_add / cc_slip / cc_ok per frame, or None (not fed). cc_avoid_wh only when
+  the source has it (route_extract v20)."""
   if feed in (None, "", "none"):
     return None
   src = R.d if feed == "auto" else dict(np.load(feed))
@@ -206,7 +210,7 @@ def load_feed(R, feed):
       return None
     raise SystemExit(f"{feed}: no cc_fade (not a ccsp_sidecar.py file)")
   out = {}
-  for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip"):
+  for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip") + (("cc_avoid_wh",) if "cc_avoid_wh" in src else ()):
     out[k] = np.asarray(src[k], float)
     if len(out[k]) != R.n:
       raise SystemExit(f"feed {k}: {len(out[k])} frames, the route has {R.n}")
@@ -317,7 +321,8 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
   if full:
     A = {k: np.zeros((m, L), t) for k, t in (("sw", np.float32), ("sg", np.float32), ("act", np.int8), ("wn", np.float32),
          ("tx", np.float32), ("rw", np.float32), ("sf", np.int64), ("gf", np.int16), ("hf", np.int8), ("gw", np.int16),
-         ("lpr", np.int16), ("lpi", np.int8), ("dp", np.int8), ("ff", np.int8), ("hon", np.int8), ("mk", np.int16))}
+         ("lpr", np.int16), ("lpi", np.int8), ("dp", np.int8), ("ff", np.int8), ("hon", np.int8), ("mk", np.int16),
+         ("mf", np.int16), ("la", np.int16), ("pt", np.int16), ("cut", np.int8), ("lift", np.int8))}
   led = [new_ledger() for _ in cfgs]
   werr = [{} for _ in cfgs]   # per 60 s segment of the drive: [sum |bus angle - logged wire|, frames], both active
   wex = np.zeros((m, 2), np.int64)   # frames (both active) with the bus angle / the gain on the logged step
@@ -351,6 +356,8 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
           x = dict(kw, wiper=False, wiper_stale=False, wiper_mode=0) if c["dry"] else dict(kw, wiper_mode=wm)
           if fd is not None and c["feed"]:   # frames the feed does not cover read 0
             x.update(press_fade_deg=fd["cc_fade"][k], corner_ahead=fd["cc_corner"][k], corner_ahead_add_deg=fd["cc_corner_add"][k])
+            if "cc_avoid_wh" in fd:
+              x["lane_avoid_withheld_deg"] = fd["cc_avoid_wh"][k]   # Phase 185 (route_extract v20)
           if mz is not None and c["mz"]:
             x["mdps_zero_fast"] = mz[k]
           t1 = time.perf_counter()
@@ -367,6 +374,9 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
             A["lpr"][i, j] = getattr(cc, "lat_passive_reason", 0); A["lpi"][i, j] = cc.lat_passive_indicated
             A["dp"][i, j] = cc.driver_pressed; A["ff"][i, j] = getattr(cc, "fr_falling", False)
             A["hon"][i, j] = getattr(cc, "hcf_on", False); A["mk"][i, j] = getattr(cc, "mzc_bus_c", 0)
+            A["mf"][i, j] = getattr(cc, "mdps_zero_flags", 0); A["la"][i, j] = getattr(cc, "la_q", 0); A["pt"][i, j] = getattr(cc, "pto_c", 0)
+            A["cut"][i, j] = bool(getattr(cc, "pto_lag", False)) or getattr(cc, "la_gain_cap", None) is not None
+            A["lift"][i, j] = getattr(cc, "pcr_lifted", False)
           if act and logged_wire is not None and logged_act[k] == 2:
             w = werr[i].setdefault(int(T[k] // 60), [0.0, 0])
             w[0] += abs(bus - float(logged_wire[k])); w[1] += 1
@@ -416,7 +426,8 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
     res.update(wheel=np.asarray(ang[idx], np.float32), tq=np.asarray(tq_s[idx], np.float32),
                cmd=np.asarray(d[R.cmd_col][idx], np.float32))
     if fd is not None:
-      res.update({k: np.asarray(fd[k][idx], np.float32) for k in ("cc_fade", "cc_corner", "cc_corner_add")}, cc_ok=fd["cc_ok"][idx])
+      res.update({k: np.asarray(fd[k][idx], np.float32) for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_avoid_wh") if k in fd},
+                 cc_ok=fd["cc_ok"][idx])
     if mz is not None:
       res["mz_c"] = np.array([mz[k][0] for k in idx], np.float32)
   if cen:

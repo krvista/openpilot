@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v20 12-22): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -141,6 +141,15 @@ Saved (carState-rate grid, T relative to the first log message):
       after carState, so row k holds the flags the controller had after the step of row k - 2;
     model_k20 / model_t20 = modelV2.action.desiredCurvature of every model frame and its log time (s, the T axis): the
       20 Hz values themselves, not on the carState grid (first_drive_checks.py p160 inverts the smoothing on them).
+  v20 (12-22, Phase 185): the signals of Phases 182 / 183.
+    cc_avoid_wh = carControlSP.laneAvoidWithheldDeg (the lane terms the Phase 83 avoidance release withheld from the
+      request, wheel deg, sign of steeringAngleDeg: + = left), held like the other cc_* columns: the value the car
+      controller used in that frame; 0 before the first message and in logs without the field. replay_cc.py feeds it;
+    mz_bus / mz_flags (v17, unchanged columns) mean more since that build: mz_bus = bus angle - wire in total (zero-offset
+      shift + catch-up step + avoidance add - pre-turn removal), mz_flags keeps every bit of the UInt8 (sample and hold):
+      1 zero-offset shift on the bus, 2 a hand cut that shift or lowered the message gain (now also the gain cut of the
+      steps below and its climb back), 4 the pre-turn removal moved the angle (Phase 182), 8 the avoidance add is on the
+      bus (Phase 183). As sp_guard, row k holds the controller's state after the step of row k - 2.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -154,7 +163,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 19
+VERSION = 20
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -313,9 +322,11 @@ def model_label(m):
 
 
 def ccsp_fields(x):
-  """v18: carControlSP (pressFadeDeg, cornerAhead, cornerAheadAddDeg, slipHoldSide); a field the schema lacks reads 0."""
+  """v18: carControlSP (pressFadeDeg, cornerAhead, cornerAheadAddDeg, slipHoldSide; v20: laneAvoidWithheldDeg); a field
+  the schema lacks reads 0."""
   return (float(getattr(x, "pressFadeDeg", 0.0)), float(getattr(x, "cornerAhead", 0.0)),
-          float(getattr(x, "cornerAheadAddDeg", 0.0)), int(getattr(x, "slipHoldSide", 0)))
+          float(getattr(x, "cornerAheadAddDeg", 0.0)), int(getattr(x, "slipHoldSide", 0)),
+          float(getattr(x, "laneAvoidWithheldDeg", 0.0)))
 
 
 class Extractor:
@@ -397,7 +408,7 @@ class Extractor:
                       getattr(m.carStateSP, "steerGuardFlags", 0), getattr(m.carStateSP, "handFlags", 0)))   # v19
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
-                        *ccsp_fields(m.carControlSP)))   # v18
+                        *ccsp_fields(m.carControlSP)))   # v18, v20
     elif w == "selfdriveStateSP":
       x = m.selfdriveStateSP.mads
       self.mads.append((t, int(x.state.raw), x.enabled, x.active, x.available))
@@ -690,6 +701,8 @@ class Extractor:
       # v18
       cc_fade=res(self.ccsp, 3, kind="since"), cc_corner=res(self.ccsp, 4, kind="since"),
       cc_corner_add=res(self.ccsp, 5, kind="since"), cc_slip=res(self.ccsp, 6, kind="since").astype(np.int64),
+      # v20
+      cc_avoid_wh=res(self.ccsp, 7, kind="since"),
       # v19
       sp_guard=res(sp, 15, kind="since").astype(np.int64), hand_flags=res(sp, 16, kind="since").astype(np.int64),
       cc_used=res(cc, 2, kind="since"), tx_step_angle=txs[:, 0], tx_step_gain=txs[:, 1], tx_step_active=txs[:, 2].astype(np.int64),

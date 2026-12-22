@@ -152,6 +152,12 @@ bash tools/i6nv3_bench/switch_branch.sh i6nv2 && sudo reboot
 
 route_extract v19(Phase 178)부터는 보간한 열 옆에 단계 값이 함께 저장된다: `cc_used`(그 단계가 쓴 명령), `tx_step_angle`·`tx_step_gain`·`tx_step_active`(그 단계가 보낸 0x110), `sp_guard`·`hand_flags`(carStateSP 깃발, 행 k 는 행 k − 2 단계 뒤의 값), `model_k20`·`model_t20`(20 Hz 모델 곡률과 시각). 재생은 `replay_cc.py ROUTE.npz OUT.npz --cmd used` 로 하면 차가 쓴 명령을 넣고 실제로 보낸 0x110 과 비교한다. 옛 기록에는 새 열이 없으므로 rlog 에서 다시 추출한다.
 
+route_extract v20(Phase 185)은 `cc_avoid_wh`(회피 시 보정 풀기가 요청에서 덜어 낸 차선 보정, CarControlSP.laneAvoidWithheldDeg)를 더하고, `mz_flags` 는 carStateSP.mdpsZeroFlags 의 모든 비트를 담는다(행 k 는 행 k − 2 단계 뒤의 값). Phase 182·183·184 가 든 빌드의 주행은 v20 으로 추출한 뒤 아래 한 줄로 점검한다(보고서 §216). 이전 주행은 옛 기록 그대로 넣으면 된다.
+
+```sh
+PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/first_drive_checks.py p182 NEW.npz --earlier OLD1.npz OLD2.npz --save-replay replays
+```
+
 ```sh
 python tools/i6nv3_bench/steering_events.py segment.rlog.zst events.npz
 ```

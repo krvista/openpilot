@@ -1,7 +1,7 @@
 """Phase 166: the route_extract v18 carControlSP columns for an npz that was extracted before v18.
 
 cc_fade / cc_corner / cc_corner_add / cc_slip (carControlSP.pressFadeDeg / cornerAhead / cornerAheadAddDeg /
-slipHoldSide) on the grid of an existing route npz, read from the route's rlogs - all of them or any subset of segments
+slipHoldSide; v20: cc_avoid_wh = laneAvoidWithheldDeg, 0 in logs without the field) on the grid of an existing route npz, read from the route's rlogs - all of them or any subset of segments
 (a window), in any order. cc_ok marks the frames the given segments cover; the others read 0. The result is what
 replay_cc.py --feed takes.
 
@@ -22,7 +22,7 @@ from route_extract import ccsp_fields  # noqa: E402
 TOL_S = 1e-7        # log times are ns; grid and log agree to rounding
 GAP_S = 0.5         # segments whose log times are closer than this are contiguous (the hold carries across them)
 FINGERPRINT = 200   # carState intervals used to find the place on the grid
-COLS = ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip")
+COLS = ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip", "cc_avoid_wh")
 
 
 def route_t0(T, cs_t, k=FINGERPRINT):
@@ -65,7 +65,7 @@ def sidecar(T, segments):
     j = np.clip(np.searchsorted(T, rel - TOL_S), 0, len(T) - 1)
     if np.abs(T[j] - rel).max() > TOL_S:
       raise ValueError("a segment does not lie on the npz grid (logs of another route?)")
-  A = np.array(sorted(r for s in segs for r in s[3]), float).reshape(-1, 5)
+  A = np.array(sorted(r for s in segs for r in s[3]), float).reshape(-1, 1 + len(COLS))
   out = {k: np.zeros(len(T)) for k in COLS}
   ok = np.zeros(len(T), bool)
   if len(A):
