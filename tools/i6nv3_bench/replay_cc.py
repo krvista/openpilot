@@ -12,7 +12,8 @@ press flag, driver_pressed or raw |torque| >= 120 Nm not falling, is the message
 larger than the reference's (a side whose LKAS_ALT is passive or absent has gain 0 and force 0, so a configuration that
 steers where the reference does not counts as more). --full adds per-frame arrays (bus angle, message gain, flags, the
 fed inputs; Phase 185: mf = the MZF_* bits, la / pt = the avoidance add and the pre-turn removal on the bus in 0.1 deg
-steps, cut = one of these two steps holds the message gain down, lift = the Phase 184 climb back acted). The summary
+steps, cut = one of these two steps holds the message gain down, lift = the Phase 184 climb back acted; Phase 194: lw =
+the LSB_* bits, why the avoidance add on the bus is not the one requested). The summary
 also gives the mean |bus angle - logged wire| per 60 s segment on frames active in both: how close the replay is to what
 the car sent (not a pass / fail number: the tree replayed is not the build that drove). Phase 178: with an archive of
 route_extract v19 the reference is the 0x110 each step really sent (tx_step_angle / tx_step_gain / tx_step_active), not the
@@ -346,7 +347,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
     A = {k: np.zeros((m, L), t) for k, t in (("sw", np.float32), ("sg", np.float32), ("act", np.int8), ("wn", np.float32),
          ("tx", np.float32), ("rw", np.float32), ("sf", np.int64), ("gf", np.int16), ("hf", np.int8), ("gw", np.int16),
          ("lpr", np.int16), ("lpi", np.int8), ("dp", np.int8), ("ff", np.int8), ("hon", np.int8), ("mk", np.int16),
-         ("mf", np.int16), ("la", np.int16), ("pt", np.int16), ("cut", np.int8), ("lift", np.int8))}
+         ("mf", np.int16), ("la", np.int16), ("pt", np.int16), ("cut", np.int8), ("lift", np.int8), ("lw", np.int16))}
   led = [new_ledger() for _ in cfgs]
   werr = [{} for _ in cfgs]   # per 60 s segment of the drive: [sum |bus angle - logged wire|, frames], both active
   wex = np.zeros((m, 3), np.int64)   # frames (both active) with the bus angle / the gain on the logged step
@@ -407,6 +408,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
             A["mf"][i, j] = getattr(cc, "mdps_zero_flags", 0); A["la"][i, j] = getattr(cc, "la_q", 0); A["pt"][i, j] = getattr(cc, "pto_c", 0)
             A["cut"][i, j] = bool(getattr(cc, "pto_lag", False)) or getattr(cc, "la_gain_cap", None) is not None
             A["lift"][i, j] = getattr(cc, "pcr_lifted", False)
+            A["lw"][i, j] = getattr(cc, "la_why", 0)   # Phase 194 (log only; 0 in a tree without it)
           if act and logged_wire is not None and logged_act[k] == 2:
             w = werr[i].setdefault(int(T[k] // 60), [0.0, 0])
             w[0] += abs(bus - float(logged_wire[k])); w[1] += 1

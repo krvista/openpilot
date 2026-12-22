@@ -160,6 +160,8 @@ PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/first_drive_checks.py p182 N
 
 route_extract v21(Phase 192)은 `mdps_ang_hold`(각 carState 시각 직전에 마지막으로 받은 0xEA 의 조향각)와 `mdps_ang_age`(그 메시지의 나이, ms)를 더한다. 기존 `mdps_ang` 은 그대로 두었다: carState 앞뒤 메시지 사이를 선형 보간한 값이라 핸들이 도는 동안에는 제어기가 그 시각에 알 수 있던 값보다 앞선다(조향 속도 × 메시지 나이만큼). `replay_cc.py` 는 열이 있으면 유지값을 넣고(`--mdps auto`), 없으면 예전처럼 보간값을 넣는다(옛 기록의 재생 결과는 바뀌지 않는다). `--mdps interp` 또는 구성 옵션 `@interp` 로 예전 방식을 고를 수 있고, 두 방식을 한 번에 비교하려면 아래처럼 돌린다(장부는 유지값 구성을 보간값 구성에 견준 것).
 
+route_extract v23(Phase 194)은 차선 몫의 기록 열 여섯 개를 더한다: `cc_share_wh`·`cc_share_in`(carControlSP 가 낸 몫의 두 부분, 핸들 각도), `cc_share_why`(안쪽 여유 몫이 0 이거나 줄어든 까닭, controlsd 의 `LIS_*` 비트), `sp_share_bus`·`sp_pto_bus`(차 제어기가 버스에 실은 몫과 뺀 미리 돌기), `sp_share_flags`(버스의 몫이 요청과 다른 까닭, carcontroller 의 `LSB_*` 비트). 옛 로그에서는 모두 0 이고, `first_drive_checks.py` 의 몫 표는 여섯 열이 모든 행에서 0 이면 "이 로그에는 없음" 으로 본다.
+
 ```sh
 PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/replay_cc.py ROUTE.npz OUT.npz was@interp head
 ```

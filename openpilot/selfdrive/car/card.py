@@ -305,6 +305,11 @@ class Car:
     CS_SP.mdpsZeroBusDeg = _bd if math.isfinite(_bd) else 0.0
     _mzf = int(getattr(self.CI.CC, 'mdps_zero_flags', 0))   # review r2 (MZF_*; not in steerGuardFlags)
     CS_SP.mdpsZeroFlags = _mzf & 0xFF
+    # i6n Phase 194 (log only): two of the steps in mdpsZeroBusDeg on their own (the lane share, the pre-turn removal) and
+    # why the lane share on the bus is not the one requested (carcontroller LSB_*)
+    CS_SP.laneShareBusDeg = int(getattr(self.CI.CC, 'la_q', 0) or 0) / 10.0
+    CS_SP.preturnOffBusDeg = int(getattr(self.CI.CC, 'pto_c', 0) or 0) / 10.0
+    CS_SP.laneShareBusFlags = int(getattr(self.CI.CC, 'la_why', 0) or 0) & 0xFF
     # i6n Phase 145: the clone guard (GF_* bits: bound / pre-138 clone / dry clone / clone failed), telemetry only
     CS_SP.steerGuardFlags = int(getattr(self.CI.CC, 'guard_flags', 0)) & 0xFF
     # i6n Phase 151: the wiper lever position for selfdrived's heavy-rain notice (display only); -1 = not known

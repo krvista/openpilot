@@ -947,7 +947,8 @@ def test_card_mirrors_the_reason_code_into_the_message():
   root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
   lines = [ln.strip() for ln in open(os.path.join(root, "openpilot/selfdrive/car/card.py")).read().splitlines()
            if ln.strip().startswith("CS_SP.") and "getattr(self.CI.CC" in ln]
-  assert len(lines) == 7                                                # + Phase 105 / 106 handFlags, + Phase 143 rainActive, + Phase 145 steerGuardFlags
+  # + Phase 105 / 106 handFlags, + Phase 143 rainActive, + Phase 145 steerGuardFlags, + Phase 194 the lane share on the bus (3)
+  assert len(lines) == 10
   CS_SP = convert_to_capnp(structs.CarStateSP())
   me = types.SimpleNamespace(CI=types.SimpleNamespace(CC=sim.cc))
   for ln in lines:
@@ -955,3 +956,4 @@ def test_card_mirrors_the_reason_code_into_the_message():
   assert isinstance(CS_SP, type(custom.CarStateSP.new_message()))
   assert CS_SP.lateralControlPaused is True and CS_SP.lateralPausedReason == ccmod.PR_PARKING
   assert CS_SP.gatewayFlags & ccmod.GW_LFA_ACTIVE and CS_SP.gatewayFlags & ccmod.GW_SOLO
+  assert (CS_SP.laneShareBusDeg, CS_SP.preturnOffBusDeg, CS_SP.laneShareBusFlags) == (0.0, 0.0, 0)   # Phase 194 (passive: none)

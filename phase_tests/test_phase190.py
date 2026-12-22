@@ -210,7 +210,8 @@ def _digest(seeds, gentle=False):
     X = _stream(s, 2500)
     rows, sim = _run(len(X), lambda k, X=X: X[k], gentle=gentle)
     h.update(repr([r[:7] for r in rows]).encode())
-    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items() if isinstance(v, (bool, int, float, str, tuple, type(None))))).encode())
+    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items() if isinstance(v, (bool, int, float, str, tuple, type(None)))
+                         and k != "la_why")).encode())   # (la_why: Phase 194's reason bits, log only, not in that build)
   return h.hexdigest()[:24]
 
 

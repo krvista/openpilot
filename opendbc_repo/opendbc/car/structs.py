@@ -154,6 +154,9 @@ class CarControlSP:
   pressFadeDeg: float = auto_field()             # Phase 106: wire may move this far off the request toward the wheel (0 = none)
   slipHoldSide: int = auto_field()               # Phase 151: slip guard's held side (+1 / -1 wheel-angle sign, 0 = none)
   laneAvoidWithheldDeg: float = auto_field()     # Phase 183 / 189: lane share for the hands-off bus angle, wheel deg (0 = none)
+  laneShareWithheldDeg: float = auto_field()     # Phase 194 (log only): its withheld part (Phases 183 / 186)
+  laneShareInnerDeg: float = auto_field()        # Phase 194 (log only): its inner margin part (Phase 189)
+  laneShareInnerFlags: int = auto_field()        # Phase 194 (log only): why the inner part is 0 or reduced (controlsd LIS_*)
 
   @auto_dataclass
   class Param:

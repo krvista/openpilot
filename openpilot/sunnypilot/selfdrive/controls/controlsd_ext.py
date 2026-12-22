@@ -277,6 +277,11 @@ class ControlsExt(ModelStateBase):
     # Phase 183: the lane terms the Phase 83 release withholds from the request, wheel degrees (controlsd LANE_AVOID_WITHHELD)
     wh = float(getattr(self, '_lc_wh_deg', 0.0) or 0.0)
     CC_SP.laneAvoidWithheldDeg = min(max(wh, -5.0), 5.0) if math.isfinite(wh) else 0.0
+    # Phase 194 (log only): its two parts after their gates and why the inner share is 0 or reduced (controlsd LIS_*)
+    for name, attr in (('laneShareWithheldDeg', '_lc_wh_part'), ('laneShareInnerDeg', '_lc_wh_inner')):
+      part = float(getattr(self, attr, 0.0) or 0.0)
+      setattr(CC_SP, name, min(max(part, -5.0), 5.0) if math.isfinite(part) else 0.0)
+    CC_SP.laneShareInnerFlags = int(getattr(self, '_lc_wh_why', 0) or 0) & 0xFFFF
 
     return CC_SP
 

@@ -220,7 +220,7 @@ _P182_PTO = frozenset(('pto_c', 'pto_bus_last_c', 'pto_b_last_c', 'pto_b0_last_c
 # Phase 183: the avoidance add's own state (values.py LANE_AVOID_RELEASE_OFF_WIRE; a post-step on the message only, after
 # Phase 176's lift and before Phase 172's step; nothing upstream reads it, a clone never runs it).
 _P183_LA = frozenset(('la_q', 'la_bus_last_c', 'la_w', 'la_quiet', 'la_light_run', 'la_soft_run', 'la_gain_cap', 'la_active',
-                      'la_lag'))
+                      'la_lag', 'la_why'))
 # Phase 184: the climb-back lift's own state (values.py POST_STEP_CUT_RISE; after the post-steps, a clone never runs it).
 _P184_PCR = frozenset(('pcr_last', 'pcr_lifted', 'pcr_quiet'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
@@ -253,6 +253,15 @@ MZF_HAND      = 1 << 1   # Phase 155: a hand cut the shift back toward the wheel
 #                          also when the pre-turn removal lowered it: a window-bound hand frame and its climb back)
 MZF_PRETURN   = 1 << 2   # Phase 182: the last step moved the bus angle this frame (the corner pre-turn add taken off it)
 MZF_AVOID     = 1 << 3   # Phase 183: the bus angle carries the avoidance release's withheld share this frame
+# Phase 194 (log only; card.py -> carStateSP.laneShareBusFlags, CarController.la_why): why the lane share on the bus
+# (la_q) is not the one requested this frame
+LSB_HELD      = 1 << 0   # a held hand (the weight falls / is 0)
+LSB_HARD      = 1 << 1   # a hard hand frame (the hand range)
+LSB_GATED     = 1 << 2   # blinker / lane-change hold / rain / LFA band, or a rejected echo (weight 0)
+LSB_WHEEL     = 1 << 3   # where the add is to go is outside of the range against the wheel (hand range, or AHEAD without one)
+LSB_WINDOW    = 1 << 4   # the panda window held it back
+LSB_FADE      = 1 << 5   # the weight is below 1 without a gate: fading out, the quiet time after a hand, fading back in
+LSB_RATE      = 1 << 6   # held back by the step limit / play / slow fall
 
 
 # Phase 72 telemetry (card.py -> carStateSP.gatewayFlags): what the vehicle's ADAS controller is doing with our request
@@ -688,6 +697,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.la_gain_cap = None       # the message gain after a hand frame the window could not clear (climbs back)
     self.la_active = False        # telemetry: the add is on the bus this frame
     self.la_lag = False           # a hand frame in which the window kept the add out of the hand range (the cut's condition)
+    self.la_why = 0               # Phase 194 telemetry (LSB_*): why the add on the bus is not the one requested
     # Phase 13a: low-speed scenario gate state.
     self.in_low_speed_zone = False
     # Phase 18: creep-zone latch (10/12 km/h hysteresis).
@@ -2239,6 +2249,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # passive (or no camera message, no LKAS_ALT): the message carries STEERING_ANGLE_2 (as with the kill), the panda's
       # reference for the next active frame
       self.la_q, self.la_w, self.la_gain_cap = 0, 0.0, None
+      self.la_why = 0
       self.la_bus_last_c = int(round(s2 * 10.0)) if s2_ok else None
       return gain_tx, bus_tx
     try:
@@ -2309,6 +2320,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # resync, an envelope that shrinks faster than the window): the add between 0 and last frame's that is nearest to the
     # window - the bus then never moves farther in this frame than the incoming one does.
     wlo, whi = lo, hi
+    # Phase 194 (log only): why the add is not round(add x 10) this frame
+    go = int(_clip(want_all, f_lo, f_hi)) if (hand or gentle) else want_all
+    self.la_why = ((LSB_HELD if held else 0) | (LSB_HARD if hard else 0) | (LSB_FADE if self.la_w < 1.0 and not (gated or rejected) else 0)
+                   | (LSB_GATED if gated or rejected else 0)
+                   | (LSB_WHEEL if go != want_all else 0) | (LSB_RATE if want != go else 0)
+                   | (0 if wlo <= want <= whi else LSB_WINDOW))
     lo, hi = max(wlo, min(q0, want)), min(whi, max(q0, want))
     if lo > hi:
       lo, hi = max(wlo, min(q0, 0)), min(whi, max(q0, 0))

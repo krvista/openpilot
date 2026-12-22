@@ -925,7 +925,16 @@ CI_MIN_N = 5                                # a resampled interval of fewer plac
 P182_COLS = ('T', 'v', 'lat', 'pressed', 'tq_s', 'ang', 'lb', 'rb', 'lcs', 'a_ego', 'k_meas', 'fcam_l', 'fcam_r', 'fcam_ql', 'fcam_qr',
              'gps_lat', 'gps_lon', 'cb_lvl2', 'mdps_active', 'lfa_sym', 'hod', 'cb_esa', 'sf_ctl', 'cc_corner_add', 'cc_avoid_wh',
              'mz_flags', 'mz_bus', 'tx_reject', 'tx_active', 'tx_step_angle', 'tx_step_gain', 'tx_step_active', 'rain_w', 'rain_act',
-             'mdps_ang', 'version', 'commit', 'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r')
+             'mdps_ang', 'version', 'commit', 'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r', 'bsl', 'bsr',
+             'cc_share_wh', 'cc_share_in', 'cc_share_why', 'sp_share_bus', 'sp_pto_bus', 'sp_share_flags')   # v23, optional
+# Phase 194: the reason bits of the lane share (controlsd.py LIS_*, column cc_share_why; carcontroller.py LSB_*, sp_share_flags)
+LIS_NAMES = ('unusable', 'not in a curve', 'speed', 'lane prob', 'blind spot', 'width', 'plan leaves lane', 'car outside centre',
+             'limited by the request', 'margin not short', "Phase 186's weight", 'acceleration cap', 'inside the backlash')
+LSB_NAMES = ('held hand', 'hard hand frame', 'gated', 'limited by the wheel', 'limited by the window', 'fading / quiet time', 'step limit / play')
+LIS_UNUSABLE, LIS_NO_CURVE = 1 << 0, 1 << 1
+SHARE_COLS = ('cc_share_why', 'sp_share_flags', 'cc_share_wh', 'cc_share_in', 'sp_share_bus', 'sp_pto_bus')
+BS_ROWS = 2                                 # a blind spot counts from its third row on: carControlSP row k is controlsd's step on
+#                                             carState k - 1 (one row more for a late step)
 
 
 def _load_cols(path, cols=P182_COLS):
@@ -1481,11 +1490,102 @@ def inner_margin_shares(d):
   return dict(rows=int((on & lat).sum()), on_bus_rows=int((on & lat & bus).sum()), ev=ev, has_field='cc_avoid_wh' in d)
 
 
+def _held(x, n):
+  """Rows on which x is set and was set on each of the n rows before."""
+  out = np.asarray(x, bool).copy()
+  for i in range(1, n + 1):
+    out[i:] &= np.asarray(x, bool)[:-i]
+    out[:i] = False
+  return out
+
+
+def share_parts(d):
+  """Phase 194 (archive v23): the lane share by part and what reached the bus, on rows whose 0x110 went out active.
+  Published = cc_avoid_wh and its parts cc_share_wh (Phases 183 / 186) / cc_share_in (Phase 189); on the bus =
+  sp_share_bus (the car controller's add alone, on the rows of the steps it describes); requested of the car = the sum
+  on its 0.1 deg grid inside +-AVOID_MAX_DEG. Returns dict(has_field; s = seconds with a request of 0.1 deg or more;
+  parts = {name: (seconds at 0.05 deg or more, mean |deg| over them)}; bus_s; ratio = the bus's share along the request
+  over the request (sums over the request rows); short_s = seconds of them with less on the bus than requested;
+  lost = {car reason: seconds of short_s with its bit}; lost_deg_s = {car reason: deg x s missing on those rows};
+  unusable_s = seconds of steering rows with controlsd's 'unusable' bit (blinker / lane change / press / dropout /
+  unreadable: it is set before the curve is judged, so these rows are not counted as in a curve or not); inner_s =
+  seconds of the other steering rows in a curve; inner = {controlsd reason: seconds of inner_s with its bit}; pto_s =
+  seconds with the pre-turn removal on the bus; has_bs = the archive has bsl / bsr; bs_s = seconds with a blind spot
+  occupied; bs_wh_rows / bs_in_rows = rows on which the withheld / the inner part (0.05 deg or more, + = left) points to
+  a side whose blind spot has been occupied for BS_ROWS rows (Phase 194 publishes neither part there; a build before it
+  published the withheld part, and the inner part ran out with a time constant of 0.2 s: 0.05 deg or more for up to
+  about 0.9 s)). Rows may carry several reasons, but controlsd
+  stops at the first of: not in a curve, blind spot, a lane-line or speed weight of 0 - a 'blind spot' row says nothing
+  about speed or lane (the bit is also set while the blind-spot weight of the inner part is below 1: the second after
+  the flag). An archive without the
+  columns, or of a build without the fields (all of them 0 on every row): has_field False and nothing else."""
+  if not any(_col(d, k).any() for k in SHARE_COLS):
+    return dict(has_field=False)
+  lag = lambda x: np.r_[x[FLAG_LAG:], np.zeros(min(FLAG_LAG, len(x)), x.dtype)]  # noqa: E731
+  pub, bus = _col(d, 'cc_avoid_wh'), lag(_col(d, 'sp_share_bus'))
+  flags, why = lag(_col(d, 'sp_share_flags').astype(np.int64)), _col(d, 'cc_share_why').astype(np.int64)
+  on = _sending(d)
+  req = np.round(np.clip(pub, -AVOID_MAX_DEG, AVOID_MAX_DEG) * 10) / 10
+  act = on & (np.abs(req) >= 0.1)
+  along = bus * np.sign(req)
+  miss = np.abs(req) - np.clip(along, 0.0, None)
+  short = act & (miss > 0.05)
+  parts = {}
+  for name, col in (('sum', pub), ('withheld (183 / 186)', _col(d, 'cc_share_wh')), ('inner margin (189)', _col(d, 'cc_share_in'))):
+    m = on & (np.abs(col) >= 0.05)
+    parts[name] = (m.sum() / 100.0, float(np.abs(col[m]).mean()) if m.any() else 0.0)
+  steer = on & (_col(d, 'lat') > 0)
+  curve = steer & ((why & (LIS_UNUSABLE | LIS_NO_CURVE)) == 0)
+  bs = [_held(_col(d, k) > 0, BS_ROWS) for k in ('bsl', 'bsr')]
+  toward = lambda col: on & (((col >= 0.05) & bs[0]) | ((col <= -0.05) & bs[1]))  # noqa: E731
+  return dict(has_field=True, s=act.sum() / 100.0, parts=parts, bus_s=(on & (bus != 0)).sum() / 100.0,
+              bus_mean=float(np.abs(bus[act]).mean()) if act.any() else 0.0, req_mean=float(np.abs(req[act]).mean()) if act.any() else 0.0,
+              ratio=float(along[act].sum() / np.abs(req[act]).sum()) if act.any() else math.nan, short_s=short.sum() / 100.0,
+              lost={n: (short & ((flags >> i & 1) > 0)).sum() / 100.0 for i, n in enumerate(LSB_NAMES)},
+              lost_deg_s={n: float(miss[short & ((flags >> i & 1) > 0)].sum()) / 100.0 for i, n in enumerate(LSB_NAMES)},
+              no_reason_s=(short & ((flags & ((1 << len(LSB_NAMES)) - 1)) == 0)).sum() / 100.0,
+              unusable_s=(steer & ((why & LIS_UNUSABLE) > 0)).sum() / 100.0,
+              inner_s=curve.sum() / 100.0, inner={n: (curve & ((why >> i & 1) > 0)).sum() / 100.0 for i, n in enumerate(LIS_NAMES)},
+              pto_s=(on & (lag(_col(d, 'sp_pto_bus')) != 0)).sum() / 100.0,
+              has_bs='bsl' in d and 'bsr' in d, bs_s=(on & ((_col(d, 'bsl') > 0) | (_col(d, 'bsr') > 0))).sum() / 100.0,
+              bs_wh_rows=int(toward(_col(d, 'cc_share_wh')).sum()), bs_in_rows=int(toward(_col(d, 'cc_share_in')).sum()))
+
+
+def print_share_parts(h):
+  if h is None:
+    return
+  if not h.get('has_field'):
+    print('    the lane share by part (Phase 194): all six columns are 0 on every row (a build without the laneShare* fields, or an archive '
+          'older than route_extract v23)')
+    return
+  print(f"    the lane share by part (Phase 194), rows sending: requested 0.1 deg or more for {h['s']:.1f} s, on the bus for {h['bus_s']:.1f} s "
+        f"(pre-turn removal on the bus {h['pto_s']:.1f} s)")
+  print('      part                     seconds   mean |deg|')
+  for n, (sec, deg) in h['parts'].items():
+    print(f"      {n:<24s} {sec:7.1f}   {deg:6.2f}")
+  print(f"      on the bus while requested: mean {h['bus_mean']:.2f} of {h['req_mean']:.2f} deg, ratio {h['ratio']:.2f}; "
+        f"less than requested for {h['short_s']:.1f} s")
+  print('      car reason (rows may carry several)   seconds   deg x s missing')
+  for n in LSB_NAMES:
+    if h['lost'][n]:
+      print(f"      {n:<36s} {h['lost'][n]:7.1f}   {h['lost_deg_s'][n]:7.2f}")
+  if h['no_reason_s']:
+    print(f"      {'(no reason bit)':<36s} {h['no_reason_s']:7.1f}")
+  print(f"      inner share: unusable for {h['unusable_s']:.1f} s (blinker / lane change / press / dropout / unreadable; the curve is not judged there), "
+        f"{h['inner_s']:.1f} s of the rest in a curve - seconds by reason it is 0 or reduced (a blind spot is named alone, before speed and lane): "
+        + ', '.join(f"{n} {v:.1f}" for n, v in h['inner'].items() if v))
+  if h['has_bs']:
+    print(f"      blind spot occupied for {h['bs_s']:.1f} s; a part of 0.05 deg or more pointing to the occupied side: withheld {h['bs_wh_rows']} "
+          f"rows, inner margin {h['bs_in_rows']} rows (Phase 194: neither; a build before it published the withheld part, and the inner "
+          "part ran out with a time constant of 0.2 s: 0.05 deg or more for up to about 0.9 s)")
+
+
 def p182_drive(d, res=None):
   mv = bus_moves(d, res)
   out = dict(commit=str(d.get('commit', '')), version=int(d['version']) if 'version' in d else 0, has_field='cc_avoid_wh' in d,
              shares=step_shares(d, res), cuts=gain_cuts(d, res), blocked=blocked(d), entries=corner_entries(d, mv), avoid=avoidances(d, mv),
-             curves=curves_driven(d), inner_share=inner_margin_shares(d), wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
+             curves=curves_driven(d), inner_share=inner_margin_shares(d), share_parts=share_parts(d),
+             wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
              lacks=[k for k in ('tx_reject', 'mz_flags', 'sf_ctl', 'cc_corner_add', 'fcam_l', 'gps_lat') if k not in d])
   if res is not None:
     out['ledger'] = p182_ledger(res, d)
@@ -1619,6 +1719,7 @@ def print_p182(name, s):
             f"{h['on_bus_rows']} of them with the add on the bus; without a hand or blinker {len(ev)} episodes"
             + (f" (outward {sum(x['side'] == 'outward' for x in ev)}, inward {sum(x['side'] == 'inward' for x in ev)}, straight {sum(x['side'] == 'straight' for x in ev)}; "
                f"|share| median {np.median([abs(x['share']) for x in ev]):.2f}, max {max(abs(x['share']) for x in ev):.2f} deg; add on the bus in {sum(x['on_bus'] > 0 for x in ev)})" if ev else ''))
+  print_share_parts(s.get('share_parts'))
 
 
 def print_p182_earlier(new, earlier, place):

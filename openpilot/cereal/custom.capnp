@@ -429,6 +429,19 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # LANE_AVOID_RELEASE_OFF_WIRE, LANE_AVOID_OFF_WIRE_*); what is on the bus: carStateSP.mdpsZeroBusDeg, mdpsZeroFlags bit 3.
   # 0.0 = none (default: old logs, replay).
   laneAvoidWithheldDeg @14 :Float32;
+  # i6n Phase 194 (log only: nothing reads them): the two parts of laneAvoidWithheldDeg after their gates, wheel degrees
+  # (the withheld share of Phases 183 / 186, the inner margin share of Phase 189), and why the inner share is 0 or reduced
+  # this frame (controlsd LIS_*: bit 0 unusable (blinker / lane change / press / dropout / unreadable / non-finite model
+  # action), 1 not in a curve, 2 speed, 3 lane-line probability, 4 blind spot on the outer side (or the published part
+  # within the hold and rise after one on its side), 5 lane width, 6 the plan leaves the lane, 7 the car stands outside
+  # of the lane centre, 8 limited by the request, 9 the planned margin is not short, 10 Phase 186's weight below 1,
+  # 11 at its lateral-acceleration cap, 12 wanted but still inside its backlash: nothing published yet). Each part is
+  # limited to +-5 deg on its own, as the sum is: where that limit acts the parts need not add up to
+  # laneAvoidWithheldDeg. What the car controller has on the bus of them: carStateSP.laneShareBusDeg. 0 = none
+  # (default: old logs).
+  laneShareWithheldDeg @15 :Float32;
+  laneShareInnerDeg @16 :Float32;
+  laneShareInnerFlags @17 :UInt16;
 
   struct Param {
     key @0 :Text;
@@ -569,6 +582,16 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # mirrored by card.py. Telemetry only: nothing reads it. Phase 182: bit 2 the corner pre-turn add is off the bus angle
   # this frame (the last step moved the bus angle). Phase 183: bit 3 the avoidance release's withheld share is on it.
   mdpsZeroFlags @23 :UInt8;
+  # i6n Phase 194 (log only: nothing reads them), mirrored by card.py: two of the steps in mdpsZeroBusDeg on their own
+  # (deg): the lane share on the bus last step (carcontroller la_q / 10; requested: carControlSP.laneAvoidWithheldDeg and
+  # its parts) and the corner pre-turn add taken off the bus angle (pto_c / 10). laneShareBusFlags: why the lane share on
+  # the bus is not the one requested (carcontroller LSB_*: bit 0 a held hand, 1 a hard hand frame, 2 gated (blinker /
+  # lane-change hold / rain / LFA band / rejected echo), 3 limited against the wheel, 4 limited by the panda window,
+  # 5 its weight below 1 (fading out, the quiet time after a hand, fading in), 6 held back by the step limit / play /
+  # slow fall). 0 = none (default: old logs).
+  laneShareBusDeg @24 :Float32;
+  preturnOffBusDeg @25 :Float32;
+  laneShareBusFlags @26 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

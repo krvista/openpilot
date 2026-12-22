@@ -75,7 +75,7 @@ def test_shipped_values():
   # the press thresholds are untouched (owner rule 2)
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
   assert ccmod._P183_LA == frozenset(('la_q', 'la_bus_last_c', 'la_w', 'la_quiet', 'la_light_run', 'la_soft_run',
-                                      'la_gain_cap', 'la_active', 'la_lag'))
+                                      'la_gain_cap', 'la_active', 'la_lag', 'la_why'))   # (la_why: Phase 194, log only)
 
 
 # ---- controlsd: the request is untouched, the published share is the shadow terms minus the real ones -----------------
