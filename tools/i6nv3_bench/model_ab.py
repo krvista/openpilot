@@ -19,16 +19,15 @@ skipped unless it is --tag'ed: split it or tag it. Input files: only <8 hex>.npz
             inside = sk * fo (> 0 = inside of the curve), outside = -inside
             outer-line margin = |outer factory line| - 0.94 m (outer = left line in a right turn), inner margin likewise
   valid     op steering (vlib cls: ADAS lvl2 + MDPS active + op lat, factory LFA not active) & both factory lines quality >= 2
-            and |line| < 2 m & no FCA_ESA & |a_ego| <= 2.5 m/s2 (+-1.5 s) & v > 5 km/h
-            (the camera's lines stop at 2.0248 m: in a lane over about 3.3 m the far line is on that limit while the car
-            is within 30 cm of the inner one, and the |line| < 2 m test leaves those rows out. The position needs both
-            lines, so the test stays here; the inner-margin events im30 / im15 / im0 are undercounted in wide lanes.
-            first_drive_checks.py corner_entries judges the inner line by itself, Phase 192.)
+            and on their own sides & no FCA_ESA & |a_ego| <= 2.5 m/s2 (+-1.5 s) & v > 5 km/h.
+            Position requires two unsaturated lines. A reading of 2.0248 m is a lower bound: it suffices to test
+            margins up to 30 cm on either side. Margin rates have their own exposure and paired GPS cells.
+            Position events peak at the largest offset, margin events at the smallest measured clearance.
   busy      blinker / lane change +-3 s: excluded (frames, and events whose frames are busy for more than half)
   strict    pressed | (|tq_s| >= 120 and not falling); hands-off = not strict & no Phase-105 hand (tq over hold + 40) &
             HOD off & |tq| < 60; hands-on = the rest. ACC = cruise engaged, MADS = lateral without cruise
   events    condition true >= 0.5 s, gaps <= 0.3 s merged, on curve frames |k| >= 5e-4; event attributes (k, v, mode) at the
-            peak outside frame, hands-off when >= half of its frames are; events are COUNTED (per route), never frame shares
+            peak frame, hands-off when >= half of its frames are; events are COUNTED (per route), never frame shares
   curve band  |k| >= 1e-3 (census 'k1'); radius-band tables use |k| >= 5e-4 so that R 500+ covers 500-2000 m
 
 Metrics (per model, hands-off / hands-on, ALL / ACC / MADS, speed band <30 / 30-56 / 56-85 / 85+, radius band <60 / 60-167
@@ -90,6 +89,9 @@ REQUIRED_JSON_VERSION_FALLBACK = 18
 OUT_EV = ("o10", "o20", "m30", "m15", "m0")
 IN_EV = ("i10", "i20", "im30", "im15", "im0")
 EV_NAMES = OUT_EV + IN_EV
+MARGIN_EV = ("m30", "m15", "m0", "im30", "im15", "im0")
+FCAM_LSB_M = 0.0039625
+FCAM_SAT_M = 511 * FCAM_LSB_M  # same observed limit as first_drive_checks.py
 
 
 # ---------------------------------------------------------------- helpers (identical to vlib.py / cen183.py)
@@ -340,11 +342,13 @@ def load_route(path, tags=None, rw_tq=100.0):
   pr = d["pressed"].astype(bool)
   hand = pr | (np.maximum(0, np.abs(d["tq_s"]) - hold) >= 40)
   busy = dil(d["lb"] | d["rb"] | (d["lcs"] > 0), 300)
-  fl = np.nan_to_num(d["fcam_l"].astype(float)); fr = np.nan_to_num(d["fcam_r"].astype(float))
-  fok = (d["fcam_ql"] >= 2) & (d["fcam_qr"] >= 2) & (np.abs(d["fcam_l"]) < 2) & (np.abs(d["fcam_r"]) < 2)
+  fl, fr = d["fcam_l"].astype(float), d["fcam_r"].astype(float)
+  far = np.maximum(-fl, fr)
+  fok = (d["fcam_ql"] >= 2) & (d["fcam_qr"] >= 2) & (fl < 0) & (fr > 0) & (far <= FCAM_SAT_M + FCAM_LSB_M / 2)
+  exact = fok & (far < FCAM_SAT_M - FCAM_LSB_M / 2)
   k = sm(d["k_meas"].astype(float), 50)
   sk = np.where(k >= 0, 1.0, -1.0)
-  fo = -(fl + fr) / 2
+  fo = np.where(exact, -(fl + fr) / 2, np.nan)
   outer = np.where(sk > 0, -fl, fr); inner = np.where(sk > 0, fr, -fl)
   ins = sk * fo; marg = outer - HALF_W; imarg = inner - HALF_W
   smarg = np.minimum(-fl, fr) - HALF_W                         # nearer line, any curvature
@@ -354,10 +358,12 @@ def load_route(path, tags=None, rw_tq=100.0):
   hod = d["hod"].astype(int) if "hod" in d else np.full(n, -1)
   hof = ~strict & ~hand & (hod <= 0) & (a < 60)
   excl = (np.nan_to_num(d.get("cb_esa", np.zeros(n))) != 0) | dil(np.abs(np.nan_to_num(d["a_ego"])) > 2.5, 150)
-  valid = cls & fok & ~excl & np.isfinite(d["k_meas"]) & (v > 5)
+  margin_valid = cls & fok & ~excl & np.isfinite(d["k_meas"]) & (v > 5)
+  valid = margin_valid & exact
   active = cls & ~excl & (v > 5)
   acc = d["cruise"].astype(bool)
-  base = valid & (np.abs(k) >= 5e-4)
+  margin_base = margin_valid & (np.abs(k) >= 5e-4)
+  base = margin_base & exact
   cell = gps_cells(np.asarray(d.get("gps_lat", np.zeros(n)), float), np.asarray(d.get("gps_lon", np.zeros(n)), float), v)
   alat_p = vm ** 2 * sm(d["k_model"].astype(float), 25)
   jerk = np.gradient(alat_p) * 100.0
@@ -368,20 +374,23 @@ def load_route(path, tags=None, rw_tq=100.0):
   llmin = np.minimum(llp_l, llp_r) if has_llp else np.full(n, np.nan)
   # ---- events (cen183 'act' variant, plus the inside / inner-line mirror)
   outv = -ins
-  conds = dict(o10=(outv > 0.10, outv), o20=(outv > 0.20, outv), m30=(marg < 0.30, outv), m15=(marg < 0.15, outv),
-               m0=(marg < 0.0, outv), i10=(ins > 0.10, ins), i20=(ins > 0.20, ins), im30=(imarg < 0.30, ins),
-               im15=(imarg < 0.15, ins), im0=(imarg < 0.0, ins))
+  conds = dict(o10=(outv > 0.10, outv), o20=(outv > 0.20, outv), i10=(ins > 0.10, ins), i20=(ins > 0.20, ins))
+  for name, distance in (("m", marg), ("im", imarg)):
+    for cm in (30, 15, 0):
+      conds[f"{name}{cm}"] = (distance < cm / 100, -distance)
   EV = []
+  # Crossing on either side also applies to straights. A gap joins an event but
+  # supplies no observations for the minimum duration, severity, hand or busy fractions.
+  conds["x0"] = (smarg < 0, -smarg)
   for cn, (c, sev) in conds.items():
-    for s, e in merged_runs(base & c, 30, 50):
-      pk = s + int(np.argmax(sev[s:e]))
-      EV.append((cn, pk, float(k[pk]), float(v[pk]), float(hof[s:e].mean()), bool(acc[pk]), float(busy[s:e].mean()),
-                 int(cell[pk]), (e - s) / 100.0))
-  # any-side crossing on all valid frames (straights included)
-  for s, e in merged_runs(valid & (smarg < 0.0), 30, 50):
-    pk = s + int(np.argmin(smarg[s:e]))
-    EV.append(("x0", pk, float(k[pk]), float(v[pk]), float(hof[s:e].mean()), bool(acc[pk]), float(busy[s:e].mean()),
-               int(cell[pk]), (e - s) / 100.0))
+    eligible = (margin_valid if cn == "x0" else margin_base if cn in MARGIN_EV else base) & c
+    for s, e in merged_runs(eligible, 30, 50):
+      rows = np.flatnonzero(eligible[s:e]) + s
+      if len(rows) < 50:
+        continue
+      pk = int(rows[np.argmax(sev[rows])])
+      EV.append((cn, pk, float(k[pk]), float(v[pk]), float(hof[rows].mean()), bool(acc[pk]), float(busy[rows].mean()),
+                 int(cell[pk]), len(rows) / 100.0))
   # driver grabs: strict runs >= 0.3 s, gaps < 1 s merged, starting on an active non-busy frame
   for s, e in merged_runs(strict, 99, 30):
     if active[s] and not busy[s]:
@@ -407,6 +416,8 @@ def load_route(path, tags=None, rw_tq=100.0):
   fr_ = dict(i=idx, T=T[idx].astype(np.float32), v=v[idx].astype(np.float32), k=k[idx].astype(np.float32),
              ins=ins[idx].astype(np.float32), fo=fo[idx].astype(np.float32), marg=marg[idx].astype(np.float32),
              imarg=imarg[idx].astype(np.float32), hof=hof[idx], acc=acc[idx], busy=busy[idx], valid=valid[idx], base=base[idx],
+             margin_base=margin_base[idx], outer_bound=outer[idx] >= FCAM_SAT_M - FCAM_LSB_M / 2,
+             inner_bound=inner[idx] >= FCAM_SAT_M - FCAM_LSB_M / 2,
              cell=cell[idx], jerk=jerk[idx].astype(np.float32), rate=rate[idx].astype(np.float32),
              llmin=llmin[idx].astype(np.float32))
   cor = corners(d, stock=stock, tq=rw_tq) if "yaw" in d else []
@@ -427,13 +438,13 @@ def load_route(path, tags=None, rw_tq=100.0):
 
 
 # ---------------------------------------------------------------- selections
-def fsel(F, sub, hand=None, mode=None, sb=None, rb=None, dr=None):
+def fsel(F, sub, hand=None, mode=None, sb=None, rb=None, dr=None, margin=False):
   """frame mask of a metric subset: curve (census k1), curve05 (|k| >= 5e-4), straight, active."""
   k = F["k"]; ak = np.abs(k); v = F["v"]
-  if sub == "curve":
-    m = F["base"] & ~F["busy"] & (ak >= 1e-3)
-  elif sub == "curve05":
-    m = F["base"] & ~F["busy"]
+  if sub in ("curve", "curve05"):
+    m = F["margin_base" if margin else "base"] & ~F["busy"]
+    if sub == "curve":
+      m &= ak >= 1e-3
   elif sub == "straight":
     m = F["valid"] & ~F["busy"] & (ak < 3e-4) & (v > 20)
   elif sub == "active":
@@ -565,23 +576,33 @@ def corner_weights(cells_a, cells_b):
 
 
 # ---------------------------------------------------------------- metric blocks
-def curve_block(P, sub="curve", fw=None, ew=None, **kw):
+def curve_block(P, sub="curve", fw=None, ew=None, paired_block=None, **kw):
   """census-style curve metrics. fw / ew: frame / event weights (None = 1, unpaired)."""
   F, E = P.F, P.E
   m = fsel(F, sub, **kw)
   w = np.where(m, 1.0, 0.0) if fw is None else np.where(m, fw, 0.0)
   N = float(w.sum())
+  mm = fsel(F, sub, margin=True, **kw)
+  Nm = float(mm.sum() if fw is None else fw[mm].sum())
   ins = F["ins"].astype(float)
   out = dict(min=float(m.sum()) / 600.0, n_routes=int(len(np.unique(F["rix"][m]))) if m.any() else 0,
              mean_ins_cm=wmean(ins, w) * 100, p90_ins_cm=wq(ins, w, 0.9) * 100, p10_ins_cm=wq(ins, w, 0.1) * 100,
              share_o10=wmean((-ins > 0.10).astype(float), w) * 100, share_i20=wmean((ins > 0.20).astype(float), w) * 100)
+  out["margin_min"] = float(mm.sum()) / 600.0
+  if paired_block == "margin":
+    out = {"margin_min": out["margin_min"]}
   for cn in EV_NAMES:
+    if paired_block is not None and (cn in MARGIN_EV) != (paired_block == "margin"):
+      continue
+    exposure = Nm if cn in MARGIN_EV else N
     em = esel(E, [cn], sub, **kw)
     we = np.where(em, 1.0, 0.0) if ew is None else np.where(em, ew, 0.0)
     out[f"{cn}_n"] = int(em.sum())
     out[f"{cn}_routes"] = int(len(np.unique(E["rix"][em]))) if em.any() else 0
-    out[f"{cn}_per_min"] = float(we.sum() / (N / 600.0)) if N > 0 else float("nan")
+    out[f"{cn}_per_min"] = float(we.sum() / (exposure / 600.0)) if exposure > 0 else float("nan")
     out[f"{cn}_nw"] = int((we > 0).sum())     # events that carry weight (in common cells when paired)
+    if ew is not None:
+      out[f"{cn}_ws"] = float(we.sum())
   return out
 
 
@@ -616,6 +637,9 @@ def active_block(P, fw=None, ew=None, mode=None, sb=None):
     em = esel(E, [cn], "any", mode=mode, sb=sb)
     we = np.where(em, 1.0, 0.0) if ew is None else np.where(em, ew, 0.0)
     out[f"{cn}_n"] = int(em.sum()); out[f"{cn}_per_min"] = float(we.sum() / N) if N > 0 else float("nan")
+    if ew is not None:
+      out[f"{cn}_nw"] = int((we > 0).sum())
+      out[f"{cn}_ws"] = float(we.sum())
   ll = F["llmin"].astype(float)
   out["llp_mean"] = wmean(ll, w); out["llp_both07"] = wmean(np.where(np.isfinite(ll), (ll > 0.7).astype(float), np.nan), w) * 100
   return out
@@ -627,15 +651,18 @@ def corner_block(P, cw=None, sb=None):
   if sb is not None:
     m &= (C["v"] >= SB[sb][0]) & (C["v"] < SB[sb][1])
   w = np.where(m, 1.0, 0.0) if cw is None else np.where(m, cw, 0.0)
-  return dict(corners=int(m.sum()), rw_per_corner=wmean(C["rw"], w), rw_share=wmean((C["rw"] >= 1).astype(float), w) * 100)
+  out = dict(corners=int(m.sum()), rw_per_corner=wmean(C["rw"], w), rw_share=wmean((C["rw"] >= 1).astype(float), w) * 100)
+  if cw is not None:
+    out.update(weighted_exposure=float(w.sum()), rw_nw=int(C["rw"][w > 0].sum()), rw_ws=float(np.sum(C["rw"] * w)))
+  return out
 
 
 # ---------------------------------------------------------------- same-road (paired, standardised) metrics
 PAIRED = [  # (key, block, subset kwargs, metric keys)
-  ("curve hands-off", "curve", dict(hand="off"), ["mean_ins_cm", "p90_ins_cm", "o10_per_min", "o20_per_min", "i20_per_min",
-                                                   "m30_per_min", "m15_per_min", "m0_per_min", "im30_per_min", "im0_per_min"]),
-  ("curve hands-on", "curve", dict(hand="on"), ["mean_ins_cm", "p90_ins_cm", "o10_per_min", "o20_per_min", "m30_per_min",
-                                                 "m0_per_min"]),
+  ("curve hands-off", "curve", dict(hand="off"), ["mean_ins_cm", "p90_ins_cm", "o10_per_min", "o20_per_min", "i20_per_min"]),
+  ("curve hands-on", "curve", dict(hand="on"), ["mean_ins_cm", "p90_ins_cm", "o10_per_min", "o20_per_min"]),
+  ("margin hands-off", "margin", dict(hand="off"), [f"{cn}_per_min" for cn in MARGIN_EV]),
+  ("margin hands-on", "margin", dict(hand="on"), [f"{cn}_per_min" for cn in MARGIN_EV]),
   ("straight hands-off", "straight", dict(hand="off"), ["bias_cm", "spread_cm", "jerk_rms", "rate_rms"]),
   ("curve dynamics hands-off", "dyn", dict(hand="off"), ["curve_jerk_rms", "curve_rate_rms"]),
   ("active", "active", {}, ["grab_per_min", "x0_per_min", "sat_per_min", "llp_mean"]),
@@ -645,8 +672,8 @@ PAIRED = [  # (key, block, subset kwargs, metric keys)
 
 
 def _block(P, blk, kw, fw=None, ew=None, cw=None):
-  if blk == "curve":
-    return curve_block(P, "curve", fw=fw, ew=ew, **kw)
+  if blk in ("curve", "margin"):
+    return curve_block(P, "curve", fw=fw, ew=ew, paired_block=blk, **kw)
   if blk == "straight":
     return straight_block(P, fw=fw, **kw)
   if blk == "dyn":
@@ -659,8 +686,8 @@ def _block(P, blk, kw, fw=None, ew=None, cw=None):
 
 
 def _exposure_mask(P, blk, kw):
-  if blk == "curve":
-    return fsel(P.F, "curve", **kw)
+  if blk in ("curve", "margin"):
+    return fsel(P.F, "curve", margin=blk == "margin", **kw)
   if blk == "straight":
     return fsel(P.F, "straight", **kw)
   if blk == "dyn":
@@ -671,7 +698,7 @@ def _exposure_mask(P, blk, kw):
 
 
 def paired(PA, PB, blk, kw, min_n):
-  """standardised metrics of A and B over the cells both drove: returns (resA, resB, n_cells, min_A, min_B)."""
+  """Standardised metrics, shared cell count and raw common-cell exposures (minutes or corners)."""
   if blk == "corner":
     nc, wa, wb = corner_weights(PA.C["cells"], PB.C["cells"])
     return (_block(PA, blk, kw, cw=wa), _block(PB, blk, kw, cw=wb), nc, float((wa > 0).sum()), float((wb > 0).sum()))
@@ -681,6 +708,7 @@ def paired(PA, PB, blk, kw, min_n):
   fa = item_weights(PA.F["cell"], ca, common, wc); fb = item_weights(PB.F["cell"], cb, common, wc)
   ea = item_weights(PA.E["cell"], ca, common, wc); eb = item_weights(PB.E["cell"], cb, common, wc)
   ra = _block(PA, blk, kw, fw=fa, ew=ea); rb = _block(PB, blk, kw, fw=fb, ew=eb)
+  ra["weighted_exposure"] = rb["weighted_exposure"] = float(wc.sum()) / 600
   return ra, rb, len(common), float((ma & (fa > 0)).sum()) / 600, float((mb & (fb > 0)).sum()) / 600
 
 
@@ -739,7 +767,8 @@ def run(RA, RB, la, lb, boot=1000, min_cell_s=1.0, seed=0):
   for lab, R in ((la, RA), (lb, RB)):
     for r in R:
       p1 = Pool([r]); cb = curve_block(p1, "curve", hand="off"); ab_ = active_block(p1)
-      res["routes"][r["meta"]["rid"]] = dict(model=lab, curve_off_min=cb["min"], mean_ins_cm=cb["mean_ins_cm"], o10_n=cb["o10_n"],
+      res["routes"][r["meta"]["rid"]] = dict(model=lab, curve_off_min=cb["min"], margin_off_min=cb["margin_min"],
+                                             mean_ins_cm=cb["mean_ins_cm"], o10_n=cb["o10_n"],
                                              o20_n=cb["o20_n"], i20_n=cb["i20_n"], m30_n=cb["m30_n"], m0_n=cb["m0_n"],
                                              active_min=ab_["active_min"], grab_per_min=ab_["grab_per_min"],
                                              corners=len(r["cor"]), rewinds=int(sum(c["rw"] for c in r["cor"])))
@@ -763,9 +792,12 @@ def run(RA, RB, la, lb, boot=1000, min_cell_s=1.0, seed=0):
     ra, rb, nc, ma_, mb_ = paired(PA, PB, blk, kw, min_n if blk != "corner" else 1)
     ent = dict(cells=nc, exposure_a=ma_, exposure_b=mb_, a={m: ra[m] for m in keys}, b={m: rb[m] for m in keys},
                diff={m: rb[m] - ra[m] for m in keys})
-    if blk == "curve":
-      ent["events_a"] = {m: ra[m.replace("_per_min", "_nw")] for m in keys if m.endswith("_per_min")}
-      ent["events_b"] = {m: rb[m.replace("_per_min", "_nw")] for m in keys if m.endswith("_per_min")}
+    rates = {m: m.split("_per_")[0] for m in keys if m.endswith(("_per_min", "_per_corner"))}
+    if rates:
+      for suffix, row in (("a", ra), ("b", rb)):
+        ent[f"events_{suffix}"] = {m: row[f"{cn}_nw"] for m, cn in rates.items()}
+        ent[f"weighted_events_{suffix}"] = {m: row[f"{cn}_ws"] for m, cn in rates.items()}
+        ent[f"weighted_exposure_{suffix}"] = row["weighted_exposure"]
     res["paired"][key] = ent
   if boot:
     def g(pa, pb):
@@ -808,17 +840,19 @@ def markdown(res, la, lb):
   def c(lab, key, mk, nd=1):
     x = ci.get(lab, {}).get(f"{key}|{mk}")
     return f" [{fmt(x[0], nd)}..{fmt(x[1], nd)}]" if x else ""
+  P("위치는 양쪽 차선 거리가 포화되지 않은 시간만 사용한다. 여유 기준은 먼 쪽이 2.0248 m로 포화된 시간도 포함한다. "
+    "같은 도로 비교의 margin 항목은 별도로 짝지은 GPS 셀을 쓴다.\n")
   P("### 주행별 요약 (hands-off |k| >= 1e-3; active = op 조향 분)\n")
-  P("| route | model | curve min | mean ins cm | out>10 n | out>20 n | in>20 n | outer<0.30 n | outer cross n | active min | grabs/min | corners | re-winds |")
-  P("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+  P("| route | model | position min | margin min | mean ins cm | out>10 n | out>20 n | in>20 n | outer<0.30 n | outer cross n | active min | grabs/min | corners | re-winds |")
+  P("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
   for rid, x in res.get("routes", {}).items():
-    P(f"| {rid} | {x['model']} | {x['curve_off_min']:.1f} | {fmt(x['mean_ins_cm'], 1, True)} | {x['o10_n']} | {x['o20_n']} | {x['i20_n']} | "
+    P(f"| {rid} | {x['model']} | {x['curve_off_min']:.1f} | {x['margin_off_min']:.1f} | {fmt(x['mean_ins_cm'], 1, True)} | {x['o10_n']} | {x['o20_n']} | {x['i20_n']} | "
       f"{x['m30_n']} | {x['m0_n']} | {x['active_min']:.1f} | {fmt(x['grab_per_min'], 2)} | {x['corners']} | {x['rewinds']} |")
   P("")
   P("## 1. 곡선 위치 (|k| >= 1e-3, busy 제외) — 모델별 전체 도로\n")
   P("events: count (routes) / per curve-minute. CI = route bootstrap 90 %.\n")
-  P("| model | hands | mode | min | mean ins cm | p90 ins cm | out>10 share | out>10 ev | out>20 ev | in>20 ev | outer<0.30 ev | outer<0.15 ev | outer cross | inner<0.30 ev | inner<0.15 ev | inner cross |")
-  P("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+  P("| model | hands | mode | position min | margin min | mean ins cm | p90 ins cm | out>10 share | out>10 ev | out>20 ev | in>20 ev | outer<0.30 ev | outer<0.15 ev | outer cross | inner<0.30 ev | inner<0.15 ev | inner cross |")
+  P("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
   for lab in (la, lb):
     for hand in ("off", "on"):
       for mode in ("ALL", "ACC", "MADS"):
@@ -826,13 +860,13 @@ def markdown(res, la, lb):
         def e(cn, r=r):
           return f"{r[cn + '_n']} ({r[cn + '_routes']}r) / {fmt(r[cn + '_per_min'], 2)}"
         cc = c(lab, f"curve|{hand}|ALL", "mean_ins_cm") if mode == "ALL" else ""
-        P(f"| {lab} | {hand} | {mode} | {r['min']:.1f} | {fmt(r['mean_ins_cm'], 1, True)}{cc} | {fmt(r['p90_ins_cm'], 1, True)} | "
+        P(f"| {lab} | {hand} | {mode} | {r['min']:.1f} | {r['margin_min']:.1f} | {fmt(r['mean_ins_cm'], 1, True)}{cc} | {fmt(r['p90_ins_cm'], 1, True)} | "
           f"{fmt(r['share_o10'])}% | {e('o10')} | {e('o20')} | {e('i20')} | {e('m30')} | {e('m15')} | {e('m0')} | {e('im30')} | {e('im15')} | {e('im0')} |")
   P("")
   for hand in ("off", "on"):
     P(f"### 1a. hands-{hand}: 속도대 · 반경대 · 방향\n")
-    P("| model | band | min | mean ins | p90 ins | out>10 ev/min | out>20 ev/min | in>20 ev/min | outer<0.30 ev/min | outer cross n | inner<0.30 ev/min |")
-    P("|---|---|---|---|---|---|---|---|---|---|---|")
+    P("| model | band | position min | margin min | mean ins | p90 ins | out>10 ev/min | out>20 ev/min | in>20 ev/min | outer<0.30 ev/min | outer cross n | inner<0.30 ev/min |")
+    P("|---|---|---|---|---|---|---|---|---|---|---|---|")
     rows = [(f"curve|{hand}|ALL|v{i}", f"v {SB[i][0]}-{SB[i][1]}") for i in range(4)]
     rows += [(f"curve|{hand}|ACC|v{i}", f"ACC v {SB[i][0]}-{SB[i][1]}") for i in range(4)]
     rows += [(f"curve|{hand}|MADS|v{i}", f"MADS v {SB[i][0]}-{SB[i][1]}") for i in range(4)]
@@ -841,9 +875,9 @@ def markdown(res, la, lb):
     for key, lbl in rows:
       for lab in (la, lb):
         r = T[lab][key]
-        if r["min"] < 0.05:
+        if r["margin_min"] < 0.05:
           continue
-        P(f"| {lab} | {lbl} | {r['min']:.1f} | {fmt(r['mean_ins_cm'], 1, True)} | {fmt(r['p90_ins_cm'], 1, True)} | "
+        P(f"| {lab} | {lbl} | {r['min']:.1f} | {r['margin_min']:.1f} | {fmt(r['mean_ins_cm'], 1, True)} | {fmt(r['p90_ins_cm'], 1, True)} | "
           f"{r['o10_n']}/{fmt(r['o10_per_min'], 2)} | {r['o20_n']}/{fmt(r['o20_per_min'], 2)} | {r['i20_n']}/{fmt(r['i20_per_min'], 2)} | "
           f"{r['m30_n']}/{fmt(r['m30_per_min'], 2)} | {r['m0_n']} | {r['im30_n']}/{fmt(r['im30_per_min'], 2)} |")
     P("")
@@ -878,19 +912,22 @@ def markdown(res, la, lb):
       P(f"| {lab} | {lbl} | {r['corners']} | {fmt(r['rw_per_corner'], 2)}{cc} | {fmt(r['rw_share'])}% |")
   P("\n## 4. 같은 도로 비교 (GPS 50 m x 방위 8 칸, 두 모델 모두 달린 칸만, 칸 가중 = min(노출 A, 노출 B))\n")
   P("diff = B - A; CI = route bootstrap 90 % (routes resampled within each model, common cells recomputed). Event rates are per "
-    "curve (or active) minute of the standardised exposure; raw event counts in common cells in parentheses.\n")
-  P(f"| subset | metric | cells | A min (corners) | B min (corners) | A = {la} | B = {lb} | B - A | 90% CI |\n|---|---|---|---|---|---|---|---|---|")
+    "standardised minute or corner. For rates, parentheses give raw event count, then weighted events / weighted exposure.\n")
+  P(f"| subset | metric | cells | A raw min (corners) | B raw min (corners) | A = {la} | B = {lb} | B - A | 90% CI |\n|---|---|---|---|---|---|---|---|---|")
   for key, ent in res["paired"].items():
     for m in ent["a"]:
       ciq = ent.get("diff_ci90", {}).get(m)
-      na = ent.get("events_a", {}).get(m); nb = ent.get("events_b", {}).get(m)
-      sa = f" ({na})" if na is not None else ""; sb_ = f" ({nb})" if nb is not None else ""
+      def counts(side, row=ent, metric=m):
+        n = row.get(f"events_{side}", {}).get(metric)
+        if n is None:
+          return ""
+        return f" ({n}, {row[f'weighted_events_{side}'][metric]:.4g} / {row[f'weighted_exposure_{side}']:.4g})"
+      sa, sb_ = counts("a"), counts("b")
       nd = 3 if ("jerk" in m or "per_min" in m or "llp" in m or "rw_" in m) else 1
       P(f"| {key} | {m} | {ent['cells']} | {fmt(ent['exposure_a'])} | {fmt(ent['exposure_b'])} | {fmt(ent['a'][m], nd)}{sa} | "
         f"{fmt(ent['b'][m], nd)}{sb_} | {fmt(ent['diff'][m], nd, True)} | {('[' + fmt(ciq[0], nd, True) + ', ' + fmt(ciq[1], nd, True) + ']') if ciq else '-'} |")
-  P("\nNotes: event counts in the per-model tables are all events of the routes (unweighted). In the same-road table the count in "
-    "parentheses is the events whose peak lies in a common cell; corners are matched by the cell of their midpoint (columns "
-    "A / B = corner counts). A CI that spans 0 is no evidence of a difference; with few routes per model the bootstrap CI is "
+  P("\nPer-model event counts are unweighted. The same-road comparison counts events in common cells. "
+    "Corners match if any cell along the corner is common. A CI that spans 0 is no evidence of a difference. With few routes per model the bootstrap CI is "
     "itself rough. An event's k / v / side are taken at its peak frame (census rule), so a flat plateau peaks at its first frame.")
   return "\n".join(L) + "\n"
 

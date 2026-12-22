@@ -37,7 +37,8 @@ car-side steps). Post-drive only, on route_extract archives; nothing here runs i
       under 0.30 m; fresh interventions at 30 km/h and above (into / against the curve, the accel yield in the second
       before, the gap |controller angle - SAS| at full gain). Turn sign: in these archives k_ctrl, k_model and k_meas
       > 0 is a RIGHT turn and SAS > 0 a left turn. --common keeps only the 50 m GPS cells with corner frames on every
-      drive (the same curves across builds).
+      drive. Position requires unsaturated lines on every drive in the cell. Clipped widths <= 2.5 m are flagged
+      separately as unconfirmed and still count toward margin thresholds.
   p160 <archives> [--start S] [--seconds N] [--no-replay] [--win-s 10.24]
       The logged model action is the output of the 20 Hz EMA, so the value before the smoothing is recovered exactly
       (ema_invert) - on the model's own 20 Hz values (model_k20 of a route_extract v19 archive, Phase 178); an older
@@ -769,7 +770,8 @@ def gps_cells(d, cell=CELL_M):
 def lane_frames(d):
   """Per row: hands-off op steering with both factory-camera lines (base), the corner phase (0 straight, 1 entry, 2 mid,
   3 exit, 4 other), the turn direction (+1 right, -1 left: in these archives k > 0 is a RIGHT turn - k_meas
-  anti-correlates with SAS and with the GPS heading rate), inner / outer line margins (m) and the inward offset (m)."""
+  anti-correlates with SAS and with the GPS heading rate), inner / outer line margins (m) and the inward offset (m).
+  Saturated distances bound clearance from below. The centre offset is unknown if either side is saturated."""
   n = len(d['T'])
   v = np.asarray(d['v'], float)
   op = np.asarray(d['lat'], bool) & (v > 5)
@@ -785,7 +787,11 @@ def lane_frames(d):
   ho = op & ~_prior(handy, 100) & (np.abs(tq) < 60) & ~busy & (np.abs(np.nan_to_num(np.asarray(d['a_ego'], float))) < 2.5)
   fl, fr = np.asarray(d['fcam_l'], float), np.asarray(d['fcam_r'], float)
   W = fr - fl
-  fok = (np.asarray(d['fcam_ql']) >= 3) & (np.asarray(d['fcam_qr']) >= 3) & np.isfinite(fl) & np.isfinite(fr) & (W > 2.5) & (W < 4.2)
+  fok = (np.asarray(d['fcam_ql']) >= 3) & (np.asarray(d['fcam_qr']) >= 3) & np.isfinite(fl) & np.isfinite(fr) & (W < 4.2)
+  fok &= (fl < 0) & (fr > 0) & (np.maximum(-fl, fr) <= FCAM_SAT_M + FCAM_LSB_M / 2)
+  bound_l, bound_r = -fl >= FCAM_SAT_M - FCAM_LSB_M / 2, fr >= FCAM_SAT_M - FCAM_LSB_M / 2
+  # A clipped sum is only a lower bound. A close near line can still establish a crossing.
+  fok &= (W > 2.5) | bound_l | bound_r
   k = _sm(d['k_meas'], 100)
   ph = np.where(np.abs(k) < 5e-4, 0, 4).astype(np.int8)
   cd = np.zeros(n, np.int8)
@@ -801,9 +807,10 @@ def lane_frames(d):
     cd[s0:e1] = int(np.sign(np.median(k[s:e])))
     runs.append((s0, e1))
   ml, mr = -fl - HALF_W, fr - HALF_W
-  pos = (fl + fr) / 2                       # + = the car is LEFT of the lane centre
+  pos = np.where(fok & ~bound_l & ~bound_r, (fl + fr) / 2, np.nan)  # + = left
   inner, outer = np.where(cd > 0, mr, ml), np.where(cd > 0, ml, mr)
-  return dict(base=ho & fok, op=op, ph=ph, cd=cd, inner=inner, outer=outer, inoff=-pos * cd, ml=ml, mr=mr, pos=pos, v=v, runs=runs)
+  return dict(base=ho & fok, width_unconfirmed=fok & (W <= 2.5), op=op, ph=ph, cd=cd, inner=inner, outer=outer,
+              outer_bound=np.where(cd > 0, bound_l, bound_r), inner_bound=np.where(cd > 0, bound_r, bound_l), inoff=-pos * cd, ml=ml, mr=mr, pos=pos, v=v, runs=runs)
 
 
 def fresh_grabs(d):
@@ -836,21 +843,29 @@ def fresh_grabs(d):
   return ev, float(eng.sum()) / 360000.0
 
 
-def lane_stats(d, keep_cells=None):
-  """The lane check of one drive (see the module doc). keep_cells: only rows in these GPS cells."""
+def lane_stats(d, keep_cells=None, keep_pos_cells=None):
+  """The lane check of one drive. Position rows must also fall in keep_pos_cells when supplied."""
   F = lane_frames(d)
   base, ph, cd, v = F['base'], F['ph'], F['cd'], F['v']
+  cells = gps_cells(d)
   if keep_cells is not None:
-    base = base & np.isin(gps_cells(d), list(keep_cells))
-  tab = {}
+    base = base & np.isin(cells, list(keep_cells))
+  tab, pos_n, unconfirmed_n = {}, {}, {}
+  exact = np.isfinite(F['pos'])
+  if keep_pos_cells is not None:
+    exact &= np.isin(cells, list(keep_pos_cells))
   for lo, hi in ((30, 60), (60, 999)):
     for p, pn in ((1, 'entry'), (2, 'mid'), (3, 'exit')):
       for sgn, sn in ((1, 'R'), (-1, 'L')):
         q = base & (ph == p) & (cd == sgn) & (v >= lo) & (v < hi)
+        unconfirmed_n[f'{sn}_{pn}_{lo}'] = int((q & F['width_unconfirmed']).sum())
+        pos_n[f'{sn}_{pn}_{lo}'] = int((q & exact).sum())
         tab[f'{sn}_{pn}_{lo}'] = [int(q.sum()), int((q & (F['inner'] < .30)).sum()), int((q & (F['inner'] < 0)).sum()),
-                                  int((q & (F['outer'] < .30)).sum()), float(np.sum(F['inoff'][q]))]
+                                  int((q & (F['outer'] < .30)).sum()), float(np.sum(F['inoff'][q & exact]))]
     q = base & (ph == 0) & (v >= lo) & (v < hi)
-    tab[f'S_straight_{lo}'] = [int(q.sum()), int((q & (np.minimum(F['ml'], F['mr']) < .30)).sum()), 0, 0, float(np.sum(F['pos'][q]))]
+    unconfirmed_n[f'S_straight_{lo}'] = int((q & F['width_unconfirmed']).sum())
+    pos_n[f'S_straight_{lo}'] = int((q & exact).sum())
+    tab[f'S_straight_{lo}'] = [int(q.sum()), int((q & (np.minimum(F['ml'], F['mr']) < .30)).sum()), 0, 0, float(np.sum(F['pos'][q & exact]))]
   eps = []
   for s0, e1 in F['runs']:
     q = base[s0:e1] & (v[s0:e1] >= 30)
@@ -859,25 +874,34 @@ def lane_stats(d, keep_cells=None):
     j = s0 + int(np.argmin(np.where(q, F['inner'][s0:e1], np.inf)))
     if F['inner'][j] < 0.30:
       eps.append(dict(t=float(d['T'][j]), v=float(v[j]), dir='R' if cd[j] > 0 else 'L', phase=('', 'entry', 'mid', 'exit', '')[int(ph[j])],
-                      inner=float(F['inner'][j]), outer=float(F['outer'][j])))
+                      inner=float(F['inner'][j]), outer=float(F['outer'][j]), outer_bound=bool(F['outer_bound'][j]),
+                      width_unconfirmed=bool(F['width_unconfirmed'][j])))
   ev, hrs = fresh_grabs(d)
-  return dict(tab=tab, episodes=eps, grabs=ev, eng_hours=hrs, cells=gps_cells(d)[base & (ph >= 1) & (ph <= 3)])
+  corners = base & (ph >= 1) & (ph <= 3) & (v >= 30)
+  return dict(tab=tab, pos_n=pos_n, unconfirmed_n=unconfirmed_n, episodes=eps, grabs=ev, eng_hours=hrs,
+              cells=cells[corners], pos_cells=cells[corners & exact])
 
 
 def print_lane(name, s):
   print(f"{name}: hands-off op steering, factory-camera margins (m to the line from the car's side; inner = the curve's inside)")
-  print('  key             s    inner<0.30  inner<0   outer<0.30  inward offset cm')
+  print('  key             s    inner<0.30  inner<0   outer<0.30  inward offset cm (position rows)')
   for k, (nq, ni, n0, no, off) in s['tab'].items():
     if nq < 300:
       print(f"  {k:13s} {nq / 100:5.0f}  (few)")
       continue
+    npos = s['pos_n'][k]
+    off_cm = f"{100 * off / npos:+6.1f}" if npos else "   n/a"
     if k.startswith('S_'):
-      print(f"  {k:13s} {nq / 100:5.0f}  either<0.30 {100 * ni / nq:5.1f} %                         position {100 * off / nq:+5.1f} (+ = left)")
+      print(f"  {k:13s} {nq / 100:5.0f}  either<0.30 {100 * ni / nq:5.1f} %                         position {off_cm} ({npos}) (+ = left)")
     else:
-      print(f"  {k:13s} {nq / 100:5.0f}  {100 * ni / nq:8.1f} % {100 * n0 / nq:7.1f} % {100 * no / nq:9.1f} %   {100 * off / nq:+6.1f}")
+      print(f"  {k:13s} {nq / 100:5.0f}  {100 * ni / nq:8.1f} % {100 * n0 / nq:7.1f} % {100 * no / nq:9.1f} %   {off_cm} ({npos})")
+  uncertain = {k: n for k, n in s['unconfirmed_n'].items() if n}
+  if uncertain:
+    print(f"  included margin rows with unconfirmed width (clipped sum <= 2.5 m): {uncertain}")
   print(f"  curve episodes with the inner margin under 0.30 m: {len(s['episodes'])}")
   for e in sorted(s['episodes'], key=lambda x: x['inner'])[:10]:
-    print(f"    T {e['t']:7.1f} (seg {int(e['t'] // 60)} +{e['t'] % 60:4.1f} s) {e['v']:3.0f} km/h {e['dir']} {e['phase']:5s} inner {e['inner']:+.2f} m, outer {e['outer']:+.2f} m")
+    print(f"    T {e['t']:7.1f} (seg {int(e['t'] // 60)} +{e['t'] % 60:4.1f} s) {e['v']:3.0f} km/h {e['dir']} {e['phase']:5s} inner {e['inner']:+.2f} m, "
+          f"outer {'>=' if e['outer_bound'] else ''}{e['outer']:+.2f} m" + (" (width unconfirmed)" if e['width_unconfirmed'] else ""))
   g = s['grabs']
   gr = [x for x in g if x['grab']]
   h = s['eng_hours']
@@ -1773,14 +1797,17 @@ def main(argv=None):
       res_all[name(p)] = s
     return res_all
   ds = {name(p): _load(p) for p in a.archives}
-  keep = None
+  keep = keep_pos = None
   if a.common:
-    sets = [set(lane_stats(d)['cells'].tolist()) - {-1} for d in ds.values()]
-    keep = set.intersection(*sets) if sets else set()
-    print(f'GPS cells of {CELL_M:.0f} m with corner frames on every drive: {len(keep)}')
+    for d in ds.values():
+      s = lane_stats(d)
+      cells, pos_cells = set(s['cells'].tolist()) - {-1}, set(s['pos_cells'].tolist()) - {-1}
+      keep = cells if keep is None else keep & cells
+      keep_pos = pos_cells if keep_pos is None else keep_pos & pos_cells
+    print(f'GPS cells of {CELL_M:.0f} m with corner frames on every drive: {len(keep)} margin, {len(keep_pos)} position')
   out = {}
   for nm, d in ds.items():
-    out[nm] = lane_stats(d, keep)
+    out[nm] = lane_stats(d, keep, keep_pos)
     print_lane(nm, out[nm])
   return out
 
