@@ -230,18 +230,36 @@ def _lane_drive(k_sign, car_right_m, n=6000, tq_events=()):
 
 
 def test_lane_margins_use_k_positive_as_a_right_turn():
-  # right curve (k > 0), car 0.45 m right of centre: the INNER (right) line is near (1.6 - 0.45 - 0.94 = 0.21 m)
-  R = f.lane_stats(_lane_drive(+1, 0.45))
+  # right curve (k > 0), car 0.40 m right of centre: the INNER (right) line is near (1.6 - 0.40 - 0.94 = 0.26 m)
+  R = f.lane_stats(_lane_drive(+1, 0.40))
   e = R["tab"]["R_mid_30"]
   assert e[0] > 300 and e[1] == e[0] and e[3] == 0           # inner < 0.30 on every frame, outer never
-  assert abs(e[4] / e[0] - 0.45) < 1e-6                       # inward offset +0.45 m
+  assert abs(e[4] / e[0] - 0.40) < 1e-6                       # inward offset +0.40 m
   assert R["tab"]["L_mid_30"][0] == 0
   # the same car position in a LEFT curve is on the outside
-  Lr = f.lane_stats(_lane_drive(-1, 0.45))
+  Lr = f.lane_stats(_lane_drive(-1, 0.40))
   e = Lr["tab"]["L_mid_30"]
-  assert e[0] > 300 and e[1] == 0 and e[3] == e[0] and abs(e[4] / e[0] + 0.45) < 1e-6
-  assert len(R["episodes"]) == 1 and R["episodes"][0]["dir"] == "R" and abs(R["episodes"][0]["inner"] - 0.21) < 1e-6
+  assert e[0] > 300 and e[1] == 0 and e[3] == e[0] and abs(e[4] / e[0] + 0.40) < 1e-6
+  assert len(R["episodes"]) == 1 and R["episodes"][0]["dir"] == "R" and abs(R["episodes"][0]["inner"] - 0.26) < 1e-6
   assert len(Lr["episodes"]) == 0
+
+
+def test_lane_margins_distinguish_saturation_from_an_impossible_distance():
+  # A true 0.45 m offset puts the outer line at 2.05 m, beyond the camera's encoding.
+  d = _lane_drive(+1, 0.45)
+  impossible = f.lane_stats(d)
+  assert impossible["tab"]["R_mid_30"][0] == 0
+  assert not impossible["episodes"]
+
+  # On the bus the far side clips. The near side still gives a 0.21 m inner margin.
+  d["fcam_l"] = np.maximum(d["fcam_l"], -f.FCAM_SAT_M)
+  clipped = f.lane_stats(d)
+  e = clipped["tab"]["R_mid_30"]
+  assert e[0] > 300 and e[1] == e[0] and e[3] == 0
+  assert clipped["pos_n"]["R_mid_30"] == 0
+  assert len(clipped["episodes"]) == 1
+  event = clipped["episodes"][0]
+  assert event["dir"] == "R" and event["outer_bound"] and abs(event["inner"] - 0.21) < 1e-6
 
 
 def test_fresh_grabs_into_and_against_the_curve():
@@ -293,7 +311,7 @@ def test_no_probe_says_k_positive_is_a_left_turn():
 
 def test_main_parses_every_check(tmp_path, capsys):
   for nm in ("a", "b"):
-    np.savez(tmp_path / f"{nm}.npz", **_lane_drive(+1, 0.45))
+    np.savez(tmp_path / f"{nm}.npz", **_lane_drive(+1, 0.40))
   out = f.main(["lane", str(tmp_path / "a.npz"), str(tmp_path / "b.npz"), "--common"])
   assert set(out) == {"a.npz", "b.npz"} and all(len(x["episodes"]) == 1 for x in out.values())
   assert "GPS cells of 50 m with corner frames on every drive" in capsys.readouterr().out

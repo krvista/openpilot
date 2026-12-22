@@ -50,6 +50,7 @@ Saved (carState-rate grid, T relative to the first log message):
   (length of the GitDiff param, -1 unknown) / build_desc (UpdaterCurrentDescription) from the FIRST initData, commits = every
   distinct gitCommit over all initData (a route that spans a reboot), lane_turn = "LaneTurnDesire,LaneTurnValue" params;
   segs = segment numbers read by main() (empty from extract()), seg_err = those that raised (truncated).
+  sg = input segment number per carState, when run via main(). Does not depend on camera timestamps.
   v9 (11-28, report 119 item 6): yaw was all zeros up to v8 - it was read from livePose, a message this fork's schema does
   not have (locationd publishes liveLocationKalman). yaw (deg/s) = liveLocationKalman.angularVelocityCalibrated z (livePose
   angularVelocityDevice z where a log has that message instead); its sign is that of k_meas (yaw [rad/s] / v = curvature),
@@ -770,6 +771,7 @@ def extract(msgs):
 def main(r, out, log_dir=LOG_DIR):
   files = sorted(glob.glob(f"{log_dir}/*_{r}--*--rlog.zst"), key=lambda f: int(f.split("--")[-2]))
   ex = Extractor()
+  segment_ends = []
   for f in files:
     ex.segs.append(int(f.split("--")[-2]))
     try:
@@ -782,9 +784,12 @@ def main(r, out, log_dir=LOG_DIR):
     except Exception as e:  # noqa: BLE001 - a truncated last segment must not lose the route
       ex.seg_err.append(ex.segs[-1])
       print(f"  {f.split('/')[-1]}: {type(e).__name__}: {e}")
+    segment_ends.append(len(ex.cs))
   d = ex.result()
   if d is None:
     print(f"== {r}: no carState"); return
+  # Keep partial segments and empty files aligned with the same rows that result() saves.
+  d["sg"] = np.repeat(d["segs"], np.diff([0, *segment_ends]))
   # write to a temporary file and rename it, so a full disk never leaves a truncated npz under the real name
   # (route cb, 12-07: 25 fields lost when the disk filled during the write); refuse to start below MIN_FREE_MB
   import shutil

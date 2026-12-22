@@ -338,7 +338,9 @@ def test_replay_cc_windows_switches_and_the_offset_feed(tmp_path):
     assert (crc["mz"] != crc["nomz"]).any()                         # the shipped wire shift reads it
   with pytest.raises(SystemExit):
     rc.parse_cfg("x:NO_SUCH_SWITCH=1", P)
-  assert rc.parse_cfg("dry1:RAIN_POSTFILTER=False", P) == dict(name="dry1", kv={"RAIN_POSTFILTER": False}, dry=True, feed=True, mz=True)
+  expected = dict(name="dry1", kv={"RAIN_POSTFILTER": False}, dry=True, feed=True, mz=True, interp=False)
+  assert rc.parse_cfg("dry1:RAIN_POSTFILTER=False", P) == expected
+  assert rc.parse_cfg("dry1@interp:RAIN_POSTFILTER=False", P) == dict(expected, interp=True)
 
 
 def test_replay_chain_fields_are_the_ones_controlsd_publishes():
