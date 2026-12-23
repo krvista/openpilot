@@ -135,6 +135,7 @@ def test_constants():
     assert not hasattr(cd, name), name
 
 
+@pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   # (integrated with Phase 154: its digests are of Phase 153, so they are checked with the Phase 154 kills; Phase 154's

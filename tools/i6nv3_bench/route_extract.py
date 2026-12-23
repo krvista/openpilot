@@ -175,7 +175,9 @@ Saved (carState-rate grid, T relative to the first log message):
       message gain entering the car controller's post-steps (after the Phase 107 / 120 ratio, the handover and the hold
       freeze), after the zero-offset and catch-up steps, entering the two last steps, and in the message (0 in a passive
       frame). sp_gain_why = gainCauseFlags (carcontroller GC_* / HB_*: which law holds the gain down; freeze on, engage
-      taper, its tail, Phase 172 passive). As mz_bus, row k holds the controller's state after the step of row k - 2.
+      taper, its tail, Phase 172 passive; from Phase 204 also bit 15, the count-form freeze's cap lowered the gain sent -
+      a new meaning of a spare bit, the same column). As mz_bus, row k holds the controller's state after the step of
+      row k - 2.
     cc_lat_cap = bit 13 of carControlSP.laneShareInnerFlags (the lateral-acceleration limit holds the request under the
       demand), cc_lane_open = bits 14-15 (0 none, 1 the lane opens to the left, 2 to the right), cc_pitch_d1s =
       pitchChange1s x 0.05 (deg: the car's pitch now minus 1 s ago). Held like cc_avoid_wh. cc_share_why keeps bits 0-12

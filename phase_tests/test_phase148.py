@@ -139,6 +139,7 @@ def test_constants():
   assert ccmod.GF_HOLD_FREEZE == 1 << 4
 
 
+@pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   assert _SOFT_DEFAULT is True                     # Phase 150 default (test_phase150)

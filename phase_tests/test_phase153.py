@@ -76,6 +76,7 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 def test_kill_switches(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(HOLD_CLIMB_RATCHET=False):
@@ -199,6 +200,7 @@ def test_back_within_0p2_s_then_identical(ramp, rain):
     assert new[r0 + P.HOLD_CLIMB_RETURN_FRAMES][6] is None
 
 
+@pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(8))
 def test_fuzz(seed):
   sc = fuzz(seed + 30)

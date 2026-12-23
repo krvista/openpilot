@@ -68,6 +68,7 @@ def test_constants():
   assert 'hcf_ret' in ccmod._P148_HCF
 
 
+@pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 def test_kill_switches(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(HOLD_CLIMB_FREEZE=False):
@@ -187,6 +188,7 @@ def test_angles_untouched_and_no_freeze_without_an_opposing_hold():
     assert [r[:4] for r in run(sc)] == [r[:4] for r in ref]
 
 
+@pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(6))
 def test_fuzz_bounds_and_return(seed):
   sc = fuzz(seed + 30)

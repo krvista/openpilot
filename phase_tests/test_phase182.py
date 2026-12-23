@@ -189,6 +189,7 @@ def _trace():
       h.update(repr((m[0], m[1], sorted(m[2].items()))).encode())
     h.update(repr(sorted((a, v) for a, v in vars(s.cc).items()
                          if a not in NEW and not a.startswith(('la_', 'pcr_'))   # (Phase 183 / 184: later in this build)
+                         and a not in getattr(ccmod, '_P204_HCC', ())             # (Phase 204, later: its own four names)
                          and (v is None or isinstance(v, (bool, int, float, str))))).encode())
   with cfg(LANE_AVOID_RELEASE_OFF_WIRE=False, POST_STEP_CUT_RISE=0.0):             # Phase 183 / 184 held off
     for sc in _kill_scenarios():
@@ -196,6 +197,7 @@ def _trace():
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_road_build():
   assert _trace() == KILL_DIGEST
   # ... and the scenarios of that digest do use the shift when it is on

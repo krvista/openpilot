@@ -939,11 +939,13 @@ def _digest(on):
   for seed, v, rough in ((11, 40.0, False), (12, 75.0, True), (13, 95.0, False), (14, 120.0, True)):
     rows, sim = _drive(seed, 2500, v, rough=rough, on=on)
     h.update(repr(rows).encode())
-    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items() if isinstance(v, (bool, int, float, str, tuple, type(None))))).encode())
+    # (Phase 204, later in the same build: the count-form freeze instance's own four names are not part of the digest)
+    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items()
+                         if isinstance(v, (bool, int, float, str, tuple, type(None))) and k not in getattr(ccmod, '_P204_HCC', ()))).encode())
   return h.hexdigest()[:24]
 
 
-@pytest.mark.usefixtures("_before_phase202")
+@pytest.mark.usefixtures("_before_phase202", "before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_build_before(limit):
   assert _digest(False) == KILL_DIGEST
   assert _digest(True) != KILL_DIGEST

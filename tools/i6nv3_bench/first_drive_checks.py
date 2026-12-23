@@ -99,7 +99,8 @@ car-side steps) and the Phase 205 tables. Post-drive only, on route_extract arch
         (such a filter reads 15-20 % lower on the same rows: compare this table with itself only).
       c hands-off gain cuts: the message gain falling 0.25 or more within 3 rows after a quiet half second (strict: torque
         under 60; relaxed: under 90 less the last 3 rows), with the cause from the stage gains and cause flags of a v24
-        archive (sp_gain_own / shift / last / sent, sp_gain_why), else only which post-steps marked a hand frame.
+        archive (sp_gain_own / shift / last / sent, sp_gain_why; a fall to the gain sent with bit 15 is the count-form
+        freeze of Phase 204), else only which post-steps marked a hand frame.
       d releases: per release the wheel's run from the request, the passive rows (wheel-outrun passive), the time until
         the bus and the wheel are back, and the smallest lane margin of the next 2.5 s by camera and by model.
       e crest-aware lane margins: where the pitch changes by more than 0.6 deg over 1 s (the model reads the lane narrow
@@ -1855,7 +1856,9 @@ GAIN_STAGES = (('own', 'sp_gain_own', "the controller's own (before the post-ste
                ('last', 'sp_gain_last', 'between the shift and the two last steps'), ('sent', 'sp_gain_sent', 'the two last steps'))
 GC_NAMES = ('last step: across a wheel sensor', "last step: on a sensor's count", 'last step: force ratio', 'lane share', 'Phase 107 / 120 ratio',
             'zero-offset step', 'catch-up step', 'fast-return aftermath', 'Phase 184 lift', 'last step holds', 'freeze on', 'engage taper',
-            'taper tail', 'Phase 172 passive', 'Phase 176 lift')   # carStateSP.gainCauseFlags, bit 0 first
+            'taper tail', 'Phase 172 passive', 'Phase 176 lift', 'count-form freeze')   # carStateSP.gainCauseFlags, bit 0 first
+GC_HOLD_COUNTS = 1 << 15                    # carcontroller.py (Phase 204): the count-form freeze's cap lowered the gain sent
+COUNT_FREEZE_STAGE = 'the count-form freeze'   # ... the name of a fall from 'last' to 'sent' on a row with that bit
 REL_NM, REL_QUIET_NM, REL_KPH = 250.0, 100.0, 30.0   # a release: the hand (EPS flag or this torque) ends, 40 quiet rows follow
 REL_AT_DEG = 1.5                            # ... 'at the request' before it: the wheel within this of the request 0.1 s before
 CREST_DEG = 0.6                             # pitch change over 1 s beyond this: a crest (-) or a sag (+)
@@ -2030,7 +2033,8 @@ def handsoff_cuts(d, P=None):
   last 3 rows (the shock's own rise); 'strict' where it stayed under 60. Per cut the level before, the lowest level, the
   rows until the gain is back within 0.02, the largest |torque| of the fall, the hands-on label before (a column only),
   the time to a press flag within 1 s (a cut with one is the start of a grab), and the cause: from the stage gains and cause flags of a v24 archive where it has them (the stage of the chain
-  where the gain fell most, 0.02 or more under the one before, and the flags set during the fall), else only the marks of the step flags (mz_flags: which post-steps saw a hand
+  where the gain fell most, 0.02 or more under the one before, and the flags set during the fall; a fall to the gain sent on a row with the count-form freeze's bit is named
+  as that freeze, Phase 204, not as the two last steps), else only the marks of the step flags (mz_flags: which post-steps saw a hand
   frame during the fall - a mark, not proof of which law cut the most)."""
   P = P or _p205(d)
   act, tq, press, v, n = P['act'], np.abs(P['tq']), P['press'], P['v'], P['n']
@@ -2062,7 +2066,9 @@ def handsoff_cuts(d, P=None):
       prev, first, most = g0, None, 0.02
       for k, _, nm in GAIN_STAGES:
         if prev - stage[k][at] > most:
-          first, most = nm, prev - stage[k][at]
+          # (Phase 204: the count-form freeze's cap is the last min, after the two last steps - with its bit on this row
+          # the gain sent is that cap, so the fall to 'sent' is the freeze's and not those steps')
+          first, most = COUNT_FREEZE_STAGE if (k == 'sent' and int(why[at]) & GC_HOLD_COUNTS) else nm, prev - stage[k][at]
         prev = stage[k][at]
       bits = int(np.bitwise_or.reduce(why[o:at + 1]))
       cause = (first or 'no stage under the one before') + ' [' + ', '.join(gc_names(bits)) + ']'

@@ -2,7 +2,9 @@
 
 carStateSP (card.py from the car controller's gain_log): the message gain at four places of the chain
 (entering the post-steps, after the zero-offset and catch-up steps, entering the two last steps, sent) and which law
-holds it down (GC_*), with the hand-back states the other flag words lack (HB_*).
+holds it down (GC_*), with the hand-back states the other flag words lack (HB_*). The gain sent is the one in the
+message, so after the count-form freeze's cap (Phase 204, the last min after the two last steps): a fall from the third
+place to the fourth is the last step's (GC_LAST_LOW) or that cap's (GC_HOLD_COUNTS, bit 15).
 carControlSP (controlsd_ext from controlsd's _log_step): bits 13-15 of laneShareInnerFlags (the request on the
 lateral-acceleration limit, the lane opens left / right) and pitchChange1s.
 Pinned: each stage against a tap on the chain's own calls and against the message in harness drives, each cut between
@@ -116,7 +118,7 @@ SEEDS = (1, 2, 3, 4)
 def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, seed):
   s = Sim()
   seen = 0
-  n_cut = {"zero": 0, "last": 0, "lift": 0, "p107": 0}
+  n_cut = {"zero": 0, "last": 0, "lift": 0, "p107": 0, "counts": 0}
   for k in range(4000):
     tap.clear()
     s.step(**_inputs(k, seed))
@@ -127,7 +129,18 @@ def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, se
     assert (own, shift, last) == (_q(tap["own"]), _q(tap["shift"]), _q(tap["last"])), k
     act = m["LKAS_ANGLE_ACTIVE"] == 2
     assert sent == (_q(m["ADAS_ACIAnglTqRedcGainVal"]) if act else 0), k
-    assert sent == (_q(tap["last_out"]) if act else 0), k
+    # Phase 204: the count-form freeze's cap is the last min, after the last step - where it binds (bit 15) the gain sent
+    # is that cap and stands under the last step's output, else the gain sent is the last step's output
+    held = bool(why & ccmod.GC_HOLD_COUNTS)
+    assert held == bool(cc.hcc_bound) and (not held or P.HOLD_CLIMB_COUNTS), k
+    if held:
+      assert tap["last_out"] > cc.hcc_cap + 1e-9 and sent == (_q(cc.hcc_cap) if act else 0), k
+      n_cut["counts"] += 1
+    else:
+      assert sent == (_q(tap["last_out"]) if act else 0), k
+      assert cc.hcc_cap is None or tap["last_out"] is None or tap["last_out"] <= cc.hcc_cap + 1e-9, k
+    if act and sent < last:                                      # a fall to the gain sent: the last step's or the cap's
+      assert why & (ccmod.GC_LAST_LOW | ccmod.GC_HOLD_COUNTS), k
     assert tap["last_in"] == tap["last"]                         # (the share step leaves the gain to the last step)
     # every change between two places has its bit, and no cut bit without one
     if shift < own:
@@ -159,7 +172,7 @@ def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, se
     n_cut["p107"] += bool(why & ccmod.GC_P107)
     assert bool(why & ccmod.GC_FR_AFTER) == bool(cc.fr_after) and bool(why & ccmod.HB_FREEZE_ON) == bool(cc.hcf_on), k
     assert bool(why & ccmod.GC_ENVELOPE) == bool(cc.txl_passive) and bool(why & ccmod.GC_LIFT) == bool(cc.pcr_lifted), k
-    assert 0 <= why < 1 << 15
+    assert 0 <= why < 1 << 16
     seen |= why
   # the drives reach the laws they are meant to show
   assert n_cut["zero"] > 0 and n_cut["p107"] > 0 and seen & ccmod.GC_FR_AFTER, (n_cut, bin(seen))
@@ -185,11 +198,12 @@ BITS = (("GC_LAST_ACROSS", "last step: across a wheel sensor"), ("GC_LAST_COUNT"
         ("GC_LAST_RATIO", "last step: force ratio"), ("GC_SHARE", "lane share"), ("GC_P107", "Phase 107 / 120 ratio"),
         ("GC_ZERO", "zero-offset step"), ("GC_CATCHUP", "catch-up step"), ("GC_FR_AFTER", "fast-return aftermath"),
         ("GC_LIFT", "Phase 184 lift"), ("GC_LAST_LOW", "last step holds"), ("HB_FREEZE_ON", "freeze on"), ("HB_TAPER", "engage taper"),
-        ("HB_TAPER_TAIL", "taper tail"), ("GC_ENVELOPE", "Phase 172 passive"), ("GC_KEEP", "Phase 176 lift"))
+        ("HB_TAPER_TAIL", "taper tail"), ("GC_ENVELOPE", "Phase 172 passive"), ("GC_KEEP", "Phase 176 lift"),
+        ("GC_HOLD_COUNTS", "count-form freeze"))
 SCHEMA_BITS = ("bit 0 the last step cut it with the angle across a wheel sensor's value", "1 on a sensor's own count", "2 by the force ratio",
                "3 the lane share's cut", "4 the Phase 107 / 120 ratio", "5 the zero-offset step", "6 the catch-up step", "7 fast-return aftermath",
                "8 the Phase 184 lift raised it", "9 the last step holds it down", "10 the hold-climb freeze is on", "11 engage taper", "12 its tail",
-               "13 a Phase 172 passive frame", "14 the Phase 176 lift raised it")
+               "13 a Phase 172 passive frame", "14 the Phase 176 lift raised it", "15 the count-form freeze's cap lowered it")
 
 
 def test_the_cause_bits_by_number_in_the_car_the_schema_and_the_table_tool():
@@ -200,7 +214,8 @@ def test_the_cause_bits_by_number_in_the_car_the_schema_and_the_table_tool():
   assert {k for k in vars(ccmod) if k.startswith(("GC_", "HB_"))} == {name for name, _ in BITS}
   fdc = _load("first_drive_checks_p205bits", "first_drive_checks.py")
   assert fdc.GC_NAMES == tuple(label for _, label in BITS)
-  assert fdc.gc_names(sum(1 << b for b in range(15))) == [label for _, label in BITS]
+  assert fdc.gc_names(sum(1 << b for b in range(16))) == [label for _, label in BITS]
+  assert len(BITS) == 16 and ccmod.GC_HOLD_COUNTS == 1 << 15 == fdc.GC_HOLD_COUNTS     # the word is full
   with open(os.path.join(ROOT, "openpilot", "cereal", "custom.capnp"), encoding="utf-8") as fh:
     text = re.sub(r"\n\s*#\s*", " ", fh.read())
   at = [text.index(x) for x in SCHEMA_BITS]
@@ -221,7 +236,8 @@ def watch(monkeypatch, tap):
     rows.append(types.SimpleNamespace(
       st=_stages(cc), why=cc.gain_log[1], tap=dict(tap), act=m["LKAS_ANGLE_ACTIVE"] == 2, gain=m["ADAS_ACIAnglTqRedcGainVal"],
       pcr=bool(cc.pcr_lifted), txl=bool(cc.txl_passive), ay=bool(cc.ay_lifted), tail=bool(cc.engage_tail), since=cc.frames_since_apply_anchor,
-      keep=cc.ay_msg_last is not None and cc.ay_msg_last > cc.mzc_gain_sent + 1e-9, zero=cc.mzc_gain_cap is not None, catch=bool(cc.cc_lag)))
+      keep=cc.ay_msg_last is not None and cc.ay_msg_last > cc.mzc_gain_sent + 1e-9, zero=cc.mzc_gain_cap is not None, catch=bool(cc.cc_lag),
+      hcc=bool(cc.hcc_bound), cap=cc.hcc_cap, hcf=bool(cc.hcf_on), hcc_on=bool(cc.hcc_st[1]), gf=int(cc.guard_flags)))
     return out
   monkeypatch.setattr(Sim, "step", f)
   return rows
@@ -230,7 +246,9 @@ def watch(monkeypatch, tap):
 def _places_are_the_taps(r, k):
   own, shift, last, sent = r.st
   assert (own, shift, last) == (_q(r.tap["own"]), _q(r.tap["shift"]), _q(r.tap["last"])), k
-  assert sent == (_q(r.gain) if r.act else 0) and sent == (_q(r.tap["last_out"]) if r.act else 0), k
+  # (Phase 204: where the count-form freeze's cap binds, the gain sent is that cap - under the last step's output)
+  assert bool(r.why & ccmod.GC_HOLD_COUNTS) == r.hcc and (not r.hcc or r.tap["last_out"] > r.cap + 1e-9), k
+  assert sent == (_q(r.gain) if r.act else 0) and sent == (_q(r.cap if r.hcc else r.tap["last_out"]) if r.act else 0), k
   return own, shift, last, sent
 
 
@@ -303,6 +321,71 @@ def test_the_taper_tail_bit_is_not_the_taper_bit(watch):
   finally:
     P.ENGAGE_TAPER_TAIL_FRAMES = keep
   assert sum(bool(r.why & ccmod.HB_TAPER) for r in watch) == len(taper) and not any(r.why & ccmod.HB_TAPER_TAIL for r in watch)
+
+
+def _count_cap_rows(off, on):
+  """two watched drives on the same inputs, HOLD_CLIMB_COUNTS off and on: the three places before the cap and every
+  other bit are those of the switch off; the gain sent is never above it and is lower exactly where bit 15 stands, and
+  there it is the count-form cap. Returns how often the cap bound with the float form off / on and how often the float
+  form was on without it."""
+  n = dict(only=0, both=0, float=0)
+  assert len(off) == len(on) > 0
+  for k, (a, b) in enumerate(zip(off, on)):
+    own, shift, last, sent = _places_are_the_taps(b, k)
+    _places_are_the_taps(a, k)
+    bit = bool(b.why & ccmod.GC_HOLD_COUNTS)
+    assert not a.why & ccmod.GC_HOLD_COUNTS and not a.hcc and a.cap is None, k        # the switch off: never
+    assert a.st[:3] == b.st[:3] and a.why == b.why & ~ccmod.GC_HOLD_COUNTS and a.act == b.act and a.hcf == b.hcf, k
+    assert bit == b.hcc == (b.gain < a.gain - 1e-9) and b.gain <= a.gain + 1e-9, k
+    if bit:
+      assert b.gain == b.cap and sent == (_q(b.cap) if b.act else 0) and sent <= a.st[3], k
+      assert b.gf & ccmod.GF_HOLD_FREEZE, k                       # steerGuardFlags' bit covers both forms of the freeze
+    else:
+      assert sent == a.st[3] and b.gf == a.gf, k
+    if b.act and sent < last:                                    # a fall to the gain sent has a bit: the last step's or the cap's
+      assert b.why & (ccmod.GC_LAST_LOW | ccmod.GC_HOLD_COUNTS), k
+    n["only" if not b.hcf else "both"] += bit
+    n["float"] += b.hcf and not bit
+  return n
+
+
+def test_the_count_form_freeze_cap_is_the_gain_sent_and_has_its_own_bit(watch):
+  import phase_tests.test_phase204 as t204
+  # Phase 204's own scenes through its own runner: a hand holds the wheel exactly 5 counts from the wire for 1 s. On a
+  # wheel value that reads short of its count (-4.2) the float form of the freeze misses the hold and the count form
+  # holds it: the cap is the gain sent, under the place before it, with bit 15 and without the freeze-on bit (hcf_on is
+  # the float form's). On a value that reads long both forms start on the same frame: no bit 15.
+  hold = [('free', 150, 1, 0, 0.0, 0), ('hold', 100, 1, 5, 220.0, 0), ('free', 60, 1, 0, 0.0, 0)]
+  got = {}
+  for base in (0, 2):
+    watch.clear()
+    _, inp = t204.drive(hold, False, wheel0=-42 - base, cmd_c=-37 - base)
+    t204.drive(hold, True, feed=inp)
+    assert len(watch) == 2 * len(inp) == 620
+    got[base] = _count_cap_rows(watch[:310], watch[310:])
+    if base == 0:
+      bound = [k for k, r in enumerate(watch[310:]) if r.why & ccmod.GC_HOLD_COUNTS]
+      held = [k for k, r in enumerate(watch[310:]) if r.hcc_on]
+      # from the tenth frame of the hold (the count form's onset) to the end of the climb back after the let-go
+      assert bound[0] == held[0] == 150 + P.HOLD_CLIMB_FRAMES - 1 and held[-1] == 249 < bound[-1] < 270
+      assert bound == list(range(bound[0], bound[-1] + 1))
+      assert all(r.st[3] < r.st[2] == r.st[1] == r.st[0] and not r.why & ccmod.GC_LAST_LOW for r in watch[310:][bound[0]:bound[-1] + 1])
+  assert got[0] == dict(only=102, both=0, float=0) and got[2]["only"] == got[2]["both"] == 0 and got[2]["float"] > 80
+  # ... and its drives with releases and re-grabs: the cap binds with the float form off and with it on (the count form
+  # started earlier, at a lower level), and the float form holds frames where the cap does not bind
+  watch.clear()
+  _, _, inp = t204.both(0)
+  assert len(watch) == 2 * len(inp)
+  n = _count_cap_rows(watch[:len(inp)], watch[len(inp):])
+  assert n["only"] > 100 and n["both"] > 100 and n["float"] > 10, n
+  # the kill: the cap is never there and the bit never set (the fixture of the older tests)
+  watch.clear()
+  with t204.cfg(HOLD_CLIMB_COUNTS=False):
+    s = Sim()
+    for wc, t, c in inp[:700]:
+      s.step(v=60.0 * t204.KPH, tq=t, wheel=wc * 0.1, cmd=c / 10.0, lat_active=True, cruise_enabled=True, lane_prob_min=1.0)
+  assert len(watch) == 700 and not any(r.why & ccmod.GC_HOLD_COUNTS or r.hcc or r.cap is not None for r in watch)
+  assert any(r.why & ccmod.HB_FREEZE_ON for r in watch)
 
 
 def test_reason_of_the_last_step_on_the_logged_values(monkeypatch):
@@ -665,9 +748,9 @@ def test_schema_and_conversion():
     assert (d.laneAvoidWithheldDeg, d.laneShareInnerFlags, d.pitchChange1s) == (1.25, hi, lo)
   assert structs.CarControlSP().pitchChange1s == 0
   top = max(v for k, v in vars(ccmod).items() if k.startswith(("GC_", "HB_")))
-  assert top == 1 << 14                                          # (fits the UInt16)
+  assert top == 1 << 15                                          # (fits the UInt16: Phase 204 took its last bit)
   sp = custom.CarStateSP.new_message(gainStageOwn=250, gainStageShift=194, gainStageLast=204, gainStageSent=0, gainCauseFlags=2 * top - 1)
-  assert (sp.gainStageOwn, sp.gainStageShift, sp.gainStageLast, sp.gainStageSent, sp.gainCauseFlags) == (250, 194, 204, 0, 0x7FFF)
+  assert (sp.gainStageOwn, sp.gainStageShift, sp.gainStageLast, sp.gainStageSent, sp.gainCauseFlags) == (250, 194, 204, 0, 0xFFFF)
   # a message of the build before reads 0 in all of them (and its fields next to them keep their values)
   old = custom.CarStateSP.new_message(mdpsZeroBusDeg=0.5, laneShareBusFlags=0x7F).as_reader()
   assert (old.gainStageOwn, old.gainStageShift, old.gainStageLast, old.gainStageSent, old.gainCauseFlags) == (0, 0, 0, 0, 0)
@@ -677,7 +760,7 @@ def test_schema_and_conversion():
   n_sp, n_cc = len(custom.CarStateSP.new_message().to_bytes()), len(custom.CarControlSP.new_message().to_bytes())
   assert len(sp.to_bytes()) == n_sp and len(m.to_bytes()) == n_cc
   bits = [v for k, v in sorted(vars(ccmod).items()) if k.startswith(("GC_", "HB_"))]
-  assert len(bits) == 15 and sum(bits) == 0x7FFF                 # 15 different bits
+  assert len(bits) == 16 and sum(bits) == 0xFFFF                 # 16 different bits
 
 
 def test_the_publishers_run():
@@ -739,7 +822,7 @@ def _log(n=400, field=True):
     sp.mdpsZeroFlags = i % 256; sp.laneShareBusFlags = (i * 7) % 128; sp.laneShareBusDeg = 0.1 * (i % 41 - 20)
     if field:
       sp.gainStageOwn = i % 251; sp.gainStageShift = (i * 3) % 251; sp.gainStageLast = (i * 5) % 251; sp.gainStageSent = (i * 7) % 251
-      sp.gainCauseFlags = (i * 83) % 32768
+      sp.gainCauseFlags = (i * 331) % 65536
     msgs.append(e)
     e, c = ev(t + 0.004, "carControlSP")
     c.laneAvoidWithheldDeg = 0.01 * i - 1.0; c.laneShareInnerDeg = 0.02 * i - 3.0
@@ -759,7 +842,7 @@ def test_v24_columns_through_the_extractor_and_the_sidecar():
   assert int(r["version"]) == rx.VERSION == 24 and "v24 " in rx.__doc__.splitlines()[0]
   # row k holds the last message before its carState: the one of frame k - 1, itself, not interpolated
   want = dict(sp_gain_own=(i % 251) * 0.004, sp_gain_shift=((i * 3) % 251) * 0.004, sp_gain_last=((i * 5) % 251) * 0.004,
-              sp_gain_sent=((i * 7) % 251) * 0.004, sp_gain_why=(i * 83) % 32768, cc_lat_cap=(i // 3) % 2 == 1,
+              sp_gain_sent=((i * 7) % 251) * 0.004, sp_gain_why=(i * 331) % 65536, cc_lat_cap=(i // 3) % 2 == 1,
               cc_lane_open=(i // 7) % 3, cc_pitch_d1s=(i % 255 - 127) * 0.05)
   for k, x in want.items():
     assert r[k].shape == (n,) and r[k][0] == 0, k

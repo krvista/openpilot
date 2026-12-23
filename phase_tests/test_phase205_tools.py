@@ -433,15 +433,32 @@ def test_handsoff_gain_cuts_and_their_cause():
   assert [(x["i"], x["g0"], x["low"]) for x in g] == [(1500, 1.0, 0.0)]
   assert g[0]["cause"] == "the two last steps [last step: on a sensor's count, zero-offset step, last step holds]"
   d["sp_gain_shift"][1503] = d["sp_gain_last"][1503] = 0.4                # ... and here the shift step took 0.6, the last steps 0.4
-  d["sp_gain_why"][1503] |= (1 << 14) | (1 << 15)                         # no set flag is dropped: bit 14 has its name, an unknown one its number
+  d["sp_gain_why"][1503] |= (1 << 14) | (1 << 16)                         # no set flag is dropped: bit 14 has its name, an unknown one its number
   assert f.handsoff_cuts(d)["cuts"][0]["cause"] == ("zero-offset / catch-up step [last step: on a sensor's count, zero-offset step, last step holds, "
-                                                    "Phase 176 lift, bit 15]")
+                                                    "Phase 176 lift, bit 16]")
+  # Phase 204: the count-form freeze's cap is the last min, after the two last steps. A fall to the gain sent on a row
+  # with its bit (15) is that freeze's, not those steps' (here the three places before stand at 1.0 and the cap takes all)
+  d = _cut(_arch(), 1500)
+  for k in ("sp_gain_own", "sp_gain_shift", "sp_gain_last", "sp_gain_sent"):
+    d[k] = np.r_[1.0, 1.0, d["tx_step_gain"][:-2]] if k == "sp_gain_sent" else np.ones(6000)
+  d["sp_gain_why"] = np.zeros(6000, np.int64)
+  d["sp_gain_why"][1502] = f.GC_HOLD_COUNTS
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "the count-form freeze [count-form freeze]"
+  d["sp_gain_why"][1502] = f.GC_HOLD_COUNTS | (1 << 9) | (1 << 2)         # ... also below a cut of the last step: the gain sent is the cap
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "the count-form freeze [last step: force ratio, last step holds, count-form freeze]"
+  d["sp_gain_why"][1502] = (1 << 9) | (1 << 2)                            # without the bit: the two last steps, as before
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "the two last steps [last step: force ratio, last step holds]"
+  d["sp_gain_why"][1502] = f.GC_HOLD_COUNTS | (1 << 5)                    # the bit, but an earlier stage took the most (0.7 against 0.3)
+  d["sp_gain_shift"][1502] = d["sp_gain_last"][1502] = 0.3
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "zero-offset / catch-up step [zero-offset step, count-form freeze]"
 
 
 def test_cause_flag_names_in_bit_order():
-  assert len(f.GC_NAMES) == 15 and f.GC_NAMES[14] == "Phase 176 lift" and f.GC_NAMES[4] == "Phase 107 / 120 ratio"
-  assert f.gc_names(0) == [] and f.gc_names(0x7FFF) == list(f.GC_NAMES)
-  assert f.gc_names((1 << 6) | (1 << 13) | (1 << 15)) == ["catch-up step", "Phase 172 passive", "bit 15"]
+  assert len(f.GC_NAMES) == 16 and f.GC_NAMES[14] == "Phase 176 lift" and f.GC_NAMES[4] == "Phase 107 / 120 ratio"
+  assert f.GC_NAMES[15] == "count-form freeze" and f.GC_HOLD_COUNTS == 1 << 15                      # Phase 204: the word's last bit
+  assert f.gc_names(0) == [] and f.gc_names(0xFFFF) == list(f.GC_NAMES)
+  assert f.gc_names((1 << 6) | (1 << 13) | (1 << 15)) == ["catch-up step", "Phase 172 passive", "count-form freeze"]
+  assert f.gc_names((1 << 6) | (1 << 16)) == ["catch-up step", "bit 16"]                             # a bit beyond the table: its number
   d = _cut(_arch(v=10.0), 1500)
   assert f.handsoff_cuts(d)["cuts"] == []
 

@@ -611,7 +611,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # the angle across a wheel sensor's value, 1 on a sensor's own count, 2 by the force ratio, 3 the lane share's cut,
   # 4 the Phase 107 / 120 ratio, 5 the zero-offset step, 6 the catch-up step, 7 fast-return aftermath, 8 the Phase 184
   # lift raised it, 9 the last step holds it down (cut or climb back), 10 the hold-climb freeze is on, 11 engage taper,
-  # 12 its tail, 13 a Phase 172 passive frame, 14 the Phase 176 lift raised it). 0 = none (default: old logs).
+  # 12 its tail, 13 a Phase 172 passive frame, 14 the Phase 176 lift raised it, 15 the count-form freeze's cap lowered it
+  # (Phase 204: the last min on the message gain, after the two last steps, so gainStageSent is that cap and stands
+  # below gainStageLast; logs of builds before it never set the bit)). 0 = none (default: old logs).
   # Cost on the wire: one 8-byte word per message at 100 Hz (0.8 kB/s raw), about 0.05 kB/s compressed (same measurement).
   gainStageOwn @27 :UInt8;
   gainStageShift @28 :UInt8;

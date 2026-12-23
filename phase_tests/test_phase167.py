@@ -55,7 +55,8 @@ class _XCC(ccmod.CarController):
     return super().create_canfd_msgs(*a, **kw)
 
   def _hold_climb_freeze(self, *a):
-    return super()._hold_climb_freeze(*(a if _SITE[0] is None else a[:-1] + (_SITE[0],)))
+    # (the label is the sixth argument; Phase 204 calls the same function a second time with the gap in counts after it)
+    return super()._hold_climb_freeze(*(a if _SITE[0] is None else a[:5] + (_SITE[0],) + a[6:]))
 
   def _rain_wire_filter(self, *a):
     return super()._rain_wire_filter(*(a if _SITE[0] is None else a[:-1] + (bool(a[-1] or 1 <= _SITE[0] <= 4),)))
@@ -478,7 +479,8 @@ HOD_STATE_ALLOWED = ("hcf_", "rpf_", "mzc_", "aci_gain_wire", "rain_lim_", "cc_w
                      "txl_", "ay_msg_last",   # (ay_msg_last: Phase 176's record of the message gain sent)
                      "la_bus_last_c",         # (Phase 183: the avoidance add's record of the bus angle sent)
                      "pcr_last",              # (Phase 184: the climb-back lift's record of the message gain sent)
-                     "pto_")                  # (Phase 182: its record of the bus angle sent and its own climb back)
+                     "pto_",                  # (Phase 182: its record of the bus angle sent and its own climb back)
+                     "hcc_")                  # (Phase 204: the count-form instance of the freeze - the same site, its own registers)
 
 
 def _hod_run(sc, hod, wiper=True, state=False, sites=False):

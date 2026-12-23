@@ -44,7 +44,8 @@ ANGLE_FIELDS = ("LKAS_ANGLE_ACTIVE", "ADAS_StrAnglReqVal", "ADAS_ACIAnglTqRedcGa
 P170_REMOVED = ("lfa_handoff", "lfa_handoff_tries", "lfa_handoff_done", "wiper_stale_frames", "parking_cruise_frames")
 _STATE_SKIP = (frozenset(ccmod._P172_TXL) | frozenset(getattr(ccmod, "_P162_CC", ())) | frozenset(P170_REMOVED)
                | frozenset(getattr(ccmod, "_P182_PTO", ()))    # (Phase 182: the step after this one, its own state)
-               | frozenset(getattr(ccmod, "_P205_LOG", ())))   # (Phase 205: log only, written and never read - test_phase205)
+               | frozenset(getattr(ccmod, "_P205_LOG", ()))    # (Phase 205: log only, written and never read - test_phase205)
+               | frozenset(getattr(ccmod, "_P204_HCC", ())))   # (Phase 204: the count-form freeze instance's own state - test_phase204)
 _STATE_SKIP_PREFIX = ("ay_", "la_", "pcr_")   # Phase 176 / 183 / 184 (later in the same build; held off in the digest tests)
 
 
@@ -315,6 +316,7 @@ def _kill_digest(pnd):
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase204")   # Phase 204 (later): the count-form freeze cap, the last min on the message gain
 def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build)
   monkeypatch.setattr(P, "LANE_AVOID_RELEASE_OFF_WIRE", False)   # Phase 183 (later in the same build)
@@ -322,6 +324,7 @@ def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noq
   assert _kill_digest(panda) == KILL_DIGEST
 
 
+@pytest.mark.usefixtures("before_phase204")   # Phase 204 (later; its own kill test pins it against the build before it)
 def test_both_kills_are_the_road_build(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "CMD_CATCHUP", False)
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176's own kill test pins it against the road build

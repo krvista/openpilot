@@ -452,10 +452,13 @@ def _digest(on, limit):
     P.POST_STEP_ON_WHEEL, P.POST_STEP_ON_WHEEL_CATCHUP, P.POST_STEP_BEYOND_LIMIT = on, False, limit
     msgs, _, sim = _drive(seed, 2500, v, "x", rough)
     h.update(repr(msgs).encode())
-    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items() if isinstance(v, (bool, int, float, str, tuple, type(None))))).encode())
+    # (Phase 204, later in the same build: the count-form freeze instance's own four names are not part of the digest)
+    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items()
+                         if isinstance(v, (bool, int, float, str, tuple, type(None))) and k not in getattr(ccmod, '_P204_HCC', ()))).encode())
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_build_before():
   assert _digest(False, True) == KILL_DIGEST_201_ON
   assert _digest(False, False) == KILL_DIGEST_201_OFF

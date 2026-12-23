@@ -1633,6 +1633,40 @@ class CarControllerParams:
   HOLD_CLIMB_RELEASE_HARD_NM = 80.0
   HOLD_CLIMB_RATCHET_FLOOR   = 0.5
   HOLD_CLIMB_REGRAB_FRAMES   = 100     # 1 s
+  # Phase 204: the freeze's run decided on 0.1 deg counts. The run above counts a frame when |normal wire - wheel| >=
+  # HOLD_CLIMB_MIN_DEG, computed in floating point: the wire is counts / 10.0, the wheel sensor arrives as a float32 of
+  # counts x 0.1 (-4.2 is -4.19999981), so a gap of exactly 5 counts reads 0.4999998 on some wheel values and 0.5000002
+  # on others. Where it reads short the frame is not counted and the run restarts: the freeze starts late or misses the
+  # hold, and the gain climbs against a hand that holds. Open-loop replay of two drives through this controller: f4, 49
+  # frames decided by the residue (40 % of the frames at exactly 5 counts), 7 onsets 1-5 frames late and 2 holds missed
+  # (frames 104,781-104,782: wire -3.7, wheel -4.2, the run restarts; onset 2 frames late, 104,792 instead of 104,790;
+  # frame 104,791: message gain 0.804 instead of 0.696 at -315 Nm); f1, driven by the comparison build 6629c4257b,
+  # which has the same test: 52 frames, 10 onsets 1-13 frames late and 2 holds missed (frame 139,711: the first hold
+  # missed, so the re-grab 0.6 s later has nothing to re-enter - 0.764 instead of 0.396 at -227 Nm, 74 km/h).
+  # HOLD_CLIMB_COUNTS: a second instance of the same freeze (same code, same constants: run length, 80 % level held,
+  # 50 % floor, release, re-grab) runs beside the one above with one difference - its run counts a frame when the gap
+  # rounded to 0.1 deg counts is >= HOLD_CLIMB_MIN_DEG in counts (5), with the side taken from the same counts (both
+  # angles are grid values on the car; off the grid the rounding counts a gap from 0.45 deg). Its cap is one more min
+  # on the message gain, the last step before the message is packed; the freeze above and every other state run
+  # exactly as with the switch off and nothing reads the second instance back. So on every frame the bus angle is the
+  # one sent with the switch off and the message gain is min(that gain, the count-form cap): never above the build
+  # without it on the same inputs, by construction (open-loop replay: f4 lower on 442 frames, 352 of them strict, by
+  # at most 0.108; f1: 271 frames, 195 strict, at most 0.508; higher on none; bus angle different on none).
+  # This holds frame by frame for identical inputs, not in the car: once the lower gain lets the wheel give way the
+  # inputs differ. The level is 0.8 x the gain sent before the onset, and under a firm hand that gain is falling, so a
+  # timely onset can hold a higher level than the late onset it replaces (spring-hand model with a wheel per build:
+  # above on part of some holds by 0.04-0.15 at 120 Nm or more, more gain x frames removed than added; not measured
+  # on the road). That is the 80 % rule applied at the timely onset, as the freeze above already does on the wheel
+  # values that read long. Replacing the comparison in place is not monotone even on the same inputs: an earlier onset
+  # sets the level (0.8 x the gain sent before it) at another moment, and the gain was also higher on 612 strict
+  # frames of f1 (up to +0.032) when that was tried.
+  # Where the float form starts later at a lower gain its lower level still applies (the min), so a hold can sit below
+  # the count form's own level; the count-form instance takes 'the gain sent the frame before' from its own
+  # normal-path output, as the freeze above does. The capacitive hand state stretches its onset exactly as it does
+  # above (HOLD_CLIMB_FRAMES_HOD0); nothing new reads it. Cost: one more pass of the freeze step and two 12-value
+  # swaps per frame, 1.1 us measured on the step alone (replay step time 227.2 -> 227.3 us on f4, 229.0 -> 229.6 us on
+  # f1). Kill: HOLD_CLIMB_COUNTS = False (message and controller state bit-identical to the build before Phase 204).
+  HOLD_CLIMB_COUNTS          = True
   # Phase 35b: anchored post-release recovery. Hannam bridge merge (0x5a seg5,
   # 43 -> 60 km/h): after the driver released, gain climbed at the reference
   # 0.004/frame (post-grip taper region, |apply-wheel| 2.5-3.2 deg) for 1.1 s

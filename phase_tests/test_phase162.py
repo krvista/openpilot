@@ -196,6 +196,7 @@ def _kill_trace():
       h.update(repr((m[0], m[1], sorted(m[2].items()))).encode())
     h.update(repr(sorted((a, v) for a, v in vars(s.cc).items()
                          if a not in NEW and a not in P170_REMOVED and not a.startswith(('ay_', 'la_', 'pcr_', 'pto_'))
+                         and a not in getattr(ccmod, '_P204_HCC', ())   # (Phase 204, later: its own four names)
                          and (v is None or isinstance(v, (bool, int, float, str)))
                          )).encode())
   for sc, b, c in _kill_scenarios():
@@ -203,6 +204,7 @@ def _kill_trace():
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_build_before(monkeypatch):
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build; its state ay_* left out)
   monkeypatch.setattr(P, "LANE_AVOID_RELEASE_OFF_WIRE", False)   # Phase 183 (later in the same build; its state la_* left out)
