@@ -910,6 +910,10 @@ def _lcb_hand_update(self, hand: bool) -> None:
 
 
 class Controls(ControlsExt):
+  # A separate, per-instance planner may be supplied by the offline A/B bench.
+  # No runtime parameter, environment switch or car startup path enables it.
+  confidence_path = None
+
   _kstate_nonfinite_frames = 0   # Phase 163: consecutive frames of a non-finite clip_curvature (on the object from the first)
 
   def __init__(self) -> None:
@@ -1041,6 +1045,9 @@ class Controls(ControlsExt):
 
   def _lane_center(self, mf, CS, k_action, usable_ctx):
     """Phase 73c: curvature added on the direct path to bring the plan (and the car) to the lane centre."""
+    planner = getattr(self, "confidence_path", None)
+    if planner is not None:
+      planner.last = None
     v = max(float(CS.vEgo), 1.0)
     integ = getattr(self, "_lc_i", 0.0)
     w = 0.0; raw = 0.0; e0 = 0.0; raw_e = 0.0
@@ -1087,10 +1094,33 @@ class Controls(ControlsExt):
             w_i = w
           cap = LANE_CENTER_ACC / v ** 2
           e0 = c0 + LANE_CENTER_BIAS_M
-          raw, raw_e, raw_f = _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap)
-          if LANE_AVOID_WITHHELD and w < w_pre:                                  # Phase 183: the release's share
-            r1, re1, rf1 = _lane_raw_parts(mf, v, w_pre, cd_, pd, dist, e0, k_action, cap)
-            wh_in = (r1 + re1 + rf1) - (raw + raw_e + raw_f)
+          # Use Phase 105's existing hand/quiet state. Do not interpret raw HOD again.
+          target = None
+          if (planner is not None and max(w, w_pre) > 0.0 and math.isfinite(k_action) and not frozen
+              and getattr(self, "_rain_w_lane", 0.0) == 0.0
+              and not (CS.leftBlindspot or CS.rightBlindspot) and abs(CS.steeringTorque) < LANE_CENTER_I_HAND_NM
+              and getattr(self, "_press_g", 1.0) == 1.0 and self._hand_quiet >= 20):
+            local = {}
+            if planner.use_action:
+              xf = float(_clip(v * LANE_FIT_RANGE_S, LANE_FIT_RANGE_M[0], LANE_FIT_RANGE_M[1]))
+              local = dict(action=k_action, local_fit=mf.lane_fit(xf), arm=LANE_FIT_ARM_M,
+                           local_weight=float(_interp(v, LANE_FIT_SPEED_MS, [0.0, 1.0])))
+            target = planner.plan(mf, dist, w, LANE_CENTER_BIAS_M, **local)
+            planner.last = target
+          if target is None:
+            raw, raw_e, raw_f = _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap)
+          else:
+            # Track one path in place of P and F. Keep existing filtering,
+            # integral learning, input authority and downstream protections.
+            raw = float(_clip(target.curvature_delta(), -cap, cap))
+          if LANE_AVOID_WITHHELD and w < w_pre:
+            if target is None:
+              r1, re1, rf1 = _lane_raw_parts(mf, v, w_pre, cd_, pd, dist, e0, k_action, cap)
+              wh_in = (r1 + re1 + rf1) - (raw + raw_e + raw_f)
+            else:
+              full = planner.plan(mf, dist, w_pre, LANE_CENTER_BIAS_M, **local)
+              if full is not None:
+                wh_in = float(_clip(full.curvature_delta(), -cap, cap)) - raw
     wa_i = wa   # the learned integral uses the raw release weight, the hand reference uses the recovered one
     # Phase 83 bookkeeping: no usable lane for LANE_AVOID_RESET_S forgets the usual spot (another road)
     gap = 0 if seen else getattr(self, "_lc_avoid_gap", 0) + 1
@@ -1508,6 +1538,8 @@ class Controls(ControlsExt):
                      or (math.isfinite(_tq_cs) and abs(_tq_cs) >= LANE_CENTER_I_HAND_NM))
 
     # Phase 73c: lane-centre term
+    if getattr(self, "confidence_path", None) is not None and (not CC.latActive or self._model_nonfinite_frames > 0):
+      self.confidence_path.last = None
     if CC.latActive:
       # Phase 90 (not on the held command: it would compound)
       if MODEL_K_TRIM > 0.0 and self._model_nonfinite_frames == 0 and math.isfinite(new_desired_curvature):
