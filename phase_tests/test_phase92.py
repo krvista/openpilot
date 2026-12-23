@@ -162,6 +162,21 @@ def test_kill_switch_leaves_no_cap_after_the_taper(v_kph, cmd, lead, params):
   assert rate[k:k + 6].max() > 35.0, (v_kph, cmd)                            # the cap is gone with the taper, as before
 
 
+@pytest.fixture
+def _before_phase203():
+  """the tests marked with it compare two builds frame by frame under a hand. Phase 203 (the last step on the message: within
+  2 s of a press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a
+  degree or more beyond the wheel, away from the request or with the request anchored on the wheel) reads the angle sent,
+  which is not the same angle in the two builds: the one can be at 0 on a frame where the other keeps its own gain. Each is
+  at most its own message without Phase 203, which is what these tests compare: held off on them, its own tests are in
+  test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 def test_driver_on_the_wheel_is_handled_as_before(params):
   """a hand pressing during the tail: the anchor to the wheel and the gain under the hand are those of the kill value"""
   tq = lambda i: 600.0 if 200 <= i < 320 else 0.0  # noqa: E731
@@ -221,6 +236,7 @@ def press_during_tail(v_kph, cmd, arrive, hold=150):
   return r[w, 2] * np.abs(r[w, 1] - r[w, 0]), r[w, 2], r[w, 3], r[a - 1, 4]
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("v_kph", [27.0, 30.0, 33.0, 36.0])
 def test_pressing_hand_arriving_in_the_tail(v_kph, params):
   """a pressing hand 0.2-0.5 s after the taper end, the request 90 deg away: in both builds the request is pinned to

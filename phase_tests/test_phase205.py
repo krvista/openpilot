@@ -4,7 +4,9 @@ carStateSP (card.py from the car controller's gain_log): the message gain at fou
 (entering the post-steps, after the zero-offset and catch-up steps, entering the two last steps, sent) and which law
 holds it down (GC_*), with the hand-back states the other flag words lack (HB_*). The gain sent is the one in the
 message, so after the count-form freeze's cap (Phase 204, the last min after the two last steps): a fall from the third
-place to the fourth is the last step's (GC_LAST_LOW) or that cap's (GC_HOLD_COUNTS, bit 15).
+place to the fourth is the last step's (GC_LAST_LOW) or that cap's (GC_HOLD_COUNTS, bit 15) - or, with Phase 203, the
+pull-away cut's, which runs between the last step and that cap: the cause word has no free bit, its bit is MZF_PULL
+(carStateSP.mdpsZeroFlags bit 4), on the same frame.
 carControlSP (controlsd_ext from controlsd's _log_step): bits 13-15 of laneShareInnerFlags (the request on the
 lateral-acceleration limit, the lane opens left / right) and pitchChange1s.
 Pinned: each stage against a tap on the chain's own calls and against the message in harness drives, each cut between
@@ -114,6 +116,20 @@ def _drive(seed, n=4000, after=None):
 SEEDS = (1, 2, 3, 4)
 
 
+@pytest.fixture
+def _before_phase203():
+  """the test marked with it pins the gain sent as the last step's output or the count-form cap, frame by frame: the build
+  before Phase 203 (the pull-away cut, a step on the message gain between the last step and that cap: within 2 s of a
+  press and with a hand the gain goes to 0 while the chain's angle and the angle sent stand a degree or more beyond the
+  wheel - these drives press the wheel). Held off on that test; the same drives with it are in
+  test_with_the_pull_away_cut_a_fall_to_the_gain_sent_has_a_bit below, its own tests in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, seed):
   s = Sim()
@@ -176,6 +192,138 @@ def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, se
     seen |= why
   # the drives reach the laws they are meant to show
   assert n_cut["zero"] > 0 and n_cut["p107"] > 0 and seen & ccmod.GC_FR_AFTER, (n_cut, bin(seen))
+
+
+@pytest.fixture
+def tap_pull(monkeypatch, tap):
+  """tap, and what the Phase 203 step (the pull-away cut, after the last step and before the count-form cap) returns"""
+  C = ccmod.CarController
+  f_pull = C._pull_away_cut
+
+  def pull(self, gain_tx, *a, **k):
+    out = f_pull(self, gain_tx, *a, **k)
+    if self.p145_kind is None:
+      tap["pull_in"], tap["pull_out"] = gain_tx, out[0]
+    return out
+  monkeypatch.setattr(C, "_pull_away_cut", pull)
+  return tap
+
+
+def _sent_with_the_pull_away_cut(cc, m, tap, k):
+  """one frame with Phase 203 on: the gain sent is min(the pull-away cut's output, the count-form cap); a fall from the
+  place before the two last steps to the gain sent is the last step's (GC_LAST_LOW), the cap's (GC_HOLD_COUNTS) or the
+  pull-away cut's (MZF_PULL in mdps_zero_flags), and each of the three bits says what its own step did. Returns (the
+  pull-away cut lowered the gain, the cap bound)."""
+  own, shift, last, sent = _stages(cc)
+  why = cc.gain_log[1]
+  act = m["LKAS_ANGLE_ACTIVE"] == 2
+  assert sent == (_q(m["ADAS_ACIAnglTqRedcGainVal"]) if act else 0), k
+  assert tap["pull_in"] == tap["last_out"], k                    # (the step gets the last step's gain)
+  g_in, g = tap["pull_in"], tap["pull_out"]
+  pull = bool(cc.mdps_zero_flags & ccmod.MZF_PULL)
+  assert pull == bool(cc.pac_cut) == (g is not None and g_in is not None and g < g_in - 1e-9), k
+  assert g is None or g_in is None or g <= g_in, k               # (it only lowers)
+  held = bool(why & ccmod.GC_HOLD_COUNTS)
+  assert held == bool(cc.hcc_bound) and held == (cc.hcc_cap is not None and g is not None and g > cc.hcc_cap + 1e-9), k
+  # the cap is the last min: the gain sent is the cap where it binds, else the pull-away cut's output
+  assert sent == ((_q(cc.hcc_cap) if held else _q(g)) if act else 0), k
+  if act and sent < last:
+    assert why & (ccmod.GC_LAST_LOW | ccmod.GC_HOLD_COUNTS) or pull, k
+  if act and sent < _q(g_in):                                    # under the last step's output: one of the two steps after it
+    assert held or pull, k
+  if not act:
+    assert sent == 0, k
+  return pull, held
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_with_the_pull_away_cut_a_fall_to_the_gain_sent_has_a_bit(tap_pull, seed):
+  """the drives of the test above with Phase 203 as shipped: the three places before the two last steps and their bits
+  are untouched (the step runs after them and writes only its own state), the gain sent is never above the build without
+  it, and it is lower exactly on the frames with MZF_PULL where the count-form cap does not already hold it there"""
+  assert P.PULL_AWAY_CUT is True
+  tap = tap_pull
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  try:
+    ref = []
+    s = Sim()
+    for k in range(4000):
+      s.step(**_inputs(k, seed))
+      ref.append((_stages(s.cc), s.cc.gain_log[1], s.cc.mdps_zero_flags, s.lkas_alt()["LKAS_ANGLE_ACTIVE"]))
+      assert not s.cc.mdps_zero_flags & ccmod.MZF_PULL and not hasattr(s.cc, "pac_cut")
+  finally:
+    P.PULL_AWAY_CUT = saved
+  s = Sim()
+  n = dict(pull=0, lower=0, pull_only_bit=0)
+  for k in range(4000):
+    tap.clear()
+    s.step(**_inputs(k, seed))
+    cc, m = s.cc, s.lkas_alt()
+    pull, held = _sent_with_the_pull_away_cut(cc, m, tap, k)
+    st, why = _stages(cc), cc.gain_log[1]
+    r_st, r_why, r_mzf, r_act = ref[k]
+    # everything before the step is the build without it: the first three places, every cause bit but the cap's, the
+    # other MZF_* bits and whether the frame is active
+    assert st[:3] == r_st[:3] and (why & ~ccmod.GC_HOLD_COUNTS) == (r_why & ~ccmod.GC_HOLD_COUNTS), k
+    assert cc.mdps_zero_flags & ~ccmod.MZF_PULL == r_mzf and m["LKAS_ANGLE_ACTIVE"] == r_act, k
+    assert st[3] <= r_st[3], k
+    if st[3] < r_st[3]:
+      assert pull, k                                             # lower than without the step: its bit is set
+      n["lower"] += 1
+      if not why & (ccmod.GC_LAST_LOW | ccmod.GC_HOLD_COUNTS) and st[3] < st[2]:
+        n["pull_only_bit"] += 1                                  # (a fall to the gain sent that only MZF_PULL explains)
+    if not pull:
+      assert st[3] == r_st[3] and why == r_why, k
+    n["pull"] += pull
+  assert n["pull"] >= n["lower"] > 0 and n["pull_only_bit"] > 0, n
+
+
+def test_where_the_pull_away_cut_and_the_count_form_cap_both_lower_the_gain_both_bits_are_set(watch, monkeypatch):
+  """the order is the pull-away cut, then the count-form cap (the last min). Phase 204's own hold scene (a hand 5 counts
+  from the wire for 1 s: the cap binds from the tenth frame) with a stand-in for the Phase 203 step that lowers the gain
+  it gets by a fixed share on every frame and sets the step's flag as the step does (the real step does not act in that
+  scene: nothing is pressed): share 0.9 leaves the gain above the cap - the gain sent is the cap, both bits; share 0 puts
+  it under the cap - the gain sent is the stand-in's, MZF_PULL alone, and the cap does not bind"""
+  import phase_tests.test_phase204 as t204
+  C = ccmod.CarController
+  hold = [('free', 150, 1, 0, 0.0, 0), ('hold', 100, 1, 5, 220.0, 0), ('free', 60, 1, 0, 0.0, 0)]
+  seen = {}
+  for share in (1.0, 0.9, 0.0):
+    out = []
+
+    def stand_in(self, gain_tx, bus_tx, *a, _share=share, _out=out, **k):
+      g = gain_tx
+      if self.p145_kind is None and gain_tx is not None and _share < 1.0:
+        g = math.floor(gain_tx * _share / 0.004 + 1e-6) * 0.004
+      self.pac_cut = g is not None and gain_tx is not None and g < gain_tx - 1e-9
+      if self.p145_kind is None:
+        _out.append((gain_tx, g))
+      return g, bus_tx
+    monkeypatch.setattr(C, "_pull_away_cut", stand_in)
+    watch.clear()
+    s, inp = t204.drive(hold, True, wheel0=-42, cmd_c=-37)
+    assert len(watch) == len(inp) == len(out) == 310
+    rows = []
+    for k, (r, (g_in, g)) in enumerate(zip(watch, out)):
+      own, shift, last, sent = r.st
+      held = bool(r.why & ccmod.GC_HOLD_COUNTS)
+      pull = g is not None and g_in is not None and g < g_in - 1e-9
+      assert held == r.hcc == (r.cap is not None and g is not None and g > r.cap + 1e-9), (share, k)
+      assert sent == ((_q(r.cap) if held else _q(g)) if r.act else 0) and sent == (_q(r.gain) if r.act else 0), (share, k)
+      if r.act and sent < last:
+        assert held or pull or r.why & ccmod.GC_LAST_LOW, (share, k)
+      rows.append((r.act, sent, held, pull, r.cap is not None))
+    seen[share] = rows
+  ref, both, under = seen[1.0], seen[0.9], seen[0.0]
+  bound = [k for k, r in enumerate(ref) if r[2]]
+  assert len(bound) > 100 and not any(r[3] for r in ref)
+  # share 0.9: on the frames the cap binds without the stand-in it still binds (0.9 of the gain is above it) - the gain
+  # sent is the same cap, and both bits stand; share 0: the gain sent is 0, the cap is there and does not bind
+  n_both = sum(1 for k in bound if both[k][2] and both[k][3])
+  assert n_both > 80 and all(both[k][1] == ref[k][1] for k in bound if both[k][2])
+  assert all(r[1] <= q[1] for r, q in zip(both, ref)) and all(r[1] <= q[1] for r, q in zip(under, ref))
+  assert not any(r[2] for r in under) and all(under[k][3] and under[k][4] and under[k][1] == 0 for k in bound)
 
 
 def test_the_drives_reach_a_cut_of_the_last_step():

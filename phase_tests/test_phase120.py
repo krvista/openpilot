@@ -177,6 +177,21 @@ def presses(i):
   return {120: 146.0, 121: 130.0, 270: 150.0}.get(i, 40.0)
 
 
+@pytest.fixture
+def _before_phase203():
+  """the tests marked with it compare two builds frame by frame under a hand. Phase 203 (the last step on the message: within
+  2 s of a press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a
+  degree or more beyond the wheel, away from the request or with the request anchored on the wheel) reads the angle sent,
+  which is not the same angle in the two builds: the one can be at 0 on a frame where the other keeps its own gain. Each is
+  at most its own message without Phase 203, which is what these tests compare: held off on them, its own tests are in
+  test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("add", [0.8, -0.8, 0.3])
 @pytest.mark.parametrize("wheel", ["follow", "held", "swing"])
 def test_real_press_frames_not_above_the_kill_switch(add, wheel):

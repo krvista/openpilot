@@ -282,6 +282,19 @@ def scenario_trace():
   return h.hexdigest()
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digests in the tests marked with it are of the build before Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel; the drives of these digests press
+  the wheel): held off on these tests, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head():
   # the switch off leaves the latch, the wire, the gain and the flags bit for bit
   assert scenario_trace() == HEAD_DIGEST

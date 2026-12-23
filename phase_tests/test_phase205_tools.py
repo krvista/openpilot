@@ -451,6 +451,31 @@ def test_handsoff_gain_cuts_and_their_cause():
   d["sp_gain_why"][1502] = f.GC_HOLD_COUNTS | (1 << 5)                    # the bit, but an earlier stage took the most (0.7 against 0.3)
   d["sp_gain_shift"][1502] = d["sp_gain_last"][1502] = 0.3
   assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "zero-offset / catch-up step [zero-offset step, count-form freeze]"
+  # Phase 203: the pull-away cut runs after the two last steps and before that cap; its mark is mz_flags bit 4 (the cause
+  # word has no free bit). A fall to the gain sent on a row with it is that cut's - also below a cut of the last step
+  # (the gain sent is what the pull-away cut gave) - and the mark is printed with the flags
+  d = _cut(_arch(), 1500)
+  for k in ("sp_gain_own", "sp_gain_shift", "sp_gain_last", "sp_gain_sent"):
+    d[k] = np.r_[1.0, 1.0, d["tx_step_gain"][:-2]] if k == "sp_gain_sent" else np.ones(6000)
+  d["sp_gain_why"] = np.zeros(6000, np.int64)
+  d["mz_flags"][1502] = f.MZF_PULL
+  assert f.MZF_PULL == 1 << 4 and f.handsoff_cuts(d)["cuts"][0]["cause"] == "the pull-away cut [pull-away cut]"
+  d["sp_gain_why"][1502] = (1 << 9) | (1 << 2)
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "the pull-away cut [last step: force ratio, last step holds, pull-away cut]"
+  d["sp_gain_why"][1502] = f.GC_HOLD_COUNTS                               # both lowered it: the gain sent is the cap (the last min)
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "the count-form freeze [count-form freeze, pull-away cut]"
+  d["sp_gain_why"][1502] = 1 << 5                                         # the mark, but an earlier stage took the most
+  d["sp_gain_shift"][1502] = d["sp_gain_last"][1502] = 0.3
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "zero-offset / catch-up step [zero-offset step, pull-away cut]"
+  d["mz_flags"][1502] = 0                                                 # without the mark: as before
+  d["sp_gain_why"][1502], d["sp_gain_shift"][1502], d["sp_gain_last"][1502] = (1 << 9) | (1 << 2), 1.0, 1.0
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "the two last steps [last step: force ratio, last step holds]"
+  # ... and an archive without the stage gains: the mark only
+  d = _cut(_arch(), 1500)
+  d["mz_flags"][1502] = f.MZF_PULL
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "pull-away cut marked"
+  d["mz_flags"][1502] = f.MZF_PULL | f.MZF_HAND | f.MZF_PRETURN
+  assert f.handsoff_cuts(d)["cuts"][0]["cause"] == "steps 182 / 183 marked, pull-away cut marked"
 
 
 def test_cause_flag_names_in_bit_order():

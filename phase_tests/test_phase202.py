@@ -45,6 +45,18 @@ def _restore():
     setattr(P, k, v)
 
 
+@pytest.fixture
+def _before_phase203():
+  """the two digests of test_kill_is_the_build_before (message and controller state with the switch off, with Phase 201
+  on and off) are those of the build before Phase 203 (within 2 s of a press the message gain goes to 0 while the bus
+  angle stands a degree or more beyond the wheel, and the step keeps four values of its own on the controller): held off
+  on that test, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 def _set(on=True, catchup=False, limit=True):
   P.POST_STEP_ON_WHEEL, P.POST_STEP_ON_WHEEL_CATCHUP, P.POST_STEP_BEYOND_LIMIT = on, catchup, limit
 
@@ -458,6 +470,7 @@ def _digest(on, limit):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_build_before():
   assert _digest(False, True) == KILL_DIGEST_201_ON

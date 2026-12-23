@@ -76,6 +76,22 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.fixture
+def _before_phase203():
+  """the tests marked with it pin the build before Phase 203: digests and exact message gains of drives that press the
+  wheel, and frame by frame comparisons of two builds under a hand. Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel) only lowers the message gain, and
+  it reads the angle sent, which is not the same angle in two builds: the one can be at 0 on a frame where the other keeps
+  its own gain, each at most its own message without Phase 203. Held off on these tests, its own tests are in
+  test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 def test_kill_switches(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -200,6 +216,7 @@ def test_back_within_0p2_s_then_identical(ramp, rain):
     assert new[r0 + P.HOLD_CLIMB_RETURN_FRAMES][6] is None
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(8))
 def test_fuzz(seed):

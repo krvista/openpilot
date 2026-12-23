@@ -132,6 +132,22 @@ def test_shipped_values():
   assert P.FAST_RETURN_GAIN_RATE <= max(P.ACIGAIN_RATE_UP_CAP_V)
 
 
+@pytest.fixture
+def _before_phase203():
+  """the tests marked with it pin the build before Phase 203: digests and exact message gains of drives that press the
+  wheel, and frame by frame comparisons of two builds under a hand. Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel) only lowers the message gain, and
+  it reads the angle sent, which is not the same angle in two builds: the one can be at 0 on a frame where the other keeps
+  its own gain, each at most its own message without Phase 203. Held off on these tests, its own tests are in
+  test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   monkeypatch.setattr(P, "TX_ENVELOPE_PASSIVE", False)   # Phase 172 (later): a frame the panda must drop goes out passive
@@ -146,6 +162,7 @@ def test_kill_switch_never_leads():
     assert not any(r['fr'] or r['hold'] for r in release_run(False, **kw))
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_strict_frames_never_more_authority(seed):
   """Flag, driver_pressed, or |torque| >= FAST_RETURN_NM not falling: gain <= HEAD and gain * |wire - wheel| <= HEAD

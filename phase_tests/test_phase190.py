@@ -60,6 +60,18 @@ def _before_phase202():
 
 
 @pytest.fixture
+def _before_phase203():
+  """the two digests and the strict-frame comparison of the panda oracle are those of the build before Phase 203 (within 2 s of
+  a press the message gain goes to 0 while the chain's angle and the angle sent stand a degree or more beyond the wheel; the
+  oracle compares builds with different angles on the bus, see test_phase183.py): held off on these tests, its own tests
+  are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.fixture
 def sw():
   saved = {k: getattr(P, k) for k in SWITCHES}
   P.LANE_AVOID_OFF_WIRE_GENTLE = P.LANE_AVOID_RELEASE_OFF_WIRE = True
@@ -248,6 +260,7 @@ def _digest(seeds, gentle=False):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201")
 def test_kill_is_the_build_before(sw):
   assert _digest((7, 77, 777)) == BASE_DIGEST
@@ -345,6 +358,7 @@ def test_play_needs_the_bus_of_last_frame(play):
 NOPLAY_DIGEST = "1c28b346150c0073cea3fcd7"
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201", "_before_phase202")
 def test_play_kill_is_the_version_without_it(sw):
   def dig(play, ahead, gentle=True):
@@ -429,6 +443,7 @@ def test_ahead_a_pulse_while_the_share_comes_on_takes_no_gain(ahead):
 
 # ---- the panda oracle of Phase 183 with the shipped play and limit (its own file holds both off) ---------------------------
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201_env")
 @pytest.mark.parametrize("case", ["gen45", "gen49", "env90step", "env120speed", "env140ramp"])
 def test_panda_contract_and_strict_frames_as_shipped(panda, case):   # noqa: F811

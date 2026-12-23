@@ -591,6 +591,7 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),
   # mirrored by card.py. Telemetry only: nothing reads it. Phase 182: bit 2 the corner pre-turn add is off the bus angle
   # this frame (the last step moved the bus angle). Phase 183: bit 3 the avoidance release's withheld share is on it.
+  # Phase 203: bit 4 the pull-away cut lowered the message gain this frame (values.py PULL_AWAY_CUT; to 0 or its climb back).
   mdpsZeroFlags @23 :UInt8;
   # i6n Phase 198 (log only: nothing reads them), mirrored by card.py: two of the steps in mdpsZeroBusDeg on their own
   # (deg): the lane share on the bus last step (carcontroller la_q / 10; requested: carControlSP.laneAvoidWithheldDeg and
@@ -614,6 +615,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # 12 its tail, 13 a Phase 172 passive frame, 14 the Phase 176 lift raised it, 15 the count-form freeze's cap lowered it
   # (Phase 204: the last min on the message gain, after the two last steps, so gainStageSent is that cap and stands
   # below gainStageLast; logs of builds before it never set the bit)). 0 = none (default: old logs).
+  # Phase 203: the pull-away cut lowers the message gain between the two last steps and that cap, and this word has no
+  # free bit: a gainStageSent below gainStageLast with none of bits 9, 13, 15 is that cut's, marked by mdpsZeroFlags bit 4
+  # on the same frame (where the cut and the cap both lower the gain, bit 4 there and bit 15 here are both set).
   # Cost on the wire: one 8-byte word per message at 100 Hz (0.8 kB/s raw), about 0.05 kB/s compressed (same measurement).
   gainStageOwn @27 :UInt8;
   gainStageShift @28 :UInt8;

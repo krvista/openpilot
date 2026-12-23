@@ -49,6 +49,19 @@ _STATE_SKIP = (frozenset(ccmod._P172_TXL) | frozenset(getattr(ccmod, "_P162_CC",
 _STATE_SKIP_PREFIX = ("ay_", "la_", "pcr_")   # Phase 176 / 183 / 184 (later in the same build; held off in the digest tests)
 
 
+@pytest.fixture
+def _before_phase203():
+  """the two digests (test_kill_digest_is_the_build_without_the_phase, test_both_kills_are_the_road_build) and the frame by frame
+  comparison of controller state with the kill in test_reproC_press_onset are those of the build before Phase 203 (within 2 s
+  of a press the message gain goes to 0 while the bus angle stands a degree or more beyond the wheel, and the step keeps
+  four values of its own on the controller, which follow the message of each build): held off on these tests, its own
+  tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 def _state(cc):
   """the controller's plain values and histories, without the state named in _STATE_SKIP (CRC of their repr)"""
   out = []
@@ -221,6 +234,7 @@ def test_a_press_during_the_loop(panda):   # noqa: F811
   assert (on["strict"] & on["txl"]).sum() > 40
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("top,outside", [(500.0, False), (360.0, False), (500.0, True), (200.0, True)])
 def test_reproC_press_onset(panda, top, outside):   # noqa: F811
   # a torque step at 100 km/h with the wire 2 deg from the wheel (inside: nothing changes, frame for frame); with the
@@ -316,6 +330,7 @@ def _kill_digest(pnd):
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # Phase 204 (later): the count-form freeze cap, the last min on the message gain
 def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build)
@@ -324,6 +339,7 @@ def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noq
   assert _kill_digest(panda) == KILL_DIGEST
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # Phase 204 (later; its own kill test pins it against the build before it)
 def test_both_kills_are_the_road_build(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "CMD_CATCHUP", False)

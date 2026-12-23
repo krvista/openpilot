@@ -60,6 +60,23 @@ def _before_phase202():
 
 
 @pytest.fixture
+def _before_phase203():
+  """the digest of test_kill_is_the_build_before (message and controller state, written by 49635d9d2f) is that of the build
+  before Phase 203 (within 2 s of a press the message gain goes to 0 while the bus angle stands a degree or more beyond the
+  wheel, and the step keeps four values of its own on the controller): held off on that test. Also held off on
+  test_the_state_after_a_passive_frame_a_rejected_echo_and_with_no_governor (it pins the attributes this phase adds to a
+  controller: the step's own four are there too once it has run) and on
+  test_panda_contract_and_strict_frames_with_the_limit (the builds with and without both angle steps frame by frame on
+  strict frames: Phase 203 reads the angle sent, which is not the same angle in the two builds - the one can be at 0 on
+  a frame where the other keeps its own gain, each at most its own message without Phase 203, which is what that test
+  compares). Its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.fixture
 def limit():
   saved = [getattr(P, k) for k in SWITCHES]
   P.POST_STEP_BEYOND_LIMIT, P.POST_STEP_BEYOND_MARGIN, P.POST_STEP_BEYOND_MIN, P.POST_STEP_BEYOND_RISE_FRAMES = True, 2, 1, 50
@@ -749,6 +766,7 @@ def test_the_lead_shrinks_with_the_window_and_comes_back_one_step_after_the_fram
   assert [r[4] for r in rows] == [r[4] for r in off] == [r[4] for r in low] and off[-1][6] >= 2
 
 
+@pytest.mark.usefixtures("_before_phase203")
 def test_the_state_after_a_passive_frame_a_rejected_echo_and_with_no_governor(limit):
   A = _lead(_d(60.0))
   assert A == 2
@@ -885,6 +903,7 @@ def test_at_a_speed_where_the_lead_changes_speed_noise_does_not_toggle_it(limit,
 
 
 # ====================================================================== the panda and rule 1, as shipped
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("case", ["gen45", "gen49", "env50step", "env60step", "env60ramp", "env90step", "env120speed", "env140ramp"])
 def test_panda_contract_and_strict_frames_with_the_limit(panda, limit, case):   # noqa: F811
   """Phase 183's oracle with everything as shipped: every frame goes to the real panda code in a closed loop, none is
@@ -945,6 +964,7 @@ def _digest(on):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase202", "before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_build_before(limit):
   assert _digest(False) == KILL_DIGEST

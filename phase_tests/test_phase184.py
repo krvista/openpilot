@@ -32,6 +32,19 @@ KILL = dict(POST_STEP_CUT_RISE=0.0)
 Q = 3   # values.py POST_STEP_CUT_QUIET_FRAMES (shipped): the lift acts from the 3rd frame without a hand
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digest of test_kill_is_the_road_build and the frame by frame comparison of the fuzz test with the base build are those
+  of the build before Phase 203 (within 2 s of a press the message gain goes to 0 while the chain's angle and the angle
+  sent stand a degree or more beyond the wheel; the angle sent is not the same in the two builds the fuzz test compares, so
+  the base build can be at 0 where the other keeps its own gain): held off on these tests, its own tests are in
+  test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 @contextlib.contextmanager
 def cfg(**kw):
   keep = {k: getattr(P, k, None) for k in kw}
@@ -181,6 +194,7 @@ def test_constants():
   assert ccmod._P184_PCR == frozenset(('pcr_last', 'pcr_lifted', 'pcr_quiet'))
 
 
+@pytest.mark.usefixtures("_before_phase203")
 def test_kill_is_the_road_build():
   with cfg(**KILL):
     assert _trace() == BASE_DIGEST
@@ -348,6 +362,7 @@ def test_the_step_gets_the_chain_hand_inputs(monkeypatch):
   assert all(t == pytest.approx(abs(tq[k])) for k, (_, _, t) in enumerate(seen))   # raw torque, not a compensated one
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6])
 def test_fuzz_hand_frames_carry_the_base_message(seed):
   """fuzz with spikes and presses (odd seeds dry, even seeds rain): every hand frame (so every strict frame) carries the

@@ -1109,6 +1109,105 @@ class CarControllerParams:
   POST_STEP_ON_WHEEL         = True
   POST_STEP_ON_WHEEL_CATCHUP = False
   POST_STEP_ON_WHEEL_DEG     = 1e-4
+  # Phase 203: no pull away from the request under a hand. Drive f4 of 12-22, 648.2 - 649.1 s of the archive (49 km/h):
+  # the driver swerved and unwound the wheel at 40 - 90 deg/s. The anchor hold ended by its torque-only test at the torque
+  # zero crossing of the reversal, the internal request was left at +17.7 deg, the wheel-outrun passive ended 13 frames
+  # later and the governor headed for that stale value at its full rate: the bus angle went +8.0 -> +14.2 deg while the
+  # wheel went +7.8 -> -1.1 and the upper request stood at -13 .. -16, the gain re-ramped 0.012 / frame to 0.156 - gain x
+  # (bus - wheel) reached 2.36 deg AGAINST the driver's motion and against the car's own request; then, under the press,
+  # the request was anchored on the wheel while the bus angle needed 60 frames to come back to it (press-floor gain x
+  # 16 deg).
+  # The last step on the message (carcontroller.py _pull_away_cut), on the GAIN only. Two conditions, both needed:
+  #  - armed: the EPS press flag or driver_pressed, or a wheel-outrun passive frame, on this frame or within the last
+  #    PULL_AWAY_CUT_ARM_FRAMES frames (raw torque alone - a road shock with no press in that time - never arms it);
+  #  - a hand frame of the chain's own test (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM: every strict
+  #    frame) on this frame or within the last PULL_AWAY_CUT_BRIDGE_FRAMES frames. The bridge carries the step over the
+  #    torque zero crossing of a reversal: in that event the flags are off for 34 frames and the raw torque is under
+  #    FAST_RETURN_NM for 11 and for 8 frames in a row while it changes sign.
+  # Not in rain: while the rain weight is up (RAIN_CLIMB_MIN_W or more) or the Phase 133 limit is on, no cut starts and
+  # the message is the chain's. On a wet road every frame's rise of the gain stays within the rain rise cap (Phase 133),
+  # and that cap is the rate the chain's own gain climbs at - so a cap of this step, once under the chain's gain, never
+  # catches up with it after a let-go: drive e4, 2275.0 s (49 km/h, rain), 49 frames under the chain's gain with nobody
+  # on the wheel and the bus angle on the request's side, 0.372 deg s of pull toward the request taken away. The pull
+  # away from the request under a hand is therefore NOT removed on a wet road (as before this phase).
+  # On a dry road the gain is 0 on a frame where the chain's own bus angle (before the avoidance share and the pre-turn
+  # removal) AND the angle sent both stand PULL_AWAY_CUT_DEG_C x 0.1 deg or more from the wheel, on one side of it, in both angle
+  # frames (0.1 deg counts), and (A) the upper request is PULL_AWAY_CUT_DEG_C counts or more on the other side of the
+  # wheel in both frames, or (B) the request is anchored on the wheel (heavy_grip_anchor and its hold).
+  # A hand frame by the raw torque alone is not proof of a hand: a freed wheel's column torque can ring at that size (the
+  # capacitive sensor read hands-off with 127 / -355 / 196 Nm within 20 frames at 1004.8 s of that drive). So test (B) in
+  # the anchor's hold, without a press flag on the frame, does not cut where the upper request is on the bus angle's side
+  # of the wheel in a frame (a let-go in a bend, the freed wheel running away from an angle that pulls it toward the
+  # request: drive bb, 697 s, 38 km/h, where half of that pull was lost for 0.16 s). "A hand" here is therefore: a press
+  # flag, or raw torque at FAST_RETURN_NM or more, within the bridge - not a proof that somebody holds the wheel.
+  # The way back after a cut is one rule on the quantity the wheel feels, gain x D (D: the larger of |angle sent - wheel|
+  # over the two angle frames, in 0.1 deg counts, 1 at least), with no test of a hand, a flag or the side the angle is on
+  # - none of those signals can tell a hand from a ringing freed wheel, and every boundary between "at once" and "capped"
+  # was a place where the gain jumped with the bus angle far from the wheel (the controller on prescribed wheels: gain 0
+  # -> 0.324 past the bridge with the angle 5.2 deg beyond the wheel away from the request, 1.6 gain x deg in a frame and
+  # 0 again two frames later; 1.4 - 1.7 gain x deg at each edge of a flickering press flag). The step keeps a cap on the
+  # message gain; each frame the cap rises by the largest step on the 0.004 grid that
+  #  - adds PULL_AWAY_CUT_FORCE_STEP_C to gain x D at most (step x D), and
+  #  - is PULL_AWAY_CUT_GAIN_STEP at most (the chain's own rate at a let-go handover, MATCH_HANDOVER_RATE);
+  # never above the chain's gain. One floor under that step, the chain's own 37a rise cap of the speed - only on a frame
+  # where the angle sent pulls toward the request (the upper request on the angle's side of the wheel in both angle
+  # frames, the angle sent less than PULL_AWAY_CUT_DEG_C counts beyond the request, and the frame not one of test (A) /
+  # (B)'s geometry): a wheel let go is pulled back as fast as without the step. On every other frame the floor is one 0.004 step: with the rise cap as the floor there, a cut that ended with
+  # the bus angle still far beyond the wheel (the arming or the bridge ran out, the wheel came within a degree of the
+  # request or passed it) gave 0.04 x 15 .. 19 deg = 0.6 - 0.9 gain x deg a frame away from the request under a hand (a prescribed
+  # wheel at 50 and 60 km/h); now 0.2 there. Rain beginning while a cap is in force: nothing is cut any more and the way
+  # back that is on rises by the rain rise cap at most, to the chain's gain. With the angle sent near the wheel the
+  # chain's gain is back within a few frames (1188.9 s of
+  # that drive: 0.120 a frame, five frames under the chain's 0.476 .. 0.604); with it far from the wheel the gain comes
+  # back gradually, toward the request or away from it, inside the bridge or past it. Past the bridge nothing is cut any
+  # more (no hand frame for more than PULL_AWAY_CUT_BRIDGE_FRAMES): only a way back that is on goes on.
+  # The force step counts what the gain's rise adds, not what the angle's own motion adds at the gain already sent (that
+  # gain is not above the chain's, so the build without the step makes at least that rise on the same frame): with the
+  # motion counted, a bus angle running ahead of a freed wheel toward the request held the gain at the rise cap for 12
+  # frames at 1188.9 s.
+  # PULL_AWAY_CUT_FORCE_STEP_C = 2 (0.2 gain x deg a frame), chosen from 0.5 / 1 / 2 by replay and by let-goes on a
+  # prescribed wheel: with 2 a wheel held 10 deg tighter than the request and let go at 100 km/h with its torque ringing
+  # has the chain's gain again 4 frames after the last cut frame, before it passes the request - 0.000 and 0.001 of 1.1 and
+  # 1.5 gain x deg x s of pull toward the request taken away (with 1: 0.03 and 0.30; with 0.5: 0.37 and 0.74; these
+  # three before the gain step was added). The same let-go at 40 km/h: 0.06 of 1.07.
+  # NOT covered: a reversal whose torque stays under FAST_RETURN_NM with no flag for more than the bridge (434.3 - 434.7 s
+  # of that drive, 79 km/h: 36 frames, gain x (bus - wheel) 1.44 deg, 0.34 deg s, sent as without the step - a cut held
+  # past the bridge would also put the gain to 0 for 11 - 27 frames with nobody on a wheel let go from a tighter hold at
+  # 100 - 120 km/h, and what the freed wheel does without the trailing bus angle is not measured). A hand frame only
+  # every N frames (N of 22 or more) gives 0 for 21 frames, then N - 21 frames of the way back and 0 again at the next
+  # hand frame: a ripple. Each of those frames adds one force step at most through the gain's rise, so with N of 22 or
+  # 23 the ripple is two force steps at most (0.4 gain x deg, plus the angle's own motion). With a longer period it is
+  # NOT bounded by that: the gain climbs on for N - 21 frames, up to the chain's gain (on prescribed wheels with N of 26
+  # - 40, at 80 and 120 km/h, the drop at the next hand frame was 0.8 - 3.8 gain x deg, the chain's own level).
+  # The bound of the way back: the gain's rise adds PULL_AWAY_CUT_FORCE_STEP_C to gain x D at most, counted in the 0.1
+  # deg counts of the angle sent and the two sensors as the controller has them (in logged sensor values: 0.2 gain x deg
+  # plus rounding, up to 0.006). Above that only: toward the request by the chain's own rise cap (0.04 a frame up to 60
+  # km/h) with the angle sent more than 5 deg from the wheel - what the build without the step does on every re-ramp;
+  # and by the one grid step with the angle more than 50 deg from the wheel. The gain's own rise on the way back is up
+  # to PULL_AWAY_CUT_GAIN_STEP a frame, above the 37a rise cap.
+  # The bus angle and every state of the chain are untouched, so neither the gain nor gain x |bus - wheel| is above the
+  # message without it on any frame. The avoidance share and the pre-turn removal standing beyond the wheel on their
+  # own are never cut (the chain's own angle must be there too), a let-go in a curve with the bus angle on the
+  # request's side of the wheel (that drive, 977 s) is sent as before, and so is a bus angle beyond the wheel with the
+  # request less than a degree across it (that drive, 248.40 s: 0.4 deg across, the chain's gain 1.000).
+  # Replay of two drives through the controller, switch on against off (the bus angle differs on 0 frames, the gain is
+  # above on 0): f4 - gain lower on 974 of 67237 active frames (891 at 0, 83 on the way back; 394 with a press flag, 375
+  # with raw torque >= 120 Nm only, 205 inside the bridge with no hand on that frame, 0 past it); the 648 s event's gain
+  # x degrees against the driver: peak 2.36 -> 0.06, integral 0.654 -> 0.001 deg s; gain x degrees toward the request
+  # taken away on frames without a press flag 0.011 deg s. f1 of 12-22 - 278 of 83017 (234 at 0, 44; 113 / 116 / 49 /
+  # 0), 0.029 deg s. On the frames of the way back the gain's rise adds 0.20 gain x deg at most on f4 and on f1 (f1
+  # 471.2 s, the bus angle 5 deg from the wheel and beyond a request 0.4 deg from it: the force step, no longer the
+  # rise cap's 0.04 x 5.4 deg), the gain rises by 0.120 at most; gain x D with the angle's motion rises by 0.38 at most
+  # (1188.9 s, where the build without the step rises by 0.33) and 0.25; the build without the step makes one-frame
+  # rises up to 1.30 and 1.46 on these drives. Neither drive has a frame in rain.
+  # Log: carStateSP.mdpsZeroFlags bit 4.
+  # Kill: PULL_AWAY_CUT = False (= the message and controller state without this phase).
+  PULL_AWAY_CUT            = True
+  PULL_AWAY_CUT_DEG_C      = 10     # 0.1 deg steps both angles stand from the wheel, and the request across it in (A) (both angle frames)
+  PULL_AWAY_CUT_ARM_FRAMES = 200    # frames after the last press frame / wheel-outrun passive frame the step stays armed (2 s)
+  PULL_AWAY_CUT_BRIDGE_FRAMES = 20  # frames after the last hand frame (EPS flag, driver_pressed, raw >= FAST_RETURN_NM) a hand counts as there
+  PULL_AWAY_CUT_FORCE_STEP_C = 2.0  # the way back: what the gain's rise may add a frame to gain x (0.1 deg steps the angle sent stands from the wheel)
+  PULL_AWAY_CUT_GAIN_STEP  = 0.12   # the way back: the gain itself may rise by this a frame (MATCH_HANDOVER_RATE)
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0
   MDPS_ZERO_FAST_MAX_TQ = 120.0

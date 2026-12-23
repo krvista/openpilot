@@ -204,6 +204,20 @@ def _kill_trace():
   return h.hexdigest()
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digest of test_kill_is_the_build_before and the strict-frame comparison of test_fuzz_strict_frames (the builds with and
+  without the trend catch-up step) are those of the build before Phase 203 (within 2 s of a press the message gain goes to 0
+  while the chain's angle and the angle sent stand a degree or more beyond the wheel; the angle is not the same in the two
+  builds of the fuzz test, so the build without the step can be at 0 where the other keeps its own gain): held off on
+  these tests, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_build_before(monkeypatch):
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build; its state ay_* left out)
@@ -524,6 +538,7 @@ def test_step_and_zero_offset_shift_together():
     assert (g < 0.46 and g * abs(bus - 11.3) <= 0.5 * abs(10.3 - 11.3) + 1e-9 and cc.cc_lag) if cut else (g == 0.46 and not cc.cc_lag)
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("group", range(8))
 def test_fuzz_strict_frames(group):
   """40 seeds of the Phase 155 fuzz (speed 25-110 km/h, sine request, independent wheel, torque blocks 40-400 Nm,

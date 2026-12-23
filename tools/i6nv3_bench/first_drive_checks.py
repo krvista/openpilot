@@ -100,7 +100,8 @@ car-side steps) and the Phase 205 tables. Post-drive only, on route_extract arch
       c hands-off gain cuts: the message gain falling 0.25 or more within 3 rows after a quiet half second (strict: torque
         under 60; relaxed: under 90 less the last 3 rows), with the cause from the stage gains and cause flags of a v24
         archive (sp_gain_own / shift / last / sent, sp_gain_why; a fall to the gain sent with bit 15 is the count-form
-        freeze of Phase 204), else only which post-steps marked a hand frame.
+        freeze of Phase 204, one on a row with mz_flags bit 4 the pull-away cut of Phase 203), else only which
+        post-steps marked a hand frame.
       d releases: per release the wheel's run from the request, the passive rows (wheel-outrun passive), the time until
         the bus and the wheel are back, and the smallest lane margin of the next 2.5 s by camera and by model.
       e crest-aware lane margins: where the pitch changes by more than 0.6 deg over 1 s (the model reads the lane narrow
@@ -945,6 +946,7 @@ def print_lane(name, s):
 
 # ------------------------------------------------------------------ Phases 182-184: the car-side steps of build 43eaf6ff56
 MZF_HAND, MZF_PRETURN, MZF_AVOID = 1 << 1, 1 << 2, 1 << 3   # carcontroller.py (carStateSP.mdpsZeroFlags, column mz_flags)
+MZF_PULL = 1 << 4                           # ... Phase 203: the pull-away cut lowered the message gain on this step
 FLAG_LAG = 2                                # a carStateSP column's row k holds the controller after the step of row k - 2
 STEER_FLAG_LANE_AVOID = 1 << 15             # controlsd.py: the Phase 83 release acts (sf_ctl)
 P182_OFF = 'off:CORNER_PRETURN_OFF_WIRE=False;LANE_AVOID_RELEASE_OFF_WIRE=False;POST_STEP_CUT_RISE=0.0'   # = 6629c4257b
@@ -1859,6 +1861,10 @@ GC_NAMES = ('last step: across a wheel sensor', "last step: on a sensor's count"
             'taper tail', 'Phase 172 passive', 'Phase 176 lift', 'count-form freeze')   # carStateSP.gainCauseFlags, bit 0 first
 GC_HOLD_COUNTS = 1 << 15                    # carcontroller.py (Phase 204): the count-form freeze's cap lowered the gain sent
 COUNT_FREEZE_STAGE = 'the count-form freeze'   # ... the name of a fall from 'last' to 'sent' on a row with that bit
+# Phase 203: the pull-away cut runs after the two last steps and before that cap, and the cause word has no free bit: its
+# bit is MZF_PULL in mz_flags. A fall from 'last' to 'sent' on a row with it (and without the cap's bit: with both the
+# gain sent is the cap) is named as that step, and the mark is added to the flags printed.
+PULL_STAGE, PULL_NAME = 'the pull-away cut', 'pull-away cut'
 REL_NM, REL_QUIET_NM, REL_KPH = 250.0, 100.0, 30.0   # a release: the hand (EPS flag or this torque) ends, 40 quiet rows follow
 REL_AT_DEG = 1.5                            # ... 'at the request' before it: the wheel within this of the request 0.1 s before
 CREST_DEG = 0.6                             # pitch change over 1 s beyond this: a crest (-) or a sag (+)
@@ -2034,7 +2040,8 @@ def handsoff_cuts(d, P=None):
   rows until the gain is back within 0.02, the largest |torque| of the fall, the hands-on label before (a column only),
   the time to a press flag within 1 s (a cut with one is the start of a grab), and the cause: from the stage gains and cause flags of a v24 archive where it has them (the stage of the chain
   where the gain fell most, 0.02 or more under the one before, and the flags set during the fall; a fall to the gain sent on a row with the count-form freeze's bit is named
-  as that freeze, Phase 204, not as the two last steps), else only the marks of the step flags (mz_flags: which post-steps saw a hand
+  as that freeze, Phase 204, not as the two last steps; one on a row with the pull-away cut's mark, mz_flags bit 4 of
+  Phase 203, and without the freeze's bit as that cut - with both the gain sent is the freeze's cap), else only the marks of the step flags (mz_flags: which post-steps saw a hand
   frame during the fall - a mark, not proof of which law cut the most)."""
   P = P or _p205(d)
   act, tq, press, v, n = P['act'], np.abs(P['tq']), P['press'], P['v'], P['n']
@@ -2068,14 +2075,20 @@ def handsoff_cuts(d, P=None):
         if prev - stage[k][at] > most:
           # (Phase 204: the count-form freeze's cap is the last min, after the two last steps - with its bit on this row
           # the gain sent is that cap, so the fall to 'sent' is the freeze's and not those steps')
-          first, most = COUNT_FREEZE_STAGE if (k == 'sent' and int(why[at]) & GC_HOLD_COUNTS) else nm, prev - stage[k][at]
+          # (Phase 203: the pull-away cut stands between those steps and that cap - with its mark on this row and
+          # without the cap's bit the gain sent is that step's)
+          first, most = (nm if k != 'sent' else COUNT_FREEZE_STAGE if int(why[at]) & GC_HOLD_COUNTS else
+                         PULL_STAGE if int(F[at]) & MZF_PULL else nm), prev - stage[k][at]
         prev = stage[k][at]
       bits = int(np.bitwise_or.reduce(why[o:at + 1]))
-      cause = (first or 'no stage under the one before') + ' [' + ', '.join(gc_names(bits)) + ']'
+      pull = [PULL_NAME] if int(np.bitwise_or.reduce(F[o:at + 1])) & MZF_PULL else []
+      cause = (first or 'no stage under the one before') + ' [' + ', '.join(gc_names(bits) + pull) + ']'
     else:
       bits = int(np.bitwise_or.reduce(F[o:at + 1]))
       cause = ('steps 182 / 183 marked' if bits & MZF_HAND and bits & (MZF_PRETURN | MZF_AVOID) else
                'shift or catch-up step marked' if bits & MZF_HAND else 'no step marked (before the post-steps)')
+      if bits & MZF_PULL:                                        # (Phase 203: after the post-steps)
+        cause = 'pull-away cut marked' if not bits & MZF_HAND else cause + ', pull-away cut marked'
     ev.append(dict(i=int(o), t=float(P['t'][o]), v=float(v[o]), g0=float(g0), low=float(lo), rows=int(j - o), tq=float(tq[o:at + 1].max()),
                    strict=bool((tq[pre] < CUT_NM[0]).all()), hod=int(P['hod'][max(0, o - 1)]), cause=cause,
                    flag_s=float(np.argmax(press[o:o + 100])) / 100.0 if press[o:o + 100].any() else math.nan))

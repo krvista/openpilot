@@ -20,6 +20,19 @@ P158_MZ_DIGEST = "d09b3f9c70204a9bb53e506404142caca1e8419eb0dea9202ef8c62f9c8c75
 N = P.MDPS_ZERO_COMP_HAND_DEBOUNCE
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digest and the frame by frame comparisons with another build in the tests marked with it are those of the build before
+  Phase 203 (within 2 s of a press the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel; the angle is not the same in the two builds such a test compares, so the one can be at 0 where the
+  other keeps its own gain - each is at most its own message without Phase 203): held off on these tests, its own tests are
+  in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 def src(rel):
   with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
     return f.read()
@@ -58,6 +71,7 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_digest(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -104,6 +118,7 @@ def test_debounce_counting():
 
 @pytest.mark.parametrize("b,cmd,wheel,tq", [(0.8, 3.0, 1.0, -300.0), (0.8, 1.0, 3.0, 300.0), (-0.6, 2.0, 0.0, -260.0),
                                             (1.2, -2.0, 0.5, 400.0), (0.8, 3.0, 2.95, -300.0), (1.0, 3.0, 1.0, -500.0)])
+@pytest.mark.usefixtures("_before_phase203")
 def test_strict_instant_identical_to_phase156(b, cmd, wheel, tq):
   """a strict hand (>= FAST_RETURN_NM steady; 350+: driver_pressed / EPS flag after its own debounce) from its first
   frame: the whole trace (bus, gain, shift) is Phase 156's - the 60-119 frames of the ramp down follow >= N raw frames"""
@@ -135,6 +150,7 @@ def test_eps_press_instant(tqv):
       assert new[k][2] * abs(new[k][1] - W) <= ref[k][2] * abs(ref[k][1] - W) + 1e-6, (k, W)
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
 def test_fuzz_strict_and_counted_hand_frames(seed):
   """fuzz: strict frames (>= 120 Nm) and raw frames at or after the N-th consecutive one keep Phase 156's guarantee

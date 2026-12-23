@@ -41,6 +41,19 @@ def _before_phase201_add(request):
 
 
 @pytest.fixture
+def _before_phase203():
+  """test_rule_1_with_all_three compares the builds with and without the three switches frame by frame on strict frames. Phase
+  203 (within 2 s of a press the message gain goes to 0 while the chain's angle and the angle sent stand a degree or more
+  beyond the wheel) reads the angle sent, which is not the same angle in the two builds: the build without the switches can
+  be at 0 on a frame where the other keeps its own gain. Each is at most its own message without Phase 203, which is what
+  the test compares: held off on it, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.fixture
 def whole_share():
   """the wheel of these scenes does not follow the share: the share whole on the bus, without Phase 190's play and its limit
   against the wheel (with them there is nothing left to cut: test_a_light_hand_finds_no_cut_as_shipped, test_phase190.py)"""
@@ -150,6 +163,7 @@ def _fuzz(seed, n=2500):
   return sc, wh
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", range(1, 13))
 def test_rule_1_with_all_three(seed):
   """every strict frame: gain and gain x |bus - wheel| (both angle frames) not above the build with the three switches

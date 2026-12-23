@@ -63,6 +63,19 @@ def _before_phase201_env(request):
 
 
 @pytest.fixture
+def _before_phase203():
+  """the tests marked with it compare the builds with and without the avoidance add frame by frame on strict frames. Phase 203
+  (within 2 s of a press the message gain goes to 0 while the chain's angle and the angle sent stand a degree or more beyond
+  the wheel) reads the angle sent, which is not the same angle in the two builds: the build without the add can be at 0 on a
+  frame where the build with it keeps its own gain. Each is at most its own message without Phase 203, which is what these
+  tests compare: held off on them, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.fixture
 def sw():
   names = ("LANE_AVOID_RELEASE", "LANE_AVOID_WITHHELD", "LANE_AVOID_WITHHELD_CURVE", "LANE_INNER_SHARE", "LANE_CENTER_KI", "LANE_FIT_GAIN")
   saved = {k: getattr(cd, k) for k in names}
@@ -547,6 +560,7 @@ def _fuzz_inputs(seed, n):
           for i in range(n)]
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [183, 1830, 18300])
 def test_strict_frames_never_above_the_build_without_the_switch(sw, seed):
   X = _fuzz_inputs(seed, 9000)
@@ -612,6 +626,7 @@ def _invariants():
   return ti
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("pre_turn", [False, True], ids=["alone", "shipped"])
 @pytest.mark.usefixtures("_before_phase201_env")
 @pytest.mark.parametrize("case", ["gen45", "gen47", "gen49", "gen51", "env90step", "env120speed", "env140ramp"])

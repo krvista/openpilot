@@ -235,6 +235,9 @@ _P204_HCC = frozenset(('hcc_st', 'hcc_last', 'hcc_cap', 'hcc_bound'))
 _HCC_REST = (0, False, 0, None, 0, None, 0, None, 0, None, 0.0, False)
 # Phase 205: the gain telemetry (log only, written at the end of the controller's own step; a clone never writes it).
 _P205_LOG = frozenset(('gain_log',))
+# Phase 203: the pull-away cut's own state (values.py PULL_AWAY_CUT; the last step on the message gain, nothing reads it,
+# a clone never runs it). Not in __init__: the step sets it on its first frame, so with the kill the controller has none.
+_P203_PAC = frozenset(('pac_age', 'pac_hand', 'pac_cap', 'pac_cut'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 # Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
 # them - the normal path): the rain wire filter's chain of the angle really sent and the Phase 133 limit's own state. No
@@ -265,6 +268,7 @@ MZF_HAND      = 1 << 1   # Phase 155: a hand cut the shift back toward the wheel
 #                          also when the pre-turn removal lowered it: a window-bound hand frame and its climb back)
 MZF_PRETURN   = 1 << 2   # Phase 182: the last step moved the bus angle this frame (the corner pre-turn add taken off it)
 MZF_AVOID     = 1 << 3   # Phase 183: the bus angle carries the avoidance release's withheld share this frame
+MZF_PULL      = 1 << 4   # Phase 203 (log only): the pull-away cut lowered the message gain this frame (to 0, or its climb back)
 # Phase 198 (log only; card.py -> carStateSP.laneShareBusFlags, CarController.la_why): why the lane share on the bus
 # (la_q) is not the one requested this frame
 LSB_HELD      = 1 << 0   # a held hand (the weight falls / is 0)
@@ -2894,9 +2898,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     where the trend catch-up step lowered the message gain under a hand (cc_lag; never set with its kill). Phase 182:
     MZF_PRETURN while that step moves the bus angle (pto_c), MZF_HAND also where it lowered the message gain (pto_lag: a
     window-bound hand frame and its climb back; with it off the avoidance add's own cut, la_gain_cap). Phase 183: MZF_AVOID
-    while the add is on the bus (la_q). None is set with its kill."""
+    while the add is on the bus (la_q). Phase 203: MZF_PULL where the pull-away cut lowered the message gain (pac_cut).
+    None is set with its kill."""
     return ((MZF_ACTIVE if self.mzc_active else 0) | (MZF_HAND if (self.mzc_hand or self.mzc_lag or self.cc_lag or self.pto_lag or self.la_gain_cap is not None) else 0)
-            | (MZF_PRETURN if self.pto_c else 0) | (MZF_AVOID if self.la_q else 0))
+            | (MZF_PRETURN if self.pto_c else 0) | (MZF_AVOID if self.la_q else 0)
+            | (MZF_PULL if getattr(self, 'pac_cut', False) else 0))
 
   def _p138_release(self, sh, lat_on: bool) -> None:
     """Phase 145: drop the p138 clone before it converged (time cap or a failed run). On a lateral-off frame the
@@ -2928,6 +2934,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if k in _P201_LA:    # Phase 201: the add's held lead (a clone never runs it)
         continue
       if k in _P184_PCR:   # Phase 184: the climb-back lift's own state (a clone never runs it)
+        continue
+      if k in _P203_PAC:   # Phase 203: the pull-away cut's own state (a clone never runs it)
         continue
       if k in _P204_HCC:   # Phase 204: the count-form freeze instance (a clone never runs the freeze)
         continue
@@ -3159,6 +3167,129 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.pto_lag = gain < gain_tx - 1e-9
     self.pto_c, self.pto_bus_last_c = n_c - b_c, n_c
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
+
+  def _pull_away_cut(self, gain_tx, bus_tx: float, b0: float, req: float, wheel: float, s2, anchored: bool, grip: bool,
+                     hand: bool, active: bool, v_ego: float):
+    """Phase 203 (values.py PULL_AWAY_CUT): no pull away from the request under a hand - the last step on the message,
+    after Phase 182's, on the message gain only. The bus angle and every state of the chain are untouched (it writes
+    pac_age, pac_hand, pac_cap and pac_cut, which nothing of the chain reads: pac_cut is the log bit MZF_PULL), so with
+    it the gain and gain x |bus - wheel| are never above the message without it, on any frame.
+    Armed: the EPS press flag or driver_pressed (grip), or a wheel-outrun passive frame, on this frame or within the last
+    PULL_AWAY_CUT_ARM_FRAMES frames. Raw torque alone does not arm it (a road shock with no press in that time: the
+    message as is).
+    Hand: a hand frame of the chain's own test (hand: the EPS press flag, driver_pressed or raw |torque| >=
+    FAST_RETURN_NM - every strict frame) on this frame or within the last PULL_AWAY_CUT_BRIDGE_FRAMES frames (the bridge
+    carries the step over the torque zero crossing of a reversal). A hand frame by the raw torque alone is not proof of
+    a hand (a freed wheel's column torque can ring at that size): see test (B) in the hold, and the way back below.
+    Not in rain: while the rain weight is up (rain_w at RAIN_CLIMB_MIN_W or more) or the Phase 133 limit is on
+    (rain_lim_rate), no cut starts - the message is the chain's. On a wet road the gain may rise only by the rain rise
+    cap, which is the rate the chain's own gain climbs at: a cap of this step could never catch up with it after a
+    let-go (a drive in rain, 49 km/h: 49 frames under the chain's gain with nobody on the wheel and the angle on the
+    request's side).
+    While armed AND with a hand, on an active frame of a dry road, the gain is 0 where the angle sent (bus_tx) AND the chain's own
+    angle before the avoidance add and the pre-turn removal (b0) both stand PULL_AWAY_CUT_DEG_C x 0.1 deg or more from
+    the wheel, on the same side, in BOTH angle frames (steeringAngleDeg and STEERING_ANGLE_2, compared as 0.1 deg counts:
+    the sensors arrive as count x 0.1, the angles as count / 10.0), and
+      (A) the upper request (CarControl's angle, as a 0.1 deg count) is PULL_AWAY_CUT_DEG_C counts or more on the other
+          side of the wheel in both frames: the message pulls the wheel away from the request (a stale internal request
+          after a fast reversal by the driver), or
+      (B) the request is anchored on the wheel (heavy_grip_anchor, its hold included): the target is the wheel itself,
+          the distance is only the governor's lag behind a wheel the hand moves faster. Under a press (grip) wherever
+          the upper request is; in the hold after it (no press on the frame) not where the upper request is on the bus
+          angle's side of the wheel in a frame - a let-go, the freed wheel running away from an angle that pulls it
+          toward the request.
+    b0 is in both tests so that the two last angle steps alone never start a cut: an avoidance share or a pre-turn removal
+    standing beyond the wheel on a chain angle that is not there itself is sent as is. Without STEERING_ANGLE_2 the one
+    frame there is decides.
+    The way back after such a frame is one rule, with no test of a hand, of the flags or of the side the angle is on:
+    the step keeps a cap on the message gain and lets it rise by a limit on what the wheel feels, gain x D, where D is
+    the larger of |angle sent - wheel| over the two angle frames in 0.1 deg counts, 1 count at least. Each frame the cap
+    rises by the largest step on the 0.004 grid for which that step x D is at most PULL_AWAY_CUT_FORCE_STEP_C (gain x
+    counts: what the step itself adds to gain x D in a frame) and which is at most PULL_AWAY_CUT_GAIN_STEP (the chain's
+    rate at a let-go handover); never above the chain's gain. One floor under that step, the chain's own rise cap of
+    this speed (37a: ACIGAIN_RATE_UP_CAP_V over ACIGAIN_RATE_UP_CAP_SPEEDS_KPH), only where the angle sent pulls toward
+    the request: the upper request on the angle's side of the wheel in both angle frames, the angle sent less than
+    PULL_AWAY_CUT_DEG_C counts beyond the request, and the frame not one of the geometry of test (A) or (B) - there a
+    wheel let go is pulled back as fast as without the step. On every other frame the floor is one 0.004 step (the way
+    back always ends): where the cut ended only because the arming or the bridge ran out with the geometry of the test
+    still there, where the request is on the wheel or less than PULL_AWAY_CUT_DEG_C across it, where the angle sent
+    stands a degree or more beyond the request (the governor heading for a stale internal request), where there is no
+    request. (The rise cap as a floor on those frames gave 0.6 - 0.9
+    gain x deg a frame with the angle 15 - 19 deg from the wheel away from the request, on a prescribed wheel at 50 and
+    60 km/h.) So on a frame of the way back the gain's rise adds PULL_AWAY_CUT_FORCE_STEP_C to gain x D at most - with
+    the angle more than 50 deg from the wheel the one grid step, and toward the request what the chain's own rise cap
+    gives on that frame - plus what the angle's own motion gives at the gain sent the frame before, which is not above
+    the chain's. With the angle sent near the wheel the chain's gain is back within a few frames; with it far from the
+    wheel the gain comes back gradually, press or no press, inside the bridge or past it. The cap ends where the gain
+    reaches the chain's gain, and on a passive frame (the chain restarts its own gain there). Past the bridge nothing
+    is cut any more: only a way back that is still on goes on. Rain beginning while a cap is in force: nothing is cut
+    any more, and the way back that is on rises by the rain rise cap at most (the 37a cap blended to the rain table by
+    rain_w, no faster than the Phase 133 rate: no frame's rise is above the wet road's own limit) until it reaches the
+    chain's gain. Rain ending: the step acts again. A gain that is no number is passed as it is.
+    The Phase 145 clones do not run it. Returns the message gain and the bus angle as it was given (bus_tx itself): the
+    pair the two steps before it return."""
+    P = CarControllerParams
+    if not P.PULL_AWAY_CUT or self.p145_kind is not None:
+      return gain_tx, bus_tx          # (nothing written: with the kill the controller has no state of this step at all)
+    # (frames since the last arming frame / the last hand frame, each held at the first value past its window: a
+    # controller that was armed long ago and one that never was carry the same state)
+    idle, gone = int(P.PULL_AWAY_CUT_ARM_FRAMES) + 1, int(P.PULL_AWAY_CUT_BRIDGE_FRAMES) + 1
+    age = 0 if (grip or self.wheel_outrun_passive) else min(getattr(self, 'pac_age', idle) + 1, idle)
+    away = 0 if (grip or hand) else min(getattr(self, 'pac_hand', gone) + 1, gone)
+    cap = getattr(self, 'pac_cap', None)
+    self.pac_age, self.pac_hand, self.pac_cap, self.pac_cut = age, away, None, False
+    nohand = away >= gone             # (no hand frame for more than the bridge)
+    # (rain: the rain weight up, or the Phase 133 limit on - the step starts no cut there)
+    wet = self.rain_w >= P.RAIN_CLIMB_MIN_W or getattr(self, 'rain_lim_rate', None) is not None
+    if (not active or gain_tx is None or not math.isfinite(gain_tx)
+        or (cap is None and (wet or nohand or age >= idle))
+        or not (math.isfinite(bus_tx) and math.isfinite(b0) and math.isfinite(wheel))):
+      return gain_tx, bus_tx          # (a passive frame, or nothing to cut and no way back on: the chain's message)
+    gain = gain_tx
+    geo = False                       # (the pull-away geometry of this frame: test (A) or (B), whatever the arming and the hand)
+    th = int(P.PULL_AWAY_CUT_DEG_C)
+    n_c, b_c, w_c = int(round(bus_tx * 10.0)), int(round(b0 * 10.0)), int(round(wheel * 10.0))
+    s_c = int(round(s2 * 10.0)) if (s2 is not None and math.isfinite(s2)) else w_c
+    r_c = int(round(req * 10.0)) if math.isfinite(req) else None
+    d1, d2, e1, e2 = n_c - w_c, n_c - s_c, b_c - w_c, b_c - s_c
+    if d1 * d2 > 0 and d1 * e1 > 0 and d2 * e2 > 0 and min(abs(d1), abs(d2), abs(e1), abs(e2)) >= th:
+      # both angles th steps or more from the wheel, on one side of it, in both frames
+      sd = 1 if d1 > 0 else -1
+      if anchored:
+        if grip:
+          geo = True
+        elif r_c is not None:
+          # (the hold after a press: not where the request is on the bus angle's side of the wheel)
+          geo = sd * (r_c - w_c) <= 0 and sd * (r_c - s_c) <= 0
+      elif r_c is not None:
+        geo = sd * (w_c - r_c) >= th and sd * (s_c - r_c) >= th
+    dist = max(abs(d1), abs(d2), 1)   # (what the wheel feels is gain x this: the farther angle frame, a count at least)
+    if geo and age < idle and not nohand and not wet:
+      gain = 0.0
+    elif cap is not None:
+      v_kph = v_ego * CV.MS_TO_KPH
+      up = float(_interp(v_kph, P.ACIGAIN_RATE_UP_CAP_SPEEDS_KPH, P.ACIGAIN_RATE_UP_CAP_V))
+      if self.rain_w >= P.RAIN_CLIMB_MIN_W:
+        up += min(float(self.rain_w), 1.0) * (float(_interp(v_kph, P.ACIGAIN_RATE_UP_CAP_SPEEDS_KPH, P.ACIGAIN_RATE_UP_CAP_RAIN_V)) - up)
+      if getattr(self, 'rain_lim_rate', None) is not None:
+        up = min(up, float(self.rain_lim_rate))
+      up = max(up, 0.004)             # (one grid step a frame at least, whatever the tables say: the way back always ends)
+      # (the force step: what the gain's rise adds to gain x dist, the gain itself no faster than PULL_AWAY_CUT_GAIN_STEP
+      # a frame. Never slower than the chain's own rise cap where the angle sent pulls toward the request: the upper
+      # request on the angle's side of the wheel in both angle frames, the angle not th counts or more beyond the
+      # request, and not a frame of the pull-away geometry. On every other frame - the geometry still there after the
+      # arming or the bridge ran out, the request on the wheel or across it, the angle beyond the request, no request -
+      # the force step alone, one grid step at least. In rain never faster than the rain rise cap)
+      toward = (r_c is not None and d1 * (r_c - w_c) > 0 and d2 * (r_c - s_c) > 0 and (n_c - r_c) * (1 if d1 > 0 else -1) < th
+                and not geo)
+      rise = min(float(P.PULL_AWAY_CUT_GAIN_STEP), float(P.PULL_AWAY_CUT_FORCE_STEP_C) / dist)
+      rise = max(up if toward else 0.004, rise)
+      if wet:
+        rise = min(rise, up)
+      gain = min(gain, min(1.0, math.floor((cap + rise) / 0.004 + 1e-6) * 0.004))
+    self.pac_cap = gain if gain < gain_tx - 1e-6 else None
+    self.pac_cut = gain < gain_tx - 1e-9
+    return gain, bus_tx
 
   def create_canfd_msgs(self, apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC):
     # Phase 172 (values.py TX_ENVELOPE_PASSIVE): the frame before went out passive in place of a frame the panda had to
@@ -5299,6 +5430,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # lift (its record above stays the build's) and before Phase 172's step. A hand takes the add off; where the panda
     # window cannot take it off in that frame, the last step below lowers the gain by the force ratio.
     _lg_gain, _lg_bus = gain_tx, bus_tx   # Phase 205 (log only): the message entering the two last steps
+    _pac_b0 = bus_tx   # (Phase 203: the chain's own bus angle, before the two angle steps below)
     gain_tx, bus_tx = self._lane_avoid_bus(CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can, fr_grip, _tqa,
                                            bool(ccnc_lka_alt and wire_active and effective_lat_active))
     if ccnc_lka_alt and wire_active:
@@ -5320,6 +5452,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     gain_tx, bus_tx = self._preturn_off_wire(CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can, _hand_any,
                                              bool(ccnc_lka_alt and wire_active and effective_lat_active
                                                   and lkas_alt_cam_msg is not None and not self.txl_passive))
+    # Phase 203 (values.py PULL_AWAY_CUT): the last step, on the message gain only - within PULL_AWAY_CUT_ARM_FRAMES of a
+    # press (EPS flag, driver_pressed) or a wheel-outrun passive frame, and with a hand frame (_hand_any) now or within
+    # PULL_AWAY_CUT_BRIDGE_FRAMES, the gain is 0 where the chain's own angle and the angle sent stand a degree or more
+    # beyond the wheel, a degree or more away from the upper request or with the request anchored on the wheel. After
+    # that the gain comes back by steps that add PULL_AWAY_CUT_FORCE_STEP_C to gain x |angle sent - wheel| a frame at
+    # most (and PULL_AWAY_CUT_GAIN_STEP to the gain; toward the request never slower than the chain's own rise cap);
+    # past the bridge nothing is cut, and in rain no cut starts. Everything above ran as with the switch off; the bus
+    # angle comes back as it went in (the pair of the two steps above).
+    # Order: this step first, then the Phase 204 cap below (one more min on the same gain; neither reads the other's
+    # state, so this step sees exactly the gain it sees with HOLD_CLIMB_COUNTS off), then the Phase 205 record.
+    gain_tx, bus_tx = self._pull_away_cut(gain_tx, bus_tx, _pac_b0, op_curv_safe, steer_angle_safe, _mz_s2, heavy_grip_anchor, fr_grip,
+                                          _hand_any, bool(ccnc_lka_alt and wire_active and effective_lat_active
+                                                          and lkas_alt_cam_msg is not None and not self.txl_passive), v_ego_safe)
     # Phase 204 (values.py HOLD_CLIMB_COUNTS): the cap of the count-form freeze instance, the last min on the message
     # gain - after every step above, which all ran as with the switch off and none of which reads it; the bus angle is
     # not touched. The message gain is min(the gain with the switch off, that cap) on every frame. Kill: False (the cap
@@ -5331,8 +5476,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if self.p145_kind is None:
       # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
       # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two
-      # last steps and in the message (after the Phase 204 cap above; 0 in a passive frame; the packer's rounding), and
-      # why it is held down. Nothing reads either value.
+      # last steps and in the message (after the Phase 203 cut and the Phase 204 cap above; 0 in a passive frame; the
+      # packer's rounding), and why it is held down. Nothing reads either value. The Phase 203 cut has no bit here (none
+      # is free): it is MZF_PULL in mdps_zero_flags, on the same frame.
       _lg_sent = 0.0
       if lkas_alt_cam_msg is not None and wire_active and not self.txl_passive:
         _lg_sent = gain_tx if gain_tx is not None else lkas_alt_cam_msg["ADAS_ACIAnglTqRedcGainVal"]

@@ -460,6 +460,21 @@ def _changed(s, k):
   return int(((s["act"] != k["act"]) | (s["gain"] != k["gain"]) | (s["des"] != k["des"])).sum())
 
 
+@pytest.fixture
+def _before_phase203():
+  """test_strict_frames_not_above_the_kill compares the shipped build with a build that has one feature killed. Phase 203 (the
+  last step on the message: within 2 s of a press the gain goes to 0 while the chain's angle and the angle sent stand a
+  degree or more beyond the wheel) follows the bus angle the steps before it sent, like Phase 182's cut: a run with another
+  feature killed and Phase 203 on is no reference, it can be at 0 on a frame where the shipped build keeps its own gain.
+  The kill runs are made with Phase 203 off; the shipped run, with it or without, is at most its own message without it.
+  The step's own differential, on every frame, is in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("name", list(KILLS))
 def test_strict_frames_not_above_the_kill(base, shipped, name):
   both_n = changed = 0

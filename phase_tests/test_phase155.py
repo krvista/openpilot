@@ -135,6 +135,22 @@ def test_constants():
     assert not hasattr(cd, name), name
 
 
+@pytest.fixture
+def _before_phase203():
+  """the tests marked with it pin the build before Phase 203: digests and exact message gains of drives that press the
+  wheel, and frame by frame comparisons of two builds under a hand. Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel) only lowers the message gain, and
+  it reads the angle sent, which is not the same angle in two builds: the one can be at 0 on a frame where the other keeps
+  its own gain, each at most its own message without Phase 203. Held off on these tests, its own tests are in
+  test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -220,6 +236,7 @@ def _gap_ok(new, ref, wheel, s2, k):
 
 @pytest.mark.parametrize("b,cmd,wheel,tq", [(0.8, 3.0, 1.0, -300.0), (0.8, 1.0, 3.0, 300.0), (-0.6, 2.0, 0.0, -260.0),
                                             (1.2, -2.0, 0.5, 400.0), (0.8, 3.0, 2.95, -300.0)])
+@pytest.mark.usefixtures("_before_phase203")
 def test_strict_frames_never_more_than_head(b, cmd, wheel, tq):
   """a strict hand (raw >= FAST_RETURN_NM steady / EPS flag): |bus - wheel| (SAS and STEERING_ANGLE_2), gain and
   gain x gap never above the wire without the shift, from the first strict frame"""
@@ -262,6 +279,7 @@ def test_hand_frames_60_120_never_more_force_than_without(b, cmd, wheel, tq):
   assert all(k <= 404 for k in LAG)                                    # governor lag (gain cut): the first frames only
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
 def test_fuzz_strict_frames(seed):
   sc = fuzz(seed, b=[0.8, -0.6, 1.2, 0.3][seed - 1])

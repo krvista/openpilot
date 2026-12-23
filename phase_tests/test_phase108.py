@@ -127,6 +127,19 @@ def test_shipped_values():
   assert P.FAST_RETURN_NM == 120.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digests in the tests marked with it are of the build before Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel; the drives of these digests press
+  the wheel): held off on these tests, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   monkeypatch.setattr(P, "TX_ENVELOPE_PASSIVE", False)   # Phase 172 (later): a frame the panda must drop goes out passive

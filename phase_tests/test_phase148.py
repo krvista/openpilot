@@ -139,6 +139,19 @@ def test_constants():
   assert ccmod.GF_HOLD_FREEZE == 1 << 4
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digests in the tests marked with it are of the build before Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel; the drives of these digests press
+  the wheel): held off on these tests, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -146,6 +159,7 @@ def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
   assert _trace() == P148_DIGEST                   # HOLD_CLIMB_SOFT = False (this file's fixture) = Phase 148 exactly
 
 
+@pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_is_head_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(HOLD_CLIMB_FREEZE=False):
@@ -185,6 +199,7 @@ def test_release_below_120_climbs_back_then_identical():
   assert (np.diff(g[rel:rel + 30]) <= 0.04 + 1e-6).all()
 
 
+@pytest.mark.usefixtures("_before_phase203")
 def test_release_ramp_switch(monkeypatch):
   """HOLD_CLIMB_RELEASE_RAMP (owner decision, §180 1): True = the climb-back after a let-go (hands-off frames below
   HEAD for a short tail, no gain step); False = the cap is dropped on the let-go frame (hands-off frames = HEAD)"""

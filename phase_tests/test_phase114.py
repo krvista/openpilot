@@ -105,6 +105,21 @@ def test_shipped_values():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0                            # press thresholds
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digests in the tests marked with it are of the build before Phase 203 (the last step on the message: within 2 s of a
+  press and with a hand on the wheel the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel, away from the request or with the request anchored on the wheel; the drives of these digests press
+  the wheel), and so is the rise of at most the 37a cap a frame in test_turn_gives_back_the_gain_off_the_hand (after a
+  frame at 0 that step brings the gain back by its own rule, up to PULL_AWAY_CUT_GAIN_STEP a frame): held off on these
+  tests, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
+@pytest.mark.usefixtures("_before_phase203")
 def test_open_gate_is_head(monkeypatch):
   monkeypatch.setattr(P, "HOLD_CLIMB_FREEZE", False)  # Phase 148 (later): no gain rise while a hand holds against op
   assert digest(gate=False) == HEAD_DIGEST
@@ -145,6 +160,7 @@ def test_never_above_head_while_pressed(scen):
       assert a['g'] <= b['g'] + 1e-9
 
 
+@pytest.mark.usefixtures("_before_phase203")
 def test_turn_gives_back_the_gain_off_the_hand():
   # c3 19:14:39: with HEAD the gain stayed low into the following bend; with the gate it comes back once the hand is light,
   # at no more than the 37a rise cap per frame
@@ -152,3 +168,26 @@ def test_turn_gives_back_the_gain_off_the_hand():
   g, g0 = np.array([r['g'] for r in on]), np.array([r['g'] for r in off])
   assert g[800:1100].mean() > g0[800:1100].mean() + 0.2
   assert np.diff(g[300:1200]).max() <= max(P.ACIGAIN_RATE_UP_CAP_V) + 0.004 + 1e-9
+
+
+def test_turn_gives_back_the_gain_off_the_hand_with_the_pull_away_cut():
+  # the same turn with Phase 203 as shipped (the test above holds it off). The frames this test is about, the gain coming
+  # back off the hand, are the same: no more than the 37a rise cap per frame. The one frame that differs is in the press
+  # before it: Phase 203 holds the gain at 0 on the strict frames 340 - 350 (the bus angle a degree or more behind a wheel
+  # the hand turns, the request anchored on it) and brings it back at frame 351 with the bus angle 0.9 deg from the
+  # wheel - by PULL_AWAY_CUT_GAIN_STEP, to a gain under the one without that step
+  assert P.PULL_AWAY_CUT is True
+  on, off = run(junction_turn, gate=True), run(junction_turn, gate=False)
+  g, g0 = np.array([r['g'] for r in on]), np.array([r['g'] for r in off])
+  assert g[800:1100].mean() > g0[800:1100].mean() + 0.2
+  cap = max(P.ACIGAIN_RATE_UP_CAP_V) + 0.004 + 1e-9
+  assert np.diff(g[760:1200]).max() <= cap and np.diff(g[352:1200]).max() <= cap and np.diff(g[300:350]).max() <= cap
+  assert [i + 1 for i in range(299, 1199) if g[i + 1] - g[i] > cap] == [351]
+  assert g[351] - g[350] <= P.PULL_AWAY_CUT_GAIN_STEP + 1e-9 and on[351]['strict'] and g[340:351].max() == 0.0
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  try:
+    base = np.array([r['g'] for r in run(junction_turn, gate=True)])
+  finally:
+    P.PULL_AWAY_CUT = saved
+  assert (g <= base + 1e-9).all() and [i for i in range(len(g)) if g[i] < base[i] - 1e-9] == list(range(340, 352))

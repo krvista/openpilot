@@ -112,6 +112,17 @@ PARK_STATE = ("parking_mode_active", "parking_signature_seen", "parking_gps_sig"
               "parking_road_armed", "road_context", "parking_exit_frames", "dist_since_start")
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digests of test_rain_output_stage_identical_to_the_base_build are those of the build before Phase 203 (within 2 s of a
+  press the message gain goes to 0 while the bus angle stands a degree or more beyond the wheel - the drives of the digests
+  have such frames): held off on that test, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 def _frame(h, sim, extra=()):
   for name, bus, sig in sim.last_msgs:
     h.update(f"{name}|{bus}|".encode() + repr(sorted(sig.items())).encode())
@@ -297,6 +308,7 @@ def test_identical_to_the_base_build(kill):
   assert digest(kill, (_lfa, _rain, _lc, _curve)) == BASE[kill]
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("kill", list(RAIN2_BASE))
 def test_rain_output_stage_identical_to_the_base_build(kill):
   assert digest(kill, (_rain2,))["_rain2"] == RAIN2_BASE[kill]

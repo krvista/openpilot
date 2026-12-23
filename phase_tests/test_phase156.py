@@ -14,6 +14,19 @@ import openpilot.selfdrive.controls.controlsd as cd
 ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digest and the frame by frame comparisons with another build in the tests marked with it are those of the build before
+  Phase 203 (within 2 s of a press the message gain goes to 0 while the chain's angle and the angle sent stand a degree or
+  more beyond the wheel; the angle is not the same in the two builds such a test compares, so the one can be at 0 where the
+  other keeps its own gain - each is at most its own message without Phase 203): held off on these tests, its own tests are
+  in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 def src(rel):
   with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
     return f.read()
@@ -28,6 +41,7 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_switch(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -103,6 +117,7 @@ def test_slip_hold_shift_never_moves_out_on_the_held_side(c, b):
   assert r2[-1][1] == round(c * 10)
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [5, 11, 14, 17])
 def test_rain_resync_stays_in_the_panda_window(seed):
   """review (Phase 156): a governor resync in rain (the Phase 151 slew keeps the wire near what was sent) - the shift's

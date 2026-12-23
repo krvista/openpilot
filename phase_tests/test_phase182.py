@@ -34,6 +34,17 @@ KILL_DIGEST = "ef3f52c193db5c28cfd7e1d17813578b93f8dfe4d95b3fff9fac915cbe5b8cad"
 STRICT_NM = 120.0   # values.py FAST_RETURN_NM
 
 
+@pytest.fixture
+def _before_phase203():
+  """the digest of test_kill_is_the_road_build is that of the build before Phase 203 (within 2 s of a press the message gain goes
+  to 0 while the bus angle stands a degree or more beyond the wheel, away from the request or with the request anchored on
+  the wheel - the drives of the digest have such frames): held off on that test, its own tests are in test_phase203.py"""
+  saved = P.PULL_AWAY_CUT
+  P.PULL_AWAY_CUT = False
+  yield
+  P.PULL_AWAY_CUT = saved
+
+
 @contextlib.contextmanager
 def cfg(**kw):
   keep = {k: getattr(P, k, None) for k in kw}
@@ -197,6 +208,7 @@ def _trace():
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_is_the_road_build():
   assert _trace() == KILL_DIGEST
