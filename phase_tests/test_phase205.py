@@ -714,9 +714,10 @@ def _open_ref(rows):
   return cd.LLF_OPEN_LEFT if left else cd.LLF_OPEN_RIGHT
 
 
-def test_lane_opens_constructed():
+def test_lane_opens_constructed(monkeypatch):
   assert (cd.LLF_LATCAP, cd.LLF_OPEN_LEFT, cd.LLF_OPEN_RIGHT) == (1 << 13, 1 << 14, 1 << 15)
-  assert (cd.LANE_OPEN_LOG_M, cd.LANE_OPEN_LOG_S, cd.LANE_OPEN_LOG_PROB, cd.LANE_OPEN_LOG_FRAMES) == (0.5, 1.0, 0.8, 21)
+  assert (cd.LANE_OPEN_LOG_S, cd.LANE_OPEN_LOG_PROB, cd.LANE_OPEN_LOG_FRAMES) == (1.0, 0.8, 21)
+  monkeypatch.setattr(cd, "LANE_OPEN_LOG_M", 0.5)   # Phase 209 ships 0.4 (test_phase209.py); the cases below are built on 0.5, its kill value
 
   def run(frames, per=5):
     s = types.SimpleNamespace()

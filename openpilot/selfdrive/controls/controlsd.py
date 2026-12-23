@@ -581,7 +581,11 @@ LIS_WEIGHT_BELOW = 0.99   # (the weight only approaches 1: LIS_WEIGHT below this
 LLF_LATCAP     = 1 << 13
 LLF_OPEN_LEFT  = 1 << 14
 LLF_OPEN_RIGHT = 1 << 15
-LANE_OPEN_LOG_M = 0.5
+# Phase 209 (log only): LANE_OPEN_LOG_M 0.5 -> 0.4, the growth lane_opening_scan.py asks for. With 0.5 the bit was set
+#   in 171 of the 326 hands-free openings that scan finds in 83 drives (52 %), with 0.4 in 260 (80 %); the bit is on
+#   24 s instead of 13 s per hour of steering. The road case it is lowered for: a lane that widened 0.9 m over 2.5 s
+#   and never 0.5 m within one second set no bit. Kill: LANE_OPEN_LOG_M = 0.5 (the bits of the build before).
+LANE_OPEN_LOG_M = 0.4
 LANE_OPEN_LOG_S = 1.0
 LANE_OPEN_LOG_PROB = 0.8
 LANE_OPEN_LOG_FRAMES = 21   # LANE_OPEN_LOG_S of model frames (20 Hz) and the one before

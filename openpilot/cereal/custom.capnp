@@ -444,9 +444,9 @@ struct CarControlSP @0xa5cd762cd951a455 {
   laneShareInnerFlags @17 :UInt16;
   # i6n Phase 205 (log only: nothing reads them). laneShareInnerFlags bits 13-15 are not reasons of the inner share
   # (controlsd LLF_*): bit 13 lateral is on and the lateral-acceleration limit holds the request under the demand this
-  # frame; bit 14 / 15 the lane opens to the left / right (the lane width at the car is more than 0.5 m above the
+  # frame; bit 14 / 15 the lane opens to the left / right (the lane width at the car is more than 0.4 m above the
   # narrowest of the last second, that side's line moved out more, the other line read probability 0.8 or more where
-  # the opening began).
+  # the opening began; 0.5 m in logs of builds before Phase 209).
   # pitchChange1s: the car's pitch (carControl.orientationNED[1]) now minus 1 s ago, in 0.05 deg (+-127 = 6.35 deg or
   # more; 0 until a second of samples is there, and in old logs). The same value can be computed offline from the pose
   # in the log. Cost on the wire: one 8-byte word per message at 100 Hz (0.8 kB/s raw), about 0.03 kB/s compressed

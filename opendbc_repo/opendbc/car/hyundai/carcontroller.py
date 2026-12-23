@@ -235,6 +235,9 @@ _P204_HCC = frozenset(('hcc_st', 'hcc_last', 'hcc_cap', 'hcc_bound'))
 _HCC_REST = (0, False, 0, None, 0, None, 0, None, 0, None, 0.0, False)
 # Phase 205: the gain telemetry (log only, written at the end of the controller's own step; a clone never writes it).
 _P205_LOG = frozenset(('gain_log',))
+# Phase 207 (log only, values.py AFTERMATH_CUT_LOG): an aftermath cap holds the gain down this frame (nothing reads it,
+# a clone never writes it). Not in __init__: the control step sets it, so with the kill the controller has none.
+_P207_LOG = frozenset(('acr_low',))
 # Phase 203: the pull-away cut's own state (values.py PULL_AWAY_CUT; the last step on the message gain, nothing reads it,
 # a clone never runs it). Not in __init__: the step sets it on its first frame, so with the kill the controller has none.
 _P203_PAC = frozenset(('pac_age', 'pac_hand', 'pac_cap', 'pac_cut'))
@@ -269,6 +272,8 @@ MZF_HAND      = 1 << 1   # Phase 155: a hand cut the shift back toward the wheel
 MZF_PRETURN   = 1 << 2   # Phase 182: the last step moved the bus angle this frame (the corner pre-turn add taken off it)
 MZF_AVOID     = 1 << 3   # Phase 183: the bus angle carries the avoidance release's withheld share this frame
 MZF_PULL      = 1 << 4   # Phase 203 (log only): the pull-away cut lowered the message gain this frame (to 0, or its climb back)
+MZF_AFTER     = 1 << 5   # Phase 207 (log only, values.py AFTERMATH_CUT_LOG): an aftermath cap (Phase 121 / 140 / 124) holds the
+#                          gain down this frame: its cut to 0 on a strict hand frame inside the window, or its climb back
 # Phase 198 (log only; card.py -> carStateSP.laneShareBusFlags, CarController.la_why): why the lane share on the bus
 # (la_q) is not the one requested this frame
 LSB_HELD      = 1 << 0   # a held hand (the weight falls / is 0)
@@ -2899,10 +2904,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     MZF_PRETURN while that step moves the bus angle (pto_c), MZF_HAND also where it lowered the message gain (pto_lag: a
     window-bound hand frame and its climb back; with it off the avoidance add's own cut, la_gain_cap). Phase 183: MZF_AVOID
     while the add is on the bus (la_q). Phase 203: MZF_PULL where the pull-away cut lowered the message gain (pac_cut).
-    None is set with its kill."""
+    Phase 207: MZF_AFTER while an aftermath cap holds the gain down (acr_low). None is set with its kill."""
     return ((MZF_ACTIVE if self.mzc_active else 0) | (MZF_HAND if (self.mzc_hand or self.mzc_lag or self.cc_lag or self.pto_lag or self.la_gain_cap is not None) else 0)
             | (MZF_PRETURN if self.pto_c else 0) | (MZF_AVOID if self.la_q else 0)
-            | (MZF_PULL if getattr(self, 'pac_cut', False) else 0))
+            | (MZF_PULL if getattr(self, 'pac_cut', False) else 0)
+            | (MZF_AFTER if getattr(self, 'acr_low', False) else 0))
 
   def _p138_release(self, sh, lat_on: bool) -> None:
     """Phase 145: drop the p138 clone before it converged (time cap or a failed run). On a lateral-off frame the
@@ -2936,6 +2942,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if k in _P184_PCR:   # Phase 184: the climb-back lift's own state (a clone never runs it)
         continue
       if k in _P203_PAC:   # Phase 203: the pull-away cut's own state (a clone never runs it)
+        continue
+      if k in _P207_LOG:   # Phase 207: log only (a clone never writes it)
         continue
       if k in _P204_HCC:   # Phase 204: the count-form freeze instance (a clone never runs the freeze)
         continue
@@ -5308,6 +5316,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # exit. From the early end until ANGLE_PASSIVE_EARLY_AFTER_FRAMES after the latch has ended, a hand frame (EPS flag,
     # driver_pressed, raw |torque| >= FAST_RETURN_NM not falling) carries gain 0 on the message (never above HEAD's,
     # whatever HEAD's state), and the gain climbs back at the 37a rise cap (no step). Message gain only.
+    _ac_in = gain_tx   # (Phase 207: the gain entering the three aftermath caps)
     gain_tx, self.ap_after_cap = _after_cap_step(gain_tx, self.ap_after_cap, bool(self.ap_after_armed or self.ap_after_left > 0),
                                                  _hand_strict)
     # Phase 140 aftermath (audit cc2-1, values.py VM_REJECT_AFTER_FRAMES): while a VM-reject passive in which op anchored
@@ -5324,6 +5333,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # gain climbs back at the 37a rise cap. Message gain only (as Phase 121).
     gain_tx, self.lsg_after_cap = _after_cap_step(gain_tx, self.lsg_after_cap, bool(self.lsg_after_armed or self.lsg_after_left > 0),
                                                   _hand_strict)
+    # Phase 207 (log only, values.py AFTERMATH_CUT_LOG): mdps_zero_flags bit 5 while the three caps hold the gain below
+    # the gain that entered them. Nothing reads acr_low and no message changes. Kill: False (the attribute is never set).
+    if CarControllerParams.AFTERMATH_CUT_LOG and self.p145_kind is None:
+      self.acr_low = bool(ccnc_lka_alt and wire_active and effective_lat_active and _ac_in is not None
+                          and gain_tx is not None and gain_tx < _ac_in - 1e-9)
     # Phase 133 (report §159, t182): in rain the message gain climbs back no faster than the rain-scaled rate (every
     # overlay climb-back above: Phase 104 / 106 / 108 / 111 / 112 / 114 / 121 / 122 / 124 / 129). Kill: RAIN_CLIMB_SCALE = False.
     # Phase 145 (values.py P138_SHADOW): in a hand frame (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM) not

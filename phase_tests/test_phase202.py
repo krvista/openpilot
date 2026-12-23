@@ -472,6 +472,7 @@ def _digest(on, limit):
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_kill_is_the_build_before():
   assert _digest(False, True) == KILL_DIGEST_201_ON
   assert _digest(False, False) == KILL_DIGEST_201_OFF

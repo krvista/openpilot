@@ -35,3 +35,13 @@ def before_phase204(monkeypatch):
   on, the message gain is the lower of the two forms (test_phase204.py)."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "HOLD_CLIMB_COUNTS", False)
+
+
+@pytest.fixture
+def before_phase207(monkeypatch):
+  """Phase 207 (values.py AFTERMATH_CUT_LOG, log only) held off for one test: the tests that pin a digest of an earlier
+  build over mdps_zero_flags or every attribute of the controller. With the switch on, mdps_zero_flags carries bit 5
+  while an aftermath cap (Phase 121 / 140 / 124) holds the gain down and the controller has the attribute acr_low; no
+  message differs (test_phase207.py)."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "AFTERMATH_CUT_LOG", False)

@@ -124,7 +124,8 @@ Saved (carState-rate grid, T relative to the first log message):
   v17 (12-17, t216 Phase 155, report §191): mz_fast / mz_comp / mz_nb = carStateSP.mdpsZeroFastDeg / mdpsZeroCompDeg /
   mdpsZeroCompBlocks (the fast per-ignition MDPS zero offset c, the part the wire applies, the learner's confidence
   blocks; written every frame; 0 in older logs); mz_bus / mz_flags = mdpsZeroBusDeg / mdpsZeroFlags (the shift on the
-  bus, MZF_* bits: 1 shift active, 2 hand cut; Phase 203: 16 the pull-away cut lowered the message gain).
+  bus, MZF_* bits: 1 shift active, 2 hand cut; Phase 203: 16 the pull-away cut lowered the message gain; Phase 207: 32 an
+  aftermath cap of Phase 121 / 140 / 124 holds the gain down).
   v18 (12-21, Phase 166): cc_fade / cc_corner / cc_corner_add / cc_slip = carControlSP.pressFadeDeg / cornerAhead /
   cornerAheadAddDeg / slipHoldSide - what controlsd hands the car controller besides the command (Phases 106 / 107 /
   151); the value of the last carControlSP at or before each grid time, which is the one the car controller used in

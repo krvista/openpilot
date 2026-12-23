@@ -1704,6 +1704,7 @@ def _digest(on):
   return h.hexdigest()[:24], hm.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_kill_is_the_build_before():
   off, on = _digest(False), _digest(True)
   assert off[0] == KILL_DIGEST

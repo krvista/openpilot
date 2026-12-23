@@ -1039,6 +1039,13 @@ class CarControllerParams:
   # and goes (raw torque around 60 Nm, a re-grab a few frames after a spike) then keeps the base's climb, instead of a
   # message gain that flips between the base's and the full gain; 3 frames = the gateway's delay to the MDPS (0xCB).
   POST_STEP_CUT_QUIET_FRAMES = 3
+  # Phase 207 (report 233, log only): carStateSP.mdpsZeroFlags bit 5 = one of the three aftermath caps (Phase 121
+  # ANGLE_PASSIVE_EARLY_AFTER_FRAMES, Phase 140 VM_REJECT_AFTER_FRAMES, Phase 124 LOW_SPEED_GRIP_AFTER_FRAMES) holds the
+  # message gain below the gain that entered them this frame: the cut to 0 on a strict hand frame inside the 3 s window
+  # and its climb back at ACIGAIN_RATE_UP_CAP_V[0] a frame, which the Phase 205 gain stages show as a fall of the first
+  # stage with no cause bit (road f5, 684.05 s: one frame of -140 Nm with nobody on the wheel). Changes no message.
+  # Kill: False = the flags and the controller state of the build before.
+  AFTERMATH_CUT_LOG = True
   # Phase 201 (reports 224 / 226): the avoidance add (Phase 183 / 189: the lane share on the bus) leads the wheel by no
   # more than a hand frame can take back. On a hand frame (every strict frame) the two angle steps bring the angle sent
   # into the range between the build's angle and the wheel at once, inside the panda window from the angle sent last (the

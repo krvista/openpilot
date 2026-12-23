@@ -262,6 +262,7 @@ def _digest(seeds, gentle=False):
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201")
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_kill_is_the_build_before(sw):
   assert _digest((7, 77, 777)) == BASE_DIGEST
 
@@ -360,6 +361,7 @@ NOPLAY_DIGEST = "1c28b346150c0073cea3fcd7"
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201", "_before_phase202")
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_play_kill_is_the_version_without_it(sw):
   def dig(play, ahead, gentle=True):
     P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = play, ahead

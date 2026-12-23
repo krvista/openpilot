@@ -767,6 +767,7 @@ def test_the_lead_shrinks_with_the_window_and_comes_back_one_step_after_the_fram
 
 
 @pytest.mark.usefixtures("_before_phase203")
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_the_state_after_a_passive_frame_a_rejected_echo_and_with_no_governor(limit):
   A = _lead(_d(60.0))
   assert A == 2
@@ -966,6 +967,7 @@ def _digest(on):
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase202", "before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_kill_is_the_build_before(limit):
   assert _digest(False) == KILL_DIGEST
   assert _digest(True) != KILL_DIGEST

@@ -332,6 +332,7 @@ def _kill_digest(pnd):
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # Phase 204 (later): the count-form freeze cap, the last min on the message gain
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build)
   monkeypatch.setattr(P, "LANE_AVOID_RELEASE_OFF_WIRE", False)   # Phase 183 (later in the same build)
@@ -341,6 +342,7 @@ def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noq
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # Phase 204 (later; its own kill test pins it against the build before it)
+@pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_both_kills_are_the_road_build(panda, monkeypatch):   # noqa: F811
   monkeypatch.setattr(P, "CMD_CATCHUP", False)
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176's own kill test pins it against the road build
