@@ -26,6 +26,26 @@ A_DN = cd.DT_CTRL / (0.3 + cd.DT_CTRL)
 
 
 @pytest.fixture
+def _before_phase201():
+  """the amounts pinned by the tests that ask for this fixture are those of the build before Phase 201 (the limit on how
+  far the avoidance add leads the wheel, which keeps part of it off the bus while the wheel stands, as it does in these
+  rigs; a gain cut such a test waits for no longer comes): held off for those tests only, every other test of the file
+  runs as shipped; its own tests are in test_phase201.py"""
+  saved = P.POST_STEP_BEYOND_LIMIT
+  P.POST_STEP_BEYOND_LIMIT = False
+  yield
+  P.POST_STEP_BEYOND_LIMIT = saved
+
+
+@pytest.fixture
+def _before_phase201_hard(request):
+  """_before_phase201 for the cases with a hard hand (130 Nm and more: the gain cut they wait for);
+  the other cases of the test run as shipped"""
+  if request.node.callspec.params["nm"] >= 130.0:
+    request.getfixturevalue("_before_phase201")
+
+
+@pytest.fixture
 def curve():
   saved = cd.LANE_AVOID_WITHHELD_CURVE, cd.LANE_INNER_SHARE
   cd.LANE_AVOID_WITHHELD_CURVE = True
@@ -333,6 +353,7 @@ def test_an_s_curve_takes_the_share_off_inside_the_panda_window(curve):
   assert q[j - 1] > 0 and np.all(q[j + 10:j + 40] == 0) and np.abs(np.diff(q)).max() <= 4 and np.all(q[j:j + 40] >= 0)
 
 
+@pytest.mark.usefixtures("_before_phase201_hard")
 @pytest.mark.parametrize("nm", [70.0, 130.0, 260.0, 420.0])
 def test_a_hand_in_the_middle_of_a_share(curve, nm):
   # the hand arriving while the share is on, off or fading: a strict frame carries no more gain and gain x |bus - wheel|

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""i6n Phase 168 / 179 / 185: first-drive checks for Phase 154 (hold-freeze), 156 (MDPS zero-offset shift on), 158
-(hand-test debounce), 160 (50 ms smoothing of the model output), the lane position in curves, and Phases 182 - 184 (the
-car-side steps). Post-drive only, on route_extract archives; nothing here runs in the car.
+"""i6n Phase 168 / 179 / 185 / 205: first-drive checks for Phase 154 (hold-freeze), 156 (MDPS zero-offset shift on), 158
+(hand-test debounce), 160 (50 ms smoothing of the model output), the lane position in curves, Phases 182 - 184 (the
+car-side steps) and the Phase 205 tables. Post-drive only, on route_extract archives; nothing here runs in the car.
 
   p156 <archives>
       The error boost of the ACI gain reads request - SAS, which on a straight is the start's MDPS zero offset b, so
@@ -82,6 +82,34 @@ car-side steps). Post-drive only, on route_extract archives; nothing here runs i
         side of the curve they point to and whether the bus carried the add.
       What a line has no data for (a column the archive lacks, no hand, no STEERING_ANGLE_2, no steering, no lines) is said
       there; a 0 is a count over the frames named beside it.
+  p205 <archives> [--place REFERENCE SECONDS ...] [--place-half-s 4]
+      Phase 205: six tables from the root-cause analysis of the drives of 12-22 / 12-23, on the logged columns only (no
+      replay; a few seconds per drive; archives of v20 and later, the newer columns are read where the archive has them).
+      a opposed hand: runs of 0.5 s where a hand under the press thresholds (10-row mean torque 100 or more, no press
+        flag) meets gain 0.5 or more and a bus 0.5 deg or more beyond the wheel against it, with the wheel read by SAS,
+        by the MDPS angle (STEERING_ANGLE_2 held, else the interpolated angle) and by SAS less the column twist fitted
+        on the drive (SAS - MDPS angle per 100 torque units: that much of the SAS frame's "opposing degrees" is the
+        hand's own torque); beside each the share under 45 km/h, with the hold-freeze flag, the mean press fade, and
+        the runs a press flag followed within 1 s. Then every press onset: how long the torque had been at 100 or more
+        before the flag, and the peak gain x opposing degrees of the second before in both frames.
+      b straight calm: 4 s windows at 80 km/h and above selected by straightness (slow bus angle under 1 deg and under
+        1 deg/s) and without a hand: RMS at 1-2, 2-5 and 1-5 Hz of request, bus, MDPS angle and SAS, bus reversals per
+        minute, and the model action's own content in the same bands (k_model at a fixed scale) - compare two builds
+        only at equal model noise. The band powers come from Hann-weighted windows, not from a filter run over the drive
+        (such a filter reads 15-20 % lower on the same rows: compare this table with itself only).
+      c hands-off gain cuts: the message gain falling 0.25 or more within 3 rows after a quiet half second (strict: torque
+        under 60; relaxed: under 90 less the last 3 rows), with the cause from the stage gains and cause flags of a v24
+        archive (sp_gain_own / shift / last / sent, sp_gain_why), else only which post-steps marked a hand frame.
+      d releases: per release the wheel's run from the request, the passive rows (wheel-outrun passive), the time until
+        the bus and the wheel are back, and the smallest lane margin of the next 2.5 s by camera and by model.
+      e crest-aware lane margins: where the pitch changes by more than 0.6 deg over 1 s (the model reads the lane narrow
+        on a crest, wide in a sag) and the factory camera's lines are readable, the nearer margin is scored with them;
+        the time under 0.20 m and under 0 m is printed both ways.
+      f fixed places: --place gives a reference archive and the time of its pass of a bend (s from its first row); every
+        pass of this drive within 25 m of that point on the same heading is printed beside the reference pass (speed,
+        turn, inner margin by both systems, press, torque, lowest gain, largest request - SAS, pitch change). The place
+        exists only in the archives given at run time.
+      The hands-on label (hod) is printed in columns and read by no selection.
 
 Run from the repository root with PYTHONPATH=.:opendbc_repo (the replay imports the car controller)."""
 import argparse
@@ -925,7 +953,16 @@ CI_MIN_N = 5                                # a resampled interval of fewer plac
 P182_COLS = ('T', 'v', 'lat', 'pressed', 'tq_s', 'ang', 'lb', 'rb', 'lcs', 'a_ego', 'k_meas', 'fcam_l', 'fcam_r', 'fcam_ql', 'fcam_qr',
              'gps_lat', 'gps_lon', 'cb_lvl2', 'mdps_active', 'lfa_sym', 'hod', 'cb_esa', 'sf_ctl', 'cc_corner_add', 'cc_avoid_wh',
              'mz_flags', 'mz_bus', 'tx_reject', 'tx_active', 'tx_step_angle', 'tx_step_gain', 'tx_step_active', 'rain_w', 'rain_act',
-             'mdps_ang', 'version', 'commit', 'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r')
+             'mdps_ang', 'version', 'commit', 'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r', 'bsl', 'bsr',
+             'cc_share_wh', 'cc_share_in', 'cc_share_why', 'sp_share_bus', 'sp_pto_bus', 'sp_share_flags')   # v23, optional
+# Phase 198: the reason bits of the lane share (controlsd.py LIS_*, column cc_share_why; carcontroller.py LSB_*, sp_share_flags)
+LIS_NAMES = ('unusable', 'not in a curve', 'speed', 'lane prob', 'blind spot', 'width', 'plan leaves lane', 'car outside centre',
+             'limited by the request', 'margin not short', "Phase 186's weight", 'acceleration cap', 'inside the backlash')
+LSB_NAMES = ('held hand', 'hard hand frame', 'gated', 'limited by the wheel', 'limited by the window', 'fading / quiet time', 'step limit / play')
+LIS_UNUSABLE, LIS_NO_CURVE = 1 << 0, 1 << 1
+SHARE_COLS = ('cc_share_why', 'sp_share_flags', 'cc_share_wh', 'cc_share_in', 'sp_share_bus', 'sp_pto_bus')
+BS_ROWS = 2                                 # a blind spot counts from its third row on: carControlSP row k is controlsd's step on
+#                                             carState k - 1 (one row more for a late step)
 
 
 def _load_cols(path, cols=P182_COLS):
@@ -1481,11 +1518,102 @@ def inner_margin_shares(d):
   return dict(rows=int((on & lat).sum()), on_bus_rows=int((on & lat & bus).sum()), ev=ev, has_field='cc_avoid_wh' in d)
 
 
+def _held(x, n):
+  """Rows on which x is set and was set on each of the n rows before."""
+  out = np.asarray(x, bool).copy()
+  for i in range(1, n + 1):
+    out[i:] &= np.asarray(x, bool)[:-i]
+    out[:i] = False
+  return out
+
+
+def share_parts(d):
+  """Phase 198 (archive v23): the lane share by part and what reached the bus, on rows whose 0x110 went out active.
+  Published = cc_avoid_wh and its parts cc_share_wh (Phases 183 / 186) / cc_share_in (Phase 189); on the bus =
+  sp_share_bus (the car controller's add alone, on the rows of the steps it describes); requested of the car = the sum
+  on its 0.1 deg grid inside +-AVOID_MAX_DEG. Returns dict(has_field; s = seconds with a request of 0.1 deg or more;
+  parts = {name: (seconds at 0.05 deg or more, mean |deg| over them)}; bus_s; ratio = the bus's share along the request
+  over the request (sums over the request rows); short_s = seconds of them with less on the bus than requested;
+  lost = {car reason: seconds of short_s with its bit}; lost_deg_s = {car reason: deg x s missing on those rows};
+  unusable_s = seconds of steering rows with controlsd's 'unusable' bit (blinker / lane change / press / dropout /
+  unreadable: it is set before the curve is judged, so these rows are not counted as in a curve or not); inner_s =
+  seconds of the other steering rows in a curve; inner = {controlsd reason: seconds of inner_s with its bit}; pto_s =
+  seconds with the pre-turn removal on the bus; has_bs = the archive has bsl / bsr; bs_s = seconds with a blind spot
+  occupied; bs_wh_rows / bs_in_rows = rows on which the withheld / the inner part (0.05 deg or more, + = left) points to
+  a side whose blind spot has been occupied for BS_ROWS rows (Phase 198 publishes neither part there; a build before it
+  published the withheld part, and the inner part ran out with a time constant of 0.2 s: 0.05 deg or more for up to
+  about 0.9 s)). Rows may carry several reasons, but controlsd
+  stops at the first of: not in a curve, blind spot, a lane-line or speed weight of 0 - a 'blind spot' row says nothing
+  about speed or lane (the bit is also set while the blind-spot weight of the inner part is below 1: the second after
+  the flag). An archive without the
+  columns, or of a build without the fields (all of them 0 on every row): has_field False and nothing else."""
+  if not any(_col(d, k).any() for k in SHARE_COLS):
+    return dict(has_field=False)
+  lag = lambda x: np.r_[x[FLAG_LAG:], np.zeros(min(FLAG_LAG, len(x)), x.dtype)]  # noqa: E731
+  pub, bus = _col(d, 'cc_avoid_wh'), lag(_col(d, 'sp_share_bus'))
+  flags, why = lag(_col(d, 'sp_share_flags').astype(np.int64)), _col(d, 'cc_share_why').astype(np.int64)
+  on = _sending(d)
+  req = np.round(np.clip(pub, -AVOID_MAX_DEG, AVOID_MAX_DEG) * 10) / 10
+  act = on & (np.abs(req) >= 0.1)
+  along = bus * np.sign(req)
+  miss = np.abs(req) - np.clip(along, 0.0, None)
+  short = act & (miss > 0.05)
+  parts = {}
+  for name, col in (('sum', pub), ('withheld (183 / 186)', _col(d, 'cc_share_wh')), ('inner margin (189)', _col(d, 'cc_share_in'))):
+    m = on & (np.abs(col) >= 0.05)
+    parts[name] = (m.sum() / 100.0, float(np.abs(col[m]).mean()) if m.any() else 0.0)
+  steer = on & (_col(d, 'lat') > 0)
+  curve = steer & ((why & (LIS_UNUSABLE | LIS_NO_CURVE)) == 0)
+  bs = [_held(_col(d, k) > 0, BS_ROWS) for k in ('bsl', 'bsr')]
+  toward = lambda col: on & (((col >= 0.05) & bs[0]) | ((col <= -0.05) & bs[1]))  # noqa: E731
+  return dict(has_field=True, s=act.sum() / 100.0, parts=parts, bus_s=(on & (bus != 0)).sum() / 100.0,
+              bus_mean=float(np.abs(bus[act]).mean()) if act.any() else 0.0, req_mean=float(np.abs(req[act]).mean()) if act.any() else 0.0,
+              ratio=float(along[act].sum() / np.abs(req[act]).sum()) if act.any() else math.nan, short_s=short.sum() / 100.0,
+              lost={n: (short & ((flags >> i & 1) > 0)).sum() / 100.0 for i, n in enumerate(LSB_NAMES)},
+              lost_deg_s={n: float(miss[short & ((flags >> i & 1) > 0)].sum()) / 100.0 for i, n in enumerate(LSB_NAMES)},
+              no_reason_s=(short & ((flags & ((1 << len(LSB_NAMES)) - 1)) == 0)).sum() / 100.0,
+              unusable_s=(steer & ((why & LIS_UNUSABLE) > 0)).sum() / 100.0,
+              inner_s=curve.sum() / 100.0, inner={n: (curve & ((why >> i & 1) > 0)).sum() / 100.0 for i, n in enumerate(LIS_NAMES)},
+              pto_s=(on & (lag(_col(d, 'sp_pto_bus')) != 0)).sum() / 100.0,
+              has_bs='bsl' in d and 'bsr' in d, bs_s=(on & ((_col(d, 'bsl') > 0) | (_col(d, 'bsr') > 0))).sum() / 100.0,
+              bs_wh_rows=int(toward(_col(d, 'cc_share_wh')).sum()), bs_in_rows=int(toward(_col(d, 'cc_share_in')).sum()))
+
+
+def print_share_parts(h):
+  if h is None:
+    return
+  if not h.get('has_field'):
+    print('    the lane share by part (Phase 198): all six columns are 0 on every row (a build without the laneShare* fields, or an archive '
+          'older than route_extract v23)')
+    return
+  print(f"    the lane share by part (Phase 198), rows sending: requested 0.1 deg or more for {h['s']:.1f} s, on the bus for {h['bus_s']:.1f} s "
+        f"(pre-turn removal on the bus {h['pto_s']:.1f} s)")
+  print('      part                     seconds   mean |deg|')
+  for n, (sec, deg) in h['parts'].items():
+    print(f"      {n:<24s} {sec:7.1f}   {deg:6.2f}")
+  print(f"      on the bus while requested: mean {h['bus_mean']:.2f} of {h['req_mean']:.2f} deg, ratio {h['ratio']:.2f}; "
+        f"less than requested for {h['short_s']:.1f} s")
+  print('      car reason (rows may carry several)   seconds   deg x s missing')
+  for n in LSB_NAMES:
+    if h['lost'][n]:
+      print(f"      {n:<36s} {h['lost'][n]:7.1f}   {h['lost_deg_s'][n]:7.2f}")
+  if h['no_reason_s']:
+    print(f"      {'(no reason bit)':<36s} {h['no_reason_s']:7.1f}")
+  print(f"      inner share: unusable for {h['unusable_s']:.1f} s (blinker / lane change / press / dropout / unreadable; the curve is not judged there), "
+        f"{h['inner_s']:.1f} s of the rest in a curve - seconds by reason it is 0 or reduced (a blind spot is named alone, before speed and lane): "
+        + ', '.join(f"{n} {v:.1f}" for n, v in h['inner'].items() if v))
+  if h['has_bs']:
+    print(f"      blind spot occupied for {h['bs_s']:.1f} s; a part of 0.05 deg or more pointing to the occupied side: withheld {h['bs_wh_rows']} "
+          f"rows, inner margin {h['bs_in_rows']} rows (Phase 198: neither; a build before it published the withheld part, and the inner "
+          "part ran out with a time constant of 0.2 s: 0.05 deg or more for up to about 0.9 s)")
+
+
 def p182_drive(d, res=None):
   mv = bus_moves(d, res)
   out = dict(commit=str(d.get('commit', '')), version=int(d['version']) if 'version' in d else 0, has_field='cc_avoid_wh' in d,
              shares=step_shares(d, res), cuts=gain_cuts(d, res), blocked=blocked(d), entries=corner_entries(d, mv), avoid=avoidances(d, mv),
-             curves=curves_driven(d), inner_share=inner_margin_shares(d), wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
+             curves=curves_driven(d), inner_share=inner_margin_shares(d), share_parts=share_parts(d),
+             wh_rows=int((np.abs(_col(d, 'cc_avoid_wh')) >= 0.05).sum()),
              lacks=[k for k in ('tx_reject', 'mz_flags', 'sf_ctl', 'cc_corner_add', 'fcam_l', 'gps_lat') if k not in d])
   if res is not None:
     out['ledger'] = p182_ledger(res, d)
@@ -1619,6 +1747,7 @@ def print_p182(name, s):
             f"{h['on_bus_rows']} of them with the add on the bus; without a hand or blinker {len(ev)} episodes"
             + (f" (outward {sum(x['side'] == 'outward' for x in ev)}, inward {sum(x['side'] == 'inward' for x in ev)}, straight {sum(x['side'] == 'straight' for x in ev)}; "
                f"|share| median {np.median([abs(x['share']) for x in ev]):.2f}, max {max(abs(x['share']) for x in ev):.2f} deg; add on the bus in {sum(x['on_bus'] > 0 for x in ev)})" if ev else ''))
+  print_share_parts(s.get('share_parts'))
 
 
 def print_p182_earlier(new, earlier, place):
@@ -1710,6 +1839,517 @@ def p182(archives, earlier=(), replay=None, no_replay=False, save=None, slip=Non
   return out
 
 
+# ------------------------------------------------------------------ Phase 205: the tables of the root-cause analysis of 12-23
+HAND_PRESS = 1 << 1                         # carStateSP.handFlags: the controller's own press (column hand_flags)
+STRICT_NM = 120.0                           # raw column torque of a strict frame
+OPP_NM, OPP_GAIN, OPP_DEG, OPP_ROWS = 100.0, 0.5, 0.5, 50   # an opposed-hand run: 10-row mean torque, gain, bus beyond the wheel, rows
+ONSET_KPH, ONSET_GAP = 20.0, 200            # press onsets from this speed; onsets this close are one
+CALM_KPH, CALM_ROWS, CALM_HOP = 80.0, 400, 100   # straight calm: speed, window (4 s) and hop
+CALM_DEG, CALM_DEG_S = 1.0, 1.0             # ... the slow bus angle and its rate stay under these
+CALM_BANDS = ((1.0, 2.0), (2.0, 5.0), (1.0, 5.0))
+CALM_SIGNALS = ('request', 'bus', 'MDPS angle', 'SAS', 'model')
+MODEL_DEG_PER_K = 3400.0                    # table unit of the model's action: deg of wheel per 1/m at these speeds (fixed scale)
+CUT_DROP, CUT_WIN, CUT_QUIET, CUT_SKIP, CUT_KPH = 0.25, 3, 50, 3, 15.0   # a hands-off gain cut (see handsoff_cuts)
+CUT_NM = (60.0, 90.0)                       # ... its quiet half second: the strict and the relaxed torque level
+GAIN_STAGES = (('own', 'sp_gain_own', "the controller's own (before the post-steps)"), ('shift', 'sp_gain_shift', 'zero-offset / catch-up step'),
+               ('last', 'sp_gain_last', 'between the shift and the two last steps'), ('sent', 'sp_gain_sent', 'the two last steps'))
+GC_NAMES = ('last step: across a wheel sensor', "last step: on a sensor's count", 'last step: force ratio', 'lane share', 'Phase 107 / 120 ratio',
+            'zero-offset step', 'catch-up step', 'fast-return aftermath', 'Phase 184 lift', 'last step holds', 'freeze on', 'engage taper',
+            'taper tail', 'Phase 172 passive', 'Phase 176 lift')   # carStateSP.gainCauseFlags, bit 0 first
+REL_NM, REL_QUIET_NM, REL_KPH = 250.0, 100.0, 30.0   # a release: the hand (EPS flag or this torque) ends, 40 quiet rows follow
+REL_AT_DEG = 1.5                            # ... 'at the request' before it: the wheel within this of the request 0.1 s before
+CREST_DEG = 0.6                             # pitch change over 1 s beyond this: a crest (-) or a sag (+)
+PLACE_M, PLACE_HDG, PLACE_HALF_S = 25.0, 30.0, 4.0   # a pass of a fixed place: within this of the reference point, heading within this
+
+
+def gc_names(bits):
+  """The names of the set cause flags in bit order; a set bit this table has no name for is printed as 'bit N'."""
+  bits = int(bits)
+  return [GC_NAMES[b] if b < len(GC_NAMES) else 'bit %d' % b for b in range(max(bits.bit_length(), 0)) if bits >> b & 1]
+
+
+def _raw(d, names, default=np.nan):
+  n = len(d['T'])
+  for nm in names:
+    if nm in d and np.ndim(d[nm]) and len(d[nm]) == n:
+      return np.asarray(d[nm], float)
+  return np.full(n, float(default))
+
+
+def _p205(d):
+  """The row signals of the Phase 205 tables, with the fallbacks for archives older than v22 / v24."""
+  T = np.asarray(d['T'], float)
+  bus, g = _raw(d, ('tx_step_angle', 'wire')), _raw(d, ('tx_step_gain', 'gain'), 0.0)
+  fl, fr = _raw(d, ('fcam_l',)), _raw(d, ('fcam_r',))
+  return dict(n=len(T), t=T - T[0], v=_col(d, 'v'), tq=_col(d, 'tq_s'), eps=_col(d, 'pressed') > 0, lat=_col(d, 'lat') > 0,
+              press=(_col(d, 'pressed') > 0) | ((_col(d, 'hand_flags').astype(np.int64) & HAND_PRESS) > 0),
+              act=_raw(d, ('tx_step_active', 'tx_active'), 0.0) == 2, bus=np.where(np.isfinite(bus), bus, _raw(d, ('wire',))),
+              gain=np.where(np.isfinite(g), g, _raw(d, ('gain',), 0.0)), sas=_raw(d, ('ang',)), s2=_raw(d, ('mdps_ang2_hold', 'mdps_ang')),
+              s2_name='STEERING_ANGLE_2 (held)' if 'mdps_ang2_hold' in d else 'MDPS angle (interpolated)' if 'mdps_ang' in d else None,
+              req=_raw(d, ('cc_used', 'apply')), busy=(_col(d, 'lb') > 0) | (_col(d, 'rb') > 0) | (_col(d, 'lcs') > 0),
+              hod=_col(d, 'hod', -1).astype(int), has_hod='hod' in d, k=_col(d, 'k_meas'),
+              yl=_raw(d, ('ll_y_l',)), yr=_raw(d, ('ll_y_r',)), pl=_col(d, 'll_p_l'), pr=_col(d, 'll_p_r'), fl=fl, fr=fr,
+              fq=(_col(d, 'fcam_ql') >= 2) & (_col(d, 'fcam_qr') >= 2))
+
+
+def _lagged(d, name):
+  """A carStateSP flag column on the rows of the steps it describes (row k = the step of row k)."""
+  f = _col(d, name).astype(np.int64)
+  return np.r_[f[FLAG_LAG:], np.zeros(min(FLAG_LAG, len(f)), np.int64)]
+
+
+def column_twist(d, P=None):
+  """SAS - MDPS angle = a + b x torque over op-steering rows above 10 km/h: the hand's own torque twists the column
+  between the two sensors. -> (a, b per 100 torque units), or None without an MDPS angle."""
+  P = P or _p205(d)
+  ok = np.isfinite(P['s2']) & np.isfinite(P['sas']) & P['lat'] & (P['v'] > 10.0)
+  if ok.sum() < 1000:
+    return None
+  co = np.linalg.lstsq(np.vstack([np.ones(int(ok.sum())), P['tq'][ok]]).T, (P['sas'] - P['s2'])[ok], rcond=None)[0]
+  return float(co[0]), float(co[1] * 100.0)
+
+
+def opposed_hand(d, P=None):
+  """Runs of 0.5 s or longer where a hand under the press thresholds (10-row mean torque of 100 or more, no press flag)
+  is opposed: gain 0.5 or more and the bus 0.5 deg or more beyond the wheel against the hand - with the wheel read by
+  SAS, by the MDPS angle, and by SAS less the column twist of the hand's own torque. Beside each: the share of its rows
+  under 45 km/h, with the hold-freeze flag (sp_guard) and the mean press fade (cc_fade), and the runs followed by a press
+  flag within 1 s."""
+  P = P or _p205(d)
+  tqm = np.convolve(P['tq'], np.ones(10) / 10, 'same')
+  sg = np.sign(tqm)
+  base = (np.abs(tqm) >= OPP_NM) & ~P['press'] & (P['gain'] >= OPP_GAIN) & P['lat']
+  frz, fade = (_lagged(d, 'sp_guard') & GF_HOLD_FREEZE) > 0, np.abs(_col(d, 'cc_fade'))
+  tw = column_twist(d, P)
+  frames = [('SAS', P['sas'])]
+  if P['s2_name']:
+    frames.append((P['s2_name'], P['s2']))
+  if tw is not None:
+    frames.append(('SAS less the twist', P['sas'] - tw[1] / 100.0 * P['tq']))
+  out = dict(twist=tw, frames={}, lat_s=float(P['lat'].sum()) / 100.0)
+  for nm, wheel in frames:
+    m = base & (sg * (wheel - P['bus']) >= OPP_DEG)
+    R = [(s, e) for s, e in _runs(m) if e - s >= OPP_ROWS]
+    rows = np.zeros(P['n'], bool)
+    for s, e in R:
+      rows[s:e] = True
+    k = max(int(rows.sum()), 1)
+    out['frames'][nm] = dict(runs=len(R), s=float(rows.sum()) / 100.0, slow=float((rows & (P['v'] < 45.0)).sum()) / k,
+                             freeze=float((rows & frz).sum()) / k, fade=float(fade[rows].mean()) if rows.any() else 0.0,
+                             pressed_after=sum(bool(P['press'][e:e + 100].any()) for _, e in R),
+                             list=[(float(P['t'][s]), (e - s) / 100.0, float(P['v'][s])) for s, e in R])
+  return out
+
+
+def press_onsets(d, P=None):
+  """Every onset of the press flag (either flag) with op steering, from 20 km/h, onsets within 2 s as one: the time the
+  torque of the flag's sign had been at 100 or more before it (followed back up to 3 s), and the peak of gain x degrees
+  of the bus beyond the wheel against the hand in the second before, in both sensor frames."""
+  P = P or _p205(d)
+  press, tq, g = P['press'], P['tq'], P['gain']
+  on = []
+  for i in np.flatnonzero(press[1:] & ~press[:-1]) + 1:
+    if P['lat'][i - 1] and P['v'][i] >= ONSET_KPH and (not on or i - on[-1] > ONSET_GAP):
+      on.append(int(i))
+  rows = []
+  for i in on:
+    sg, j, a = np.sign(tq[i]), i, max(0, i - 300)
+    while j > a and sg * tq[j - 1] >= OPP_NM:
+      j -= 1
+    w = slice(max(a, i - 100), i)
+    pk = [float(np.nanmax(g[w] * np.maximum(0.0, sg * (x[w] - P['bus'][w])))) if np.isfinite(x[w]).any() else math.nan for x in (P['sas'], P['s2'])]
+    rows.append(dict(i=i, t=float(P['t'][i]), v=float(P['v'][i]), lead=(i - j) / 100.0, peak_sas=pk[0], peak_s2=pk[1],
+                     hod_on=float((P['hod'][max(0, i - 200):max(1, i - 100)] > 0).mean())))
+  return rows
+
+
+def _band_powers(x, bands=CALM_BANDS):
+  """Band powers of one window (line removed, Hann weights; the powers of all bands of a signal sum to its variance)."""
+  n = len(x)
+  i = np.arange(n)
+  x = x - np.polyval(np.polyfit(i, x, 1), i)
+  w = np.hanning(n)
+  p = np.abs(np.fft.rfft(x * w)) ** 2 * 2.0 / (np.sum(w ** 2) * n)
+  f = np.fft.rfftfreq(n, 0.01)
+  return [float(p[(f >= lo) & (f < hi)].sum()) for lo, hi in bands]
+
+
+def bus_reversals(bus):
+  """Rows where the bus angle steps against its previous step (0.1 deg counts)."""
+  c = np.round(np.nan_to_num(bus) * 10.0)
+  nz = np.flatnonzero(np.diff(c) != 0)
+  s = np.sign(np.diff(c)[nz])
+  out = np.zeros(len(bus), bool)
+  out[nz[1:][s[1:] != s[:-1]] + 1] = True
+  return out
+
+
+def straight_calm(d, P=None, v_min=CALM_KPH):
+  """Straight-road calm: 4 s windows (1 s hop) of op steering at v_min and above with the message active, no blinker or
+  lane change, the slow bus angle (2 s mean) under 1 deg and moving under 1 deg/s on every row, and no hand in the
+  window (no press flag, no held hand by _held_hand: a one- or two-row road shock is not one; the count of rows at
+  120 and above that stay in is given). RMS at 1-2, 2-5 and 1-5 Hz of the request, the bus, the MDPS angle,
+  SAS and the model's action (k_model x MODEL_DEG_PER_K, the scene's own noise: compare builds at equal values of it),
+  pooled over the windows; bus reversals per minute; the share of the rows with the hands-on label (a column only).
+  The band powers are sums over Hann-weighted 4 s windows (the estimator of the 12-23 analysis and of its factory
+  benchmark): content just under 1 Hz leaks into the 1-2 Hz band, so these read higher than a band-pass filter run
+  over the drive (on the first road drive of the Phase 190 build 15-20 % higher on the same rows). Compare tables of
+  this tool with each other, not with filtered figures."""
+  P = P or _p205(d)
+  slow = _sm(P['bus'], 201)
+  rate = np.gradient(slow) * 100.0
+  base = P['lat'] & P['act'] & (P['v'] >= v_min) & ~P['busy'] & (np.abs(slow) < CALM_DEG) & (np.abs(rate) < CALM_DEG_S)
+  hand = P['press'] | _held_hand(d)
+  sig = {'request': P['req'], 'bus': P['bus'], 'MDPS angle': P['s2'], 'SAS': P['sas'], 'model': -MODEL_DEG_PER_K * _raw(d, ('k_model',))}
+  pw = {k: [] for k in sig}
+  rows, wins, dropped = np.zeros(P['n'], bool), 0, 0
+  for a, b in _runs(base):
+    for s in range(a, b - CALM_ROWS + 1, CALM_HOP):
+      if hand[s:s + CALM_ROWS].any():
+        dropped += 1
+        continue
+      wins += 1
+      rows[s:s + CALM_ROWS] = True
+      for k, x in sig.items():
+        if np.isfinite(x[s:s + CALM_ROWS]).all():
+          pw[k].append(_band_powers(x[s:s + CALM_ROWS]))
+  rms = {k: [float(np.sqrt(np.mean([p[j] for p in v]))) if v else math.nan for j in range(len(CALM_BANDS))] for k, v in pw.items()}
+  n = int(rows.sum())
+  km = _raw(d, ('k_model',))
+  fit = math.nan
+  if n and np.isfinite(km[rows]).all() and np.isfinite(P['req'][rows]).all() and np.ptp(km[rows]) > 0:
+    fit = float(-np.polyfit(km[rows], P['req'][rows], 1)[0])
+  return dict(windows=wins, dropped=dropped, s=n / 100.0, rms=rms, rev_min=float(bus_reversals(P['bus'])[rows].sum()) / (n / 6000.0) if n else math.nan,
+              hod=float((P['hod'][rows] > 0).mean()) if n and P['has_hod'] else math.nan, v=float(np.median(P['v'][rows])) if n else math.nan,
+              fit=fit, v_min=v_min, shock_rows=int((rows & (np.abs(P['tq']) >= STRICT_NM)).sum()))
+
+
+def handsoff_cuts(d, P=None):
+  """Hands-off gain cuts (the definition of the 12-23 analysis): the message gain falls 0.25 or more within 3 rows with
+  the message active, from 15 km/h, no press flag in the 0.5 s before, and |torque| under 90 in that half second less its
+  last 3 rows (the shock's own rise); 'strict' where it stayed under 60. Per cut the level before, the lowest level, the
+  rows until the gain is back within 0.02, the largest |torque| of the fall, the hands-on label before (a column only),
+  the time to a press flag within 1 s (a cut with one is the start of a grab), and the cause: from the stage gains and cause flags of a v24 archive where it has them (the stage of the chain
+  where the gain fell most, 0.02 or more under the one before, and the flags set during the fall), else only the marks of the step flags (mz_flags: which post-steps saw a hand
+  frame during the fall - a mark, not proof of which law cut the most)."""
+  P = P or _p205(d)
+  act, tq, press, v, n = P['act'], np.abs(P['tq']), P['press'], P['v'], P['n']
+  g = np.where(act, np.nan_to_num(P['gain']), 0.0)
+  F = step_flags(d)
+  stage = {k: _lagged_f(d, c) for k, c, _ in GAIN_STAGES}
+  why = _lagged(d, 'sp_gain_why')
+  staged = bool((stage['sent'] > 0).any())
+  fall = np.flatnonzero((g[1:] < g[:-1]) & act[1:] & act[:-1]) + 1
+  ev, nxt = [], CUT_QUIET + CUT_SKIP
+  for i in fall.tolist():
+    if i < nxt:
+      continue
+    j0 = max(i - CUT_WIN, 0)
+    if not act[j0:i].all() or g[j0:i].max() - g[i] < CUT_DROP:
+      continue
+    o = i
+    while o - 1 > j0 and g[o - 1] < g[o - 2]:
+      o -= 1
+    pre = slice(max(o - CUT_QUIET - CUT_SKIP, 0), o - CUT_SKIP)
+    if not (tq[pre] < CUT_NM[1]).all() or press[max(o - CUT_QUIET - CUT_SKIP, 0):o].any() or not act[pre].all() or v[o] < CUT_KPH:
+      continue
+    g0, j, lo, at = g[o - 1], i, g[i], i
+    while j < n and j - o < 400 and act[j] and g[j] < g0 - 0.02:
+      if g[j] < lo:
+        lo, at = g[j], j
+      j += 1
+    if staged:
+      prev, first, most = g0, None, 0.02
+      for k, _, nm in GAIN_STAGES:
+        if prev - stage[k][at] > most:
+          first, most = nm, prev - stage[k][at]
+        prev = stage[k][at]
+      bits = int(np.bitwise_or.reduce(why[o:at + 1]))
+      cause = (first or 'no stage under the one before') + ' [' + ', '.join(gc_names(bits)) + ']'
+    else:
+      bits = int(np.bitwise_or.reduce(F[o:at + 1]))
+      cause = ('steps 182 / 183 marked' if bits & MZF_HAND and bits & (MZF_PRETURN | MZF_AVOID) else
+               'shift or catch-up step marked' if bits & MZF_HAND else 'no step marked (before the post-steps)')
+    ev.append(dict(i=int(o), t=float(P['t'][o]), v=float(v[o]), g0=float(g0), low=float(lo), rows=int(j - o), tq=float(tq[o:at + 1].max()),
+                   strict=bool((tq[pre] < CUT_NM[0]).all()), hod=int(P['hod'][max(0, o - 1)]), cause=cause,
+                   flag_s=float(np.argmax(press[o:o + 100])) / 100.0 if press[o:o + 100].any() else math.nan))
+    nxt = max(j, i + 1)
+  m = act & (v >= CUT_KPH)
+  return dict(cuts=ev, staged=staged, hours=float(m.sum()) / 360000.0)
+
+
+def _lagged_f(d, name):
+  x = _col(d, name)
+  return np.r_[x[FLAG_LAG:], np.zeros(min(FLAG_LAG, len(x)))]
+
+
+def releases(d, P=None):
+  """Releases: a hand episode (the EPS flag, or |torque| of 250 or more; at least 20 such rows in the 1.5 s before) ends
+  and 40 rows with |torque| under 100 and no flag follow within 0.6 s, op steering for the next 1.5 s, from 30 km/h, no
+  blinker or lane change from 1 s before to 1.5 s after. Per release: the wheel and the request 0.1 s before, the wheel's
+  largest distance from the request up to 0.5 s after ('run'), the passive rows from 0.15 s before to 0.5 s after (the
+  wheel-outrun passive), the time until the bus is within 0.5 deg of the request and until the wheel is within 1 deg,
+  and the smallest lane margin of the next 2.5 s by the factory camera (both qualities 2 or more throughout) and by the
+  model's lines (rows with both probabilities 0.5 or more)."""
+  P = P or _p205(d)
+  n, t, tq, sas, req, bus, v = P['n'], P['t'], P['tq'], P['sas'], P['req'], P['bus'], P['v']
+  act = P['act']
+  hand = P['eps'] | (np.abs(tq) >= REL_NM)
+  quiet = (np.abs(tq) < REL_QUIET_NM) & ~P['eps']
+  blk = (_col(d, 'blink_state') > 0) if 'blink_state' in d else ((_col(d, 'lb') > 0) | (_col(d, 'rb') > 0))
+  lcs = _col(d, 'lcs') > 0
+  mm = np.fmin(-P['yl'], P['yr']) - HALF_W
+  mok = (P['pl'] >= 0.5) & (P['pr'] >= 0.5) & np.isfinite(mm)
+  out, i = [], 1
+  while i < n - 250:
+    if hand[i - 1] and not hand[i]:
+      j, ok = i, False
+      while j < i + 60 and j < n - 250:
+        if quiet[j:j + 40].all():
+          ok = True
+          break
+        if hand[j]:
+          break
+        j += 1
+      if (ok and P['lat'][j:j + 150].all() and v[j] >= REL_KPH and j >= 100 and not blk[j - 100:j + 150].any() and not lcs[j - 100:j + 150].any()
+          and hand[max(j - 150, 0):j].sum() >= 20):
+        r0 = j
+        pas = np.flatnonzero(~act[r0 - 15:r0 + 60])
+        k0 = (r0 - 15 + pas[-1] + 1) if len(pas) else r0
+        tb = tw = math.nan
+        for m in range(k0, min(k0 + 300, n)):
+          if act[m] and abs(bus[m] - req[m]) <= 0.5:
+            tb = float(t[m] - t[r0])
+            break
+        for m in range(max(r0, k0), min(r0 + 300, n)):
+          if abs(sas[m] - req[m]) <= 1.0:
+            tw = float(t[m] - t[r0])
+            break
+        w = slice(r0, r0 + 250)
+        fm = min(np.min(np.abs(P['fl'][w])), np.min(np.abs(P['fr'][w]))) - HALF_W if P['fq'][w].all() and np.isfinite(P['fl'][w]).all() else math.nan
+        out.append(dict(i=int(r0), t=float(t[r0]), v=float(v[r0]), wheel=float(sas[r0 - 10]), req=float(req[r0 - 10]),
+                        run=float(np.nanmax(np.abs(sas[r0 - 10:r0 + 50] - req[r0 - 10:r0 + 50]))), passive=int((~act[r0 - 15:r0 + 50]).sum()),
+                        t_bus=tb, t_wheel=tw, margin_f=float(fm), margin_m=float(mm[w][mok[w]].min()) if mok[w].any() else math.nan))
+        i = j + 40
+        continue
+    i += 1
+  return dict(releases=out, active_min=float(act.sum()) / 6000.0)
+
+
+def pitch_change(d):
+  """The change of the car's pitch over 1 s (deg): the 0.5 s mean of the calibrated pitch (column pose_pitch) 0.5 s
+  later less 0.5 s earlier. An archive without it uses the logged cc_pitch_d1s of a v24 archive read 0.5 s later: that
+  column is the pitch now less 1 s ago, so 50 rows on it is the same centred change (without the 0.5 s means), else NaN."""
+  n = len(d['T'])
+  if 'pose_pitch' in d and np.isfinite(np.asarray(d['pose_pitch'], float)).any():
+    c = np.cumsum(np.r_[0.0, np.degrees(np.nan_to_num(np.asarray(d['pose_pitch'], float)))])
+    i = np.arange(n)
+    lo, hi = np.clip(i - 25, 0, n), np.clip(i + 26, 0, n)
+    pit = (c[hi] - c[lo]) / (hi - lo)                                     # the mean of the rows there are (no pull to 0 at the ends)
+    dp = np.full(n, np.nan)
+    dp[50:n - 50] = pit[100:] - pit[:n - 100]
+    return dp
+  x = _raw(d, ('cc_pitch_d1s',))
+  return np.r_[x[50:], np.full(min(50, len(x)), np.nan)]
+
+
+def crest_margins(d, P=None):
+  """Crest-aware lane margins on hands-off op steering from 30 km/h (no press flag or held hand in the second before,
+  |torque| under 120, no blinker or lane change). The model reads the lane narrow where the road falls away (pitch change over 1 s beyond -0.6 deg, a
+  crest) and wide in a sag (+0.6 deg), so there the nearer margin is scored with the factory camera's lines where they
+  are readable (both qualities 2 or more, under 2.0 m, width 2.4-4.2 m). Per class (flat: within 0.3 deg): seconds with
+  both systems reading, the median of model width - factory width, and the time under 0.20 m / under 0 m by each; then
+  the drive's totals by the model alone and crest-aware (factory lines on crest and sag rows, the model's elsewhere)."""
+  P = P or _p205(d)
+  dp = pitch_change(d)
+  wf, wm = P['fr'] - P['fl'], P['yr'] - P['yl']
+  fok = P['fq'] & (np.abs(P['fl']) < 2.0) & (np.abs(P['fr']) < 2.0) & (wf > 2.4) & (wf < 4.2)
+  mok = (np.minimum(P['pl'], P['pr']) >= 0.5) & (wm > 1.8) & (wm < 5.0)
+  rows = P['lat'] & ~_prior(P['press'] | _held_hand(d), 100) & (np.abs(P['tq']) < STRICT_NM) & ~P['busy'] & (P['v'] >= 30.0) & np.isfinite(dp)
+  mm, fm = np.fmin(-P['yl'], P['yr']) - HALF_W, np.fmin(-P['fl'], P['fr']) - HALF_W
+  cls = {'crest': dp <= -CREST_DEG, 'sag': dp >= CREST_DEG, 'flat': np.abs(dp) < 0.3}
+  out = dict(classes={}, rows_s=float(rows.sum()) / 100.0, has_pitch=bool(np.isfinite(dp).any()), has_fcam='fcam_l' in d)
+  for nm, c in cls.items():
+    k = rows & c & fok & mok
+    out['classes'][nm] = dict(s=float(k.sum()) / 100.0, dw=float(np.median((wm - wf)[k])) if k.any() else math.nan,
+                              m20=float((k & (mm < 0.20)).sum()) / 100.0, m0=float((k & (mm < 0.0)).sum()) / 100.0,
+                              f20=float((k & (fm < 0.20)).sum()) / 100.0, f0=float((k & (fm < 0.0)).sum()) / 100.0)
+  swap = rows & (cls['crest'] | cls['sag']) & fok
+  aware, ok = np.where(swap, fm, mm), swap | (rows & mok)
+  base = rows & mok
+  out['model'] = dict(s=float(base.sum()) / 100.0, u20=float((base & (mm < 0.20)).sum()) / 100.0, u0=float((base & (mm < 0.0)).sum()) / 100.0)
+  out['aware'] = dict(s=float(ok.sum()) / 100.0, u20=float((ok & (aware < 0.20)).sum()) / 100.0, u0=float((ok & (aware < 0.0)).sum()) / 100.0,
+                      swapped_s=float(swap.sum()) / 100.0)
+  return out
+
+
+def _pass_stats(d, P, a, b, dp=None):
+  """One pass of a place, rows a..b: speed, the turn, the inner-line margin by both systems, hands, gain, request - wheel."""
+  w = slice(max(a, 0), min(b, P['n']))
+  k = _sm(P['k'], 51)[w]
+  kp = float(k[np.argmax(np.abs(k))]) if len(k) else 0.0
+  right = kp > 0                                                          # k > 0 is a right turn: the inner line is the right one
+  im = (P['yr'][w] if right else -P['yl'][w]) - HALF_W
+  mok = (P['pr'][w] if right else P['pl'][w]) >= 0.5
+  fline = P['fr'][w] if right else -P['fl'][w]
+  fok = P['fq'][w] & (np.abs(fline) < 2.0)
+  dpw = (dp if dp is not None else pitch_change(d))[w]
+  return dict(a=int(w.start), b=int(w.stop), t=float(P['t'][w.start]), v=float(np.median(P['v'][w])), k=kp * 1e3, turn='right' if right else 'left',
+              inner_m=float(im[mok].min()) if mok.any() else math.nan, inner_f=float((fline[fok] - HALF_W).min()) if fok.any() else math.nan,
+              u20_m=float((mok & (im < 0.20)).sum()) / 100.0, u20_f=float((fok & (fline - HALF_W < 0.20)).sum()) / 100.0,
+              press=float(P['press'][w].sum()) / 100.0, tq=float(np.abs(P['tq'][w]).max()), gain=float(np.nanmin(np.where(P['act'][w], P['gain'][w], 0.0))),
+              gap=float(np.nanmax(np.abs(P['req'][w] - P['sas'][w]))), pitch=float(np.nanmax(np.abs(dpw))) if np.isfinite(dpw).any() else math.nan,
+              hod=float((P['hod'][w] > 0).mean()) if P['has_hod'] else math.nan)
+
+
+def place_ref(ref, t_ref, half_s=PLACE_HALF_S):
+  """A fixed place from a reference archive and the time of its pass (s from the archive's first row): the position and
+  heading there, the positions half_s before and after, and the reference pass's own numbers. None without a position."""
+  P = _p205(ref)
+  x, y, hdg = _gps_track(ref)
+  i = int(np.searchsorted(P['t'], t_ref))
+  a, b = i - int(half_s * 100), i + int(half_s * 100)
+  la = _col(ref, 'gps_lat')
+  if a < 0 or b >= P['n'] or la[i] == 0 or la[a] == 0 or la[b] == 0:
+    return None
+  return dict(x=float(x[i]), y=float(y[i]), hdg=float(hdg[i]), xa=float(x[a]), ya=float(y[a]), xb=float(x[b]), yb=float(y[b]), half=int(half_s * 100),
+              t_ref=float(t_ref), stats=_pass_stats(ref, P, a, b))
+
+
+def place_passes(d, place, P=None, r_m=PLACE_M, hdg_tol=PLACE_HDG):
+  """The drive's passes of a place: runs of rows within r_m of the reference point (heading within hdg_tol where both
+  are known), each from the row nearest the reference's start point to the row nearest its end point (the reference's
+  own time span around the closest row where the track does not come within r_m of those)."""
+  P = P or _p205(d)
+  x, y, hdg = _gps_track(d)
+  have = _col(d, 'gps_lat') != 0
+  dist = np.where(have, np.hypot(x - place['x'], y - place['y']), np.inf)
+  dh = np.abs((hdg - place['hdg'] + 180.0) % 360.0 - 180.0)
+  near = (dist <= r_m) & ~(dh > hdg_tol)                                   # an unknown heading (NaN) passes
+  dp, out = pitch_change(d), []
+  for s, e in _merge_runs(near, 300, 1):
+    j = s + int(np.argmin(dist[s:e]))
+    lo, hi = max(0, j - 3 * place['half']), min(P['n'], j + 3 * place['half'])
+    da = np.where(have[lo:j + 1], np.hypot(x[lo:j + 1] - place['xa'], y[lo:j + 1] - place['ya']), np.inf)
+    db = np.where(have[j:hi], np.hypot(x[j:hi] - place['xb'], y[j:hi] - place['yb']), np.inf)
+    a = lo + int(np.argmin(da)) if len(da) and da.min() <= r_m else j - place['half']
+    b = j + int(np.argmin(db)) if len(db) and db.min() <= r_m else j + place['half']
+    if b - a < 50:
+      continue
+    out.append(dict(_pass_stats(d, P, a, b, dp), off_m=float(dist[j]), t_mid=float(P['t'][j])))
+  return out
+
+
+def p205_drive(d, places=()):
+  P = _p205(d)
+  return dict(opposed=opposed_hand(d, P), onsets=press_onsets(d, P), calm=straight_calm(d, P), cuts=handsoff_cuts(d, P), releases=releases(d, P),
+              crest=crest_margins(d, P), places=[(pl, place_passes(d, pl, P)) for pl in places], has_hod=P['has_hod'])
+
+
+def _nf(x, fmt='%5.2f', none='    -'):
+  return fmt % x if x is not None and np.isfinite(x) else none
+
+
+def _print_pass(tag, s, off=None):
+  print(f"     {tag:12s} {s['t']:8.1f} {(s['b'] - s['a']) / 100.0:5.1f} {s['v']:5.1f} {s['turn']:5s} {s['k']:+6.2f} | {_nf(s['inner_m'], '%+5.2f')} {s['u20_m']:4.1f} "
+        f"{_nf(s['inner_f'], '%+5.2f')} {s['u20_f']:4.1f} | {s['press']:5.2f} {s['tq']:5.0f} {s['gain']:4.2f} {s['gap']:5.1f} {_nf(s['pitch'], '%4.1f', '   -')} "
+        f"{_nf(100 * s['hod'], '%3.0f', '  -')} {_nf(off, '%4.0f', '   -')}")
+
+
+def print_p205(name, s):
+  print(f'== Phase 205 tables  {name}')
+  o = s['opposed']
+  tw = o['twist']
+  print(f" (a) opposed hand under the press thresholds (mean torque >= {OPP_NM:.0f}, no press flag, gain >= {OPP_GAIN}, bus >= {OPP_DEG} deg beyond the wheel "
+        f"against the hand, >= {OPP_ROWS / 100.0} s); op steering {o['lat_s']:.0f} s")
+  print('     SAS - MDPS angle = ' + (f'{tw[0]:+.2f} {tw[1]:+.2f} deg per 100 torque units (the column twist: that much of the SAS frame is the hand itself)'
+                                       if tw else 'not fitted (no MDPS angle in this archive)'))
+  print('     wheel read by                runs      s  under 45 km/h  freeze flag  press fade  press flag within 1 s')
+  for nm, f in o['frames'].items():
+    print(f"     {nm:27s} {f['runs']:4d} {f['s']:6.1f}       {100 * f['slow']:3.0f} %        {100 * f['freeze']:3.0f} %    {f['fade']:5.2f} deg   {f['pressed_after']:3d} of {f['runs']}")
+  r = s['onsets']
+  if r:
+    lead, ps, p2 = np.array([x['lead'] for x in r]), np.array([x['peak_sas'] for x in r]), np.array([x['peak_s2'] for x in r])
+    print(f"     press onsets from {ONSET_KPH:.0f} km/h: {len(r)}; torque >= {OPP_NM:.0f} before the flag: median {np.median(lead):.2f} s, p90 {np.percentile(lead, 90):.2f} s, "
+          f"0.5 s or longer {int((lead >= 0.5).sum())}")
+    print(f"     peak gain x opposing degrees in the second before: SAS median {np.nanmedian(ps):.2f} (>= 1.0: {int((ps >= 1.0).sum())}), "
+          + (f"MDPS angle median {np.nanmedian(p2):.2f} (>= 1.0: {int((p2 >= 1.0).sum())})" if np.isfinite(p2).any() else 'no MDPS angle')
+          + (f"; hands-on label on 1-2 s before: {sum(x['hod_on'] > 0.5 for x in r)}" if s['has_hod'] else '')
+          + f"; under 45 km/h: {sum(x['v'] < 45.0 for x in r)}")
+  else:
+    print(f'     no press onset from {ONSET_KPH:.0f} km/h with op steering')
+  c = s['calm']
+  print(f" (b) straight calm at {c['v_min']:.0f} km/h and above: {c['windows']} windows of 4 s over {c['s']:.0f} s ({c['dropped']} more with a hand left out; "
+        f"{c['shock_rows']} rows of |torque| >= {STRICT_NM:.0f} without a held hand stay in)")
+  if c['windows']:
+    print('     RMS deg     request    bus   MDPS    SAS  model')
+    for j, (lo, hi) in enumerate(CALM_BANDS):
+      print(f'     {lo:.0f}-{hi:.0f} Hz      ' + ' '.join(_nf(c['rms'][k][j], '%6.3f', '     -') for k in CALM_SIGNALS))
+    print(f"     bus reversals {c['rev_min']:.0f} per minute; median speed {c['v']:.0f} km/h; hands-on label on {_nf(100 * c['hod'], '%.0f', '-')} % of the rows; "
+          f"request per model curvature fitted {_nf(c['fit'], '%.0f', '-')} deg per 1/m (table scale {MODEL_DEG_PER_K:.0f})")
+  g = s['cuts']
+  ev = g['cuts']
+  print(f" (c) hands-off gain cuts (fall >= {CUT_DROP} within {CUT_WIN} rows, quiet half second before): {len(ev)} in {g['hours']:.3f} h of active message from "
+        f"{CUT_KPH:.0f} km/h ({sum(x['strict'] for x in ev)} strict: torque under {CUT_NM[0]:.0f}); cause from "
+        + ('the stage gains and cause flags' if g['staged'] else 'the step-flag marks only (no stage columns in this archive)'))
+  if ev:
+    print('          t    row    v   from  low rows  |tq| strict HOD flag(s)  cause')
+  for x in ev:
+    print(f"     {x['t']:8.2f} {x['i']:6d} {x['v']:4.0f}  {x['g0']:4.2f} {x['low']:4.2f} {x['rows']:4d} {x['tq']:5.0f}  {'yes' if x['strict'] else ' no'}   {x['hod']:2d}  {_nf(x['flag_s'])}   {x['cause']}")
+  rl = s['releases']
+  R = rl['releases']
+  big = [x for x in R if x['run'] >= 3.0 and abs(x['wheel'] - x['req']) <= REL_AT_DEG]
+  print(f" (d) releases: {len(R)} in {rl['active_min']:.1f} active minutes; the wheel was within {REL_AT_DEG} deg of the request and then ran 3 deg or more from it: "
+        f"{len(big)}, of those with 5 or more passive rows: {sum(x['passive'] >= 5 for x in big)}; time until the wheel is back, median: all "
+        f"{_nf(np.nanmedian([x['t_wheel'] for x in R]) if R else math.nan, '%.2f', '-')} s, those {_nf(np.nanmedian([x['t_wheel'] for x in big]) if big else math.nan, '%.2f', '-')} s")
+  if R:
+    print('          t    row     v  wheel    req   run passive  bus back wheel back  margin 2.5 s: camera model')
+  for x in R:
+    print(f"     {x['t']:8.2f} {x['i']:6d} {x['v']:5.1f} {x['wheel']:+6.1f} {x['req']:+6.1f} {x['run']:5.1f} {x['passive']:5d}     {_nf(x['t_bus'])}      {_nf(x['t_wheel'])}"
+          f"                 {_nf(x['margin_f'], '%+5.2f')} {_nf(x['margin_m'], '%+5.2f')}")
+  cr = s['crest']
+  print(f" (e) crest-aware lane margins, hands-off op steering from 30 km/h ({cr['rows_s']:.0f} s)"
+        + ('' if cr['has_pitch'] else ': no pitch in this archive') + ('' if cr['has_fcam'] else ': no factory-camera lines in this archive'))
+  print('     pitch change over 1 s      both read  model - camera width   model: <0.20 m  <0 m   camera: <0.20 m  <0 m')
+  for nm, lab in (('crest', f'crest (<= -{CREST_DEG} deg)'), ('flat', 'flat (within 0.3 deg)'), ('sag', f'sag (>= +{CREST_DEG} deg)')):
+    x = cr['classes'][nm]
+    print(f"     {lab:24s} {x['s']:8.1f} s          {_nf(x['dw'], '%+5.2f')} m           {x['m20']:6.1f} s {x['m0']:5.1f} s          {x['f20']:6.1f} s {x['f0']:5.1f} s")
+  print(f"     nearer margin, model lines alone: {cr['model']['s']:.0f} s read, under 0.20 m {cr['model']['u20']:.1f} s, under 0 m {cr['model']['u0']:.1f} s; "
+        f"crest-aware ({cr['aware']['swapped_s']:.1f} s scored by the camera): {cr['aware']['s']:.0f} s read, under 0.20 m {cr['aware']['u20']:.1f} s, "
+        f"under 0 m {cr['aware']['u0']:.1f} s")
+  if s['places']:
+    print(' (f) fixed places (inner line of the turn; reference pass first)')
+    print('     pass            from s   dur     v turn  k1e3  | model inner <0.20  camera <0.20 | press  |tq| gain   gap pitch HOD%  off m')
+  for n, (pl, passes) in enumerate(s['places']):
+    _print_pass(f'place {n + 1} ref', pl['stats'])
+    for q in passes:
+      _print_pass('  this drive', q, q['off_m'])
+    if not passes:
+      print('       this drive does not pass it')
+  return s
+
+
+def p205(archives, places=(), half_s=PLACE_HALF_S, name=os.path.basename):
+  """places: (reference archive, time of the reference pass in s from its first row) pairs."""
+  refs = []
+  for path, t_ref in places:
+    pl = place_ref(_load_cols(path, P205_COLS), t_ref, half_s)
+    if pl is None:
+      print(f'place at {t_ref:.0f} s of {name(path)}: no position there, left out')
+    else:
+      refs.append(pl)
+  out = {}
+  for p in archives:
+    out[name(p)] = print_p205(name(p), p205_drive(_load_cols(p, P205_COLS), refs))
+  return out
+
+
+P205_COLS = ('T', 'v', 'tq_s', 'pressed', 'hand_flags', 'lat', 'lb', 'rb', 'lcs', 'blink_state', 'ang', 'mdps_ang2_hold', 'mdps_ang', 'k_meas', 'k_model',
+             'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r', 'fcam_l', 'fcam_r', 'fcam_ql', 'fcam_qr', 'gain', 'tx_step_gain', 'tx_step_active', 'tx_active',
+             'tx_step_angle', 'wire', 'cc_used', 'apply', 'hod', 'sp_guard', 'cc_fade', 'mz_flags', 'pose_pitch', 'gps_lat', 'gps_lon',
+             'sp_gain_own', 'sp_gain_shift', 'sp_gain_last', 'sp_gain_sent', 'sp_gain_why', 'cc_pitch_d1s')
+
+
 def _load(path):
   with np.load(path, allow_pickle=True) as z:
     return {k: z[k] for k in z.files}
@@ -1744,8 +2384,15 @@ def main(argv=None):
   s6.add_argument('--no-replay', action='store_true', help='log only: no ledger, sizes estimated from the logged fields')
   s6.add_argument('--save-replay', default=None, metavar='DIR', help='keep the replays there as p182_<archive>')
   s6.add_argument('--slip', default=None, choices=('guard', 'logged', 'none'))
+  s7 = sub.add_parser('p205', help='Phase 205 tables: opposed hand, straight calm, hands-off gain cuts, releases, crest-aware margins, fixed places')
+  s7.add_argument('archives', nargs='+')
+  s7.add_argument('--place', nargs=2, action='append', default=[], metavar=('REFERENCE', 'SECONDS'),
+                  help='a fixed place: a reference archive and the time of its pass there (s from its first row); may be given several times')
+  s7.add_argument('--place-half-s', type=float, default=PLACE_HALF_S, help='the pass is read this long before and after that time')
   a = ap.parse_args(argv)
   name = lambda p: os.path.basename(p)[:14]  # noqa: E731
+  if a.cmd == 'p205':
+    return p205(a.archives, [(p, float(t)) for p, t in a.place], a.place_half_s, name)
   if a.cmd == 'p182':
     if a.replay is not None and len(a.replay) != len(a.archives):
       ap.error('--replay needs one output per archive')

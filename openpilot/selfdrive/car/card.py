@@ -32,6 +32,8 @@ REPLAY = "REPLAY" in os.environ
 # i6n Phase 148 (report §179 5.2 / §180): log cleanup. FCAM_LANES_LOG: carStateSP.fcamLane* (Phase 130, with
 # controlsState.laneOneSide*) not written; True brings them back (with controlsd LANE_ONESIDE_LOG, the Phase 130 flag).
 # capnp structs are fixed size, so this does not shrink the raw rlog; only the compressed size gains (<= ~1.3 kB/s).
+# Phase 205: looked at again for the lane telemetry and left off - the same lines are in every rlog as the raw 0x1B5
+# (the route extractor's fcam_l / fcam_r / fcam_ql / fcam_qr), so writing them here again would cost that size for nothing new.
 # MDPS_ZERO_LOG_ON_CHANGE: carStateSP.mdpsZeroOffset* (Phase 131) only on the frames where the offset or its validity
 # changed, and again every MDPS_ZERO_LOG_REFRESH_FRAMES (10 s at 100 Hz, so each segment carries the value) - the other
 # frames read 0 / 0 / False; the route extractor holds the last written value; False = every frame.
@@ -305,6 +307,18 @@ class Car:
     CS_SP.mdpsZeroBusDeg = _bd if math.isfinite(_bd) else 0.0
     _mzf = int(getattr(self.CI.CC, 'mdps_zero_flags', 0))   # review r2 (MZF_*; not in steerGuardFlags)
     CS_SP.mdpsZeroFlags = _mzf & 0xFF
+    # i6n Phase 198 (log only): two of the steps in mdpsZeroBusDeg on their own (the lane share, the pre-turn removal) and
+    # why the lane share on the bus is not the one requested (carcontroller LSB_*)
+    CS_SP.laneShareBusDeg = int(getattr(self.CI.CC, 'la_q', 0) or 0) / 10.0
+    CS_SP.preturnOffBusDeg = int(getattr(self.CI.CC, 'pto_c', 0) or 0) / 10.0
+    CS_SP.laneShareBusFlags = int(getattr(self.CI.CC, 'la_why', 0) or 0) & 0xFF
+    # i6n Phase 205 (log only): the message gain at four places of the car controller's chain (one byte each, gain / 0.004)
+    # and why it is held down, with the hand-back states the other flag words lack (carcontroller GC_* / HB_*)
+    _gl = getattr(self.CI.CC, 'gain_log', None) or (0, 0)
+    _gs = int(_gl[0] or 0)
+    CS_SP.gainStageOwn, CS_SP.gainStageShift = _gs & 0xFF, (_gs >> 8) & 0xFF
+    CS_SP.gainStageLast, CS_SP.gainStageSent = (_gs >> 16) & 0xFF, (_gs >> 24) & 0xFF
+    CS_SP.gainCauseFlags = int(_gl[1] or 0) & 0xFFFF
     # i6n Phase 145: the clone guard (GF_* bits: bound / pre-138 clone / dry clone / clone failed), telemetry only
     CS_SP.steerGuardFlags = int(getattr(self.CI.CC, 'guard_flags', 0)) & 0xFF
     # i6n Phase 151: the wiper lever position for selfdrived's heavy-rain notice (display only); -1 = not known

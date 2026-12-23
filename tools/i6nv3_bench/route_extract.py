@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v22 12-22): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -161,6 +161,25 @@ Saved (carState-rate grid, T relative to the first log message):
     mdps_ang2_hold = bus-1 STEERING_ANGLE_2 (deg, NaN before the first sample), mdps_ang2_age in ms (-1 if absent).
     mdps_step_can = largest absolute step between consecutive bus-1 samples received this cycle, including the step
     from the previous cycle's last sample, in 0.1 degree CAN units. Zero if no new pair. See Hyundai CarState.
+  v23 (Phase 198): the lane share by part and what reached the bus (log-only fields; 0 in logs without them).
+    cc_share_wh / cc_share_in = carControlSP.laneShareWithheldDeg / laneShareInnerDeg: the two parts of cc_avoid_wh after
+      their gates (the withheld share of Phases 183 / 186, the inner margin share of Phase 189; wheel deg, + = left);
+      cc_share_why = laneShareInnerFlags (controlsd LIS_*: why the inner share is 0 or reduced). Held like cc_avoid_wh.
+    sp_share_bus / sp_pto_bus = carStateSP.laneShareBusDeg / preturnOffBusDeg (deg): the lane share and the pre-turn
+      removal on the bus on their own (both are in mz_bus); sp_share_flags = laneShareBusFlags (carcontroller LSB_*: why
+      the share on the bus is not the one requested). As mz_bus, row k holds the controller's state after the step of
+      row k - 2. A log of a build without the fields reads 0 in all six (a reader cannot tell a missing field from a 0;
+      a build with them sets a reason bit on nearly every steering frame).
+  v24 (Phase 205): log-only telemetry of the gain chain and of the lane (0 in logs without the fields).
+    sp_gain_own / sp_gain_shift / sp_gain_last / sp_gain_sent = carStateSP.gainStageOwn / Shift / Last / Sent x 0.004: the
+      message gain entering the car controller's post-steps (after the Phase 107 / 120 ratio, the handover and the hold
+      freeze), after the zero-offset and catch-up steps, entering the two last steps, and in the message (0 in a passive
+      frame). sp_gain_why = gainCauseFlags (carcontroller GC_* / HB_*: which law holds the gain down; freeze on, engage
+      taper, its tail, Phase 172 passive). As mz_bus, row k holds the controller's state after the step of row k - 2.
+    cc_lat_cap = bit 13 of carControlSP.laneShareInnerFlags (the lateral-acceleration limit holds the request under the
+      demand), cc_lane_open = bits 14-15 (0 none, 1 the lane opens to the left, 2 to the right), cc_pitch_d1s =
+      pitchChange1s x 0.05 (deg: the car's pitch now minus 1 s ago). Held like cc_avoid_wh. cc_share_why keeps bits 0-12
+      (the reasons of the inner share) only.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -174,7 +193,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 22
+VERSION = 24
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -340,6 +359,27 @@ def ccsp_fields(x):
           float(getattr(x, "laneAvoidWithheldDeg", 0.0)))
 
 
+def share_fields(x):
+  """v23: carControlSP (laneShareWithheldDeg, laneShareInnerDeg, laneShareInnerFlags); a field the schema or the log
+  lacks reads 0."""
+  return (float(getattr(x, "laneShareWithheldDeg", 0.0)), float(getattr(x, "laneShareInnerDeg", 0.0)),
+          int(getattr(x, "laneShareInnerFlags", 0)) & 0x1FFF)   # (v24: bits 13-15 are log_fields')
+
+
+def log_fields(x):
+  """v24: carControlSP (bit 13 of laneShareInnerFlags, its bits 14-15 as 0 / 1 left / 2 right, pitchChange1s in deg); a
+  field the schema or the log lacks reads 0."""
+  f = int(getattr(x, "laneShareInnerFlags", 0))
+  return (f >> 13) & 1, (f >> 14) & 3, 0.05 * int(getattr(x, "pitchChange1s", 0))
+
+
+def gain_fields(x):
+  """v24: carStateSP (gainStageOwn / Shift / Last / Sent as gains, gainCauseFlags); a field the schema or the log lacks
+  reads 0."""
+  return (*(0.004 * int(getattr(x, k, 0)) for k in ("gainStageOwn", "gainStageShift", "gainStageLast", "gainStageSent")),
+          int(getattr(x, "gainCauseFlags", 0)))
+
+
 class Extractor:
   """feed() every log message in order, then result() -> dict of arrays (None without carState)."""
 
@@ -417,10 +457,14 @@ class Extractor:
                       getattr(m.carStateSP, "mdpsZeroFastDeg", 0.0), getattr(m.carStateSP, "mdpsZeroCompDeg", 0.0),
                       getattr(m.carStateSP, "mdpsZeroCompBlocks", 0),
                       getattr(m.carStateSP, "mdpsZeroBusDeg", 0.0), getattr(m.carStateSP, "mdpsZeroFlags", 0),   # v17
-                      getattr(m.carStateSP, "steerGuardFlags", 0), getattr(m.carStateSP, "handFlags", 0)))   # v19
+                      getattr(m.carStateSP, "steerGuardFlags", 0), getattr(m.carStateSP, "handFlags", 0),   # v19
+                      getattr(m.carStateSP, "laneShareBusDeg", 0.0), getattr(m.carStateSP, "preturnOffBusDeg", 0.0),
+                      getattr(m.carStateSP, "laneShareBusFlags", 0),   # v23
+                      *gain_fields(m.carStateSP)))   # v24
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
-                        *ccsp_fields(m.carControlSP)))   # v18, v20
+                        *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),   # v18, v20, v23
+                        *log_fields(m.carControlSP)))   # v24
     elif w == "selfdriveStateSP":
       x = m.selfdriveStateSP.mads
       self.mads.append((t, int(x.state.raw), x.enabled, x.active, x.available))
@@ -747,6 +791,16 @@ class Extractor:
       cc_corner_add=res(self.ccsp, 5, kind="since"), cc_slip=res(self.ccsp, 6, kind="since").astype(np.int64),
       # v20
       cc_avoid_wh=res(self.ccsp, 7, kind="since"),
+      # v23
+      cc_share_wh=res(self.ccsp, 8, kind="since"), cc_share_in=res(self.ccsp, 9, kind="since"),
+      cc_share_why=res(self.ccsp, 10, kind="since").astype(np.int64),
+      sp_share_bus=res(sp, 17, kind="since"), sp_pto_bus=res(sp, 18, kind="since"),
+      sp_share_flags=res(sp, 19, kind="since").astype(np.int64),
+      # v24
+      sp_gain_own=res(sp, 20, kind="since"), sp_gain_shift=res(sp, 21, kind="since"), sp_gain_last=res(sp, 22, kind="since"),
+      sp_gain_sent=res(sp, 23, kind="since"), sp_gain_why=res(sp, 24, kind="since").astype(np.int64),
+      cc_lat_cap=res(self.ccsp, 11, kind="since") > 0.5, cc_lane_open=res(self.ccsp, 12, kind="since").astype(np.int64),
+      cc_pitch_d1s=res(self.ccsp, 13, kind="since"),
       # v22
       v_raw=CS[:, 18], mdps_ang2_hold=angle2, mdps_ang2_age=age2, mdps_step_can=step,
       cb_req_hold=res(cbm, 1, np.nan, kind="since"),

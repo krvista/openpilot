@@ -21,6 +21,26 @@ Q = P.POST_STEP_CUT_QUIET_FRAMES
 
 
 @pytest.fixture
+def _before_phase201():
+  """the amounts pinned by the tests that ask for this fixture are those of the build before Phase 201 (the limit on how
+  far the avoidance add leads the wheel, which keeps part of it off the bus while the wheel stands, as it does in these
+  rigs; a gain cut such a test waits for no longer comes): held off for those tests only, every other test of the file
+  runs as shipped; its own tests are in test_phase201.py"""
+  saved = P.POST_STEP_BEYOND_LIMIT
+  P.POST_STEP_BEYOND_LIMIT = False
+  yield
+  P.POST_STEP_BEYOND_LIMIT = saved
+
+
+@pytest.fixture
+def _before_phase201_add(request):
+  """_before_phase201 for the cases with the avoidance add on the bus (the gain cut they wait for);
+  the other cases of the test run as shipped"""
+  if request.node.callspec.params["which"] != "pre-turn":
+    request.getfixturevalue("_before_phase201")
+
+
+@pytest.fixture
 def whole_share():
   """the wheel of these scenes does not follow the share: the share whole on the bus, without Phase 190's play and its limit
   against the wheel (with them there is nothing left to cut: test_a_light_hand_finds_no_cut_as_shipped, test_phase190.py)"""
@@ -65,6 +85,7 @@ def test_order_of_the_steps():
   assert at == sorted(at)
 
 
+@pytest.mark.usefixtures("_before_phase201_add")
 @pytest.mark.parametrize("which", ["both", "pre-turn", "avoidance"])
 def test_fast_climb_back_after_a_cut_of_the_new_steps(whole_share, which):
   """a one-frame 130 Nm road spike while the steps hold the bus away from the build's angle: that strict frame has its
@@ -97,6 +118,7 @@ def test_no_fast_climb_in_rain_or_with_a_hand():
   assert run(sc, wh)[190:240] == run(sc, wh, POST_STEP_CUT_RISE=0.0)[190:240]
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_telemetry_is_the_total_shift(whole_share):
   sc = spike_case(tq=0.0)
   wh = np.full(sc['n'], 1.5)

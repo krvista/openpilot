@@ -29,6 +29,18 @@ N = int(round(cd.LANE_INNER_DELAY_S / cd.DT_CTRL))
 
 
 @pytest.fixture
+def _before_phase201():
+  """the amounts pinned by the tests that ask for this fixture are those of the build before Phase 201 (the limit on how
+  far the avoidance add leads the wheel, which keeps part of it off the bus while the wheel stands, as it does in these
+  rigs; a gain cut such a test waits for no longer comes): held off for those tests only, every other test of the file
+  runs as shipped; its own tests are in test_phase201.py"""
+  saved = P.POST_STEP_BEYOND_LIMIT
+  P.POST_STEP_BEYOND_LIMIT = False
+  yield
+  P.POST_STEP_BEYOND_LIMIT = saved
+
+
+@pytest.fixture
 def inner():
   saved = {k: getattr(cd, k) for k in ("LANE_INNER_SHARE", "LANE_AVOID_WITHHELD_CURVE")}
   cd.LANE_INNER_SHARE = cd.LANE_AVOID_WITHHELD_CURVE = True
@@ -395,6 +407,7 @@ def test_limit_is_the_request_with_lane_terms_and_withheld_share(inner, monkeypa
   assert np.abs(a[:, 2]).max() > 1e-4 and a[:, 0] == pytest.approx(a[:, 3] + a[:, 1] + a[:, 2], abs=1e-6)
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_an_s_curve_never_points_to_the_inside(inner):
   # to the right with a plan inside, then to the left with a plan inside of that curve as well
   def st(k):
@@ -470,6 +483,7 @@ def test_seeded_streams_same_request_outward_and_limited(inner, seed):
 
 # ---- on the car controller (unchanged) --------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("_before_phase201")
 @pytest.mark.parametrize("nm", [70.0, 130.0, 260.0, 420.0])
 @pytest.mark.parametrize("sg", [1, -1])
 def test_a_hand_in_the_middle_of_a_share(inner, nm, sg):

@@ -4,6 +4,7 @@ route_extract v20 adds cc_avoid_wh (CarControlSP.laneAvoidWithheldDeg) and keeps
 replay_cc.py feeds the column to the car step as it feeds the pre-turn add; first_drive_checks.py p182 reads both: step
 shares, gain cuts, blocked frames, the strict ledger against the three steps off, the same corner entries on other drives
 and avoidances in which the add pulled the car back. Synthetic logs and arrays only."""
+import functools
 import json
 import math
 import os
@@ -21,6 +22,34 @@ BENCH = os.path.join(ROOT, "tools", "i6nv3_bench")
 rc = _load("replay_cc_p185", "replay_cc.py")
 f = _load("first_drive_checks_p185", "first_drive_checks.py")
 N = 400
+
+
+@pytest.fixture
+def _before_phase201():
+  """the amounts pinned by the tests that ask for this fixture are those of the build before Phase 201 (the limit on how
+  far the avoidance add leads the wheel, which keeps part of it off the bus while the wheel stands, as it does in these
+  rigs): held off for those tests only, every other test of the file runs as shipped (the archive `grabbed` is made
+  with it held off, see _made_before_phase201); its own tests are in test_phase201.py"""
+  P = ccmod.CarControllerParams
+  saved = P.POST_STEP_BEYOND_LIMIT
+  P.POST_STEP_BEYOND_LIMIT = False
+  yield
+  P.POST_STEP_BEYOND_LIMIT = saved
+
+
+def _made_before_phase201(fn):
+  """for the module-scoped archive `grabbed`: the Phase 201 limit is held off while the archive is made and replayed
+  (its amounts are pinned below), and only then - the tests that read the archive run as shipped"""
+  @functools.wraps(fn)
+  def made(*a, **k):
+    P = ccmod.CarControllerParams
+    saved = P.POST_STEP_BEYOND_LIMIT
+    P.POST_STEP_BEYOND_LIMIT = False
+    try:
+      return fn(*a, **k)
+    finally:
+      P.POST_STEP_BEYOND_LIMIT = saved
+  return made
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -129,6 +158,7 @@ def _as_sent(d, res, i=0):
               tx_step_active=np.where(act, 2, 1), mz_flags=np.r_[0, 0, res["mf"][i][:-2]].astype(np.int64))
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_replay_feeds_the_withheld_share(tmp_path):
   on = rc.run(_save(tmp_path / "on.npz", _drive(wh=0.8)), ("head", "kill:LANE_AVOID_RELEASE_OFF_WIRE=False", "nofeed@nofeed"), full=True)
   zero = rc.run(_save(tmp_path / "zero.npz", _drive(wh=0.0)), ("head",), full=True)
@@ -149,9 +179,10 @@ def test_replay_feeds_the_withheld_share(tmp_path):
 
 # ------------------------------------------------------------------ first_drive_checks p182
 @pytest.fixture(scope="module")
+@_made_before_phase201
 def grabbed(tmp_path_factory):
   """a hand (200 Nm for 1 s) comes while 0.9 deg of pre-turn add is off the bus and 2.5 deg of the withheld share is on
-  it: archive as sent by the shipped controller, and the replay of the check on it"""
+  it: archive as sent by the controller before Phase 201 (_made_before_phase201), and the replay of the check on it"""
   p = tmp_path_factory.mktemp("p185")
   d = _drive(wh=2.5, add=0.9, hand=(2000, 2100, 200.0))
   first = rc.run(_save(p / "raw.npz", d), ("head",), full=True, slip="logged", cmd="used")
@@ -408,6 +439,7 @@ def test_a_replay_of_another_drive_is_refused(tmp_path, grabbed):
   assert f.main(["p182", path, "--replay", rep])["drives"]["new.npz"]["ledger"]["strict"] >= 100
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_the_ledger_finds_a_controller_that_ignores_the_hand(tmp_path):
   # the wheel 1 deg short of the request, the add pointing away from it, and the add's own hand tests out of reach
   d = _drive(wh=2.5, hand=(2000, 2100, 200.0))

@@ -43,6 +43,26 @@ def _load(name, *rel):
 
 
 @pytest.fixture
+def _before_phase201():
+  """the amounts pinned by the tests that ask for this fixture are those of the build before Phase 201 (the limit on how
+  far the avoidance add leads the wheel, which keeps part of it off the bus while the wheel stands, as it does in these
+  rigs; a gain cut such a test waits for no longer comes): held off for those tests only, every other test of the file
+  runs as shipped; its own tests are in test_phase201.py"""
+  saved = P.POST_STEP_BEYOND_LIMIT
+  P.POST_STEP_BEYOND_LIMIT = False
+  yield
+  P.POST_STEP_BEYOND_LIMIT = saved
+
+
+@pytest.fixture
+def _before_phase201_env(request):
+  """_before_phase201 for the envelope cases of the panda oracle (a share on a wheel that hangs behind: the amount on the bus is pinned);
+  the other cases of the test run as shipped"""
+  if request.node.callspec.params["case"].startswith("env"):
+    request.getfixturevalue("_before_phase201")
+
+
+@pytest.fixture
 def sw():
   names = ("LANE_AVOID_RELEASE", "LANE_AVOID_WITHHELD", "LANE_AVOID_WITHHELD_CURVE", "LANE_INNER_SHARE", "LANE_CENTER_KI", "LANE_FIT_GAIN")
   saved = {k: getattr(cd, k) for k in names}
@@ -75,7 +95,7 @@ def test_shipped_values():
   # the press thresholds are untouched (owner rule 2)
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
   assert ccmod._P183_LA == frozenset(('la_q', 'la_bus_last_c', 'la_w', 'la_quiet', 'la_light_run', 'la_soft_run',
-                                      'la_gain_cap', 'la_active', 'la_lag'))
+                                      'la_gain_cap', 'la_active', 'la_lag', 'la_why'))   # (la_why: Phase 198, log only)
 
 
 # ---- controlsd: the request is untouched, the published share is the shadow terms minus the real ones -----------------
@@ -245,6 +265,7 @@ def _steady(add=1.2, v=20.0, hand=None, n=400, **kw):
   return inp
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_hands_off_the_add_is_on_the_bus(sw):
   base, _ = _run(False, 400, _steady())
   on, s = _run(True, 400, _steady())
@@ -261,6 +282,7 @@ def test_hands_off_the_add_is_on_the_bus(sw):
   assert [r[:3] for r in nan] == [r[:3] for r in base]
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_kill_is_bit_identical(sw):
   def inp(k):
     return dict(v=22.0, tq=(200.0 if 250 <= k < 300 else 30.0 * math.sin(k / 7.0)), wheel=1.5 + 0.5 * math.sin(k / 40.0),
@@ -316,6 +338,7 @@ def test_the_window_only_holds_the_add_back(sw):
   assert all(0 <= x <= 10 for x in q[400:]) and max(q[400:]) > 0
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_hard_hand_frame_puts_the_add_into_the_hand_range_or_cuts_the_gain(sw):
   # wheel 2.5, request 2.0, add +1.2: the add carries the bus past the wheel - a hand takes it off (gain cut while the
   # window holds part of it on the far side of the wheel)
@@ -355,6 +378,7 @@ def test_hard_hand_frame_puts_the_add_into_the_hand_range_or_cuts_the_gain(sw):
   assert o4[359][3] == -3                                                # and back the next frames (not a held hand)
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_held_hand_takes_it_off_and_it_comes_back_after_the_quiet_time(sw):
   on, _ = _run(True, 700, _steady(hand=lambda k: 70.0 if 300 <= k < 400 else 0.0))
   q = [r[3] for r in on]
@@ -367,6 +391,7 @@ def test_held_hand_takes_it_off_and_it_comes_back_after_the_quiet_time(sw):
   assert press[-1][3] == 12
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_gates_take_it_off(sw):
   for kw in (dict(blinker=True), dict(blinker_right=True)):
     def inp(k, kw=kw):
@@ -445,6 +470,7 @@ def test_a_single_strict_raw_frame_is_a_hard_frame(sw):
       assert go * abs(bo - wh) <= gb * abs(bb - wh) + 1e-9, (tq, go, bo, gb, bb)
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_rain_mode_takes_it_off(sw):
   # the Phase 151 rain output stages keep their own slew / slip-hold contracts: in rain mode the add comes off (at the
   # panda rate) and stays off (rain mode: 5 s after the lever goes to LOW)
@@ -457,6 +483,7 @@ def test_rain_mode_takes_it_off(sw):
   assert on[299][3] == 12 and on[799][3] >= 10 and s.cc.rain_active and all(r[3] == 0 for r in on[900:])
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_rejected_echo_restarts_from_the_measured_angle(sw):
   on, s = _run(True, 400, lambda k: dict(_steady()(k), tx_rejected=k == 300, mdps_angle_2=2.0))
   # the window is taken around STEERING_ANGLE_2 (2.0 = the incoming bus here), not around the angle sent last (3.2): the
@@ -465,6 +492,7 @@ def test_rejected_echo_restarts_from_the_measured_angle(sw):
   assert on[301][3] <= on[300][3] + 1
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_relay_check_and_bus_shift_telemetry_include_the_add(sw):
   on, s = _run(True, 300, _steady())
   assert s.cc.la_q == 12 and s.cc.mdps_zero_bus_deg() == pytest.approx((s.cc.mzc_bus_c + s.cc.cc_q + 12) / 10.0)
@@ -585,6 +613,7 @@ def _invariants():
 
 
 @pytest.mark.parametrize("pre_turn", [False, True], ids=["alone", "shipped"])
+@pytest.mark.usefixtures("_before_phase201_env")
 @pytest.mark.parametrize("case", ["gen45", "gen47", "gen49", "gen51", "env90step", "env120speed", "env140ramp"])
 def test_panda_contract_and_strict_frames_with_the_add(panda, case, pre_turn):   # noqa: F811
   """alone: the pre-turn removal (Phase 182) held off, so this step cuts by itself; shipped: with it (the last step cuts)

@@ -1039,6 +1039,76 @@ class CarControllerParams:
   # and goes (raw torque around 60 Nm, a re-grab a few frames after a spike) then keeps the base's climb, instead of a
   # message gain that flips between the base's and the full gain; 3 frames = the gateway's delay to the MDPS (0xCB).
   POST_STEP_CUT_QUIET_FRAMES = 3
+  # Phase 201 (reports 224 / 226): the avoidance add (Phase 183 / 189: the lane share on the bus) leads the wheel by no
+  # more than a hand frame can take back. On a hand frame (every strict frame) the two angle steps bring the angle sent
+  # into the range between the build's angle and the wheel at once, inside the panda window from the angle sent last (the
+  # governor's step d in 0.1 deg: 12 at 30 km/h, 5 at 50, 4 at 57-60, 3 at 62-71, 2 from 71.7, 1 from 90.9); where the
+  # window is too small the gain goes to 0 across the wheel. A single frame of raw torque >= 120 Nm from the road did that
+  # with no hand (drive f4 of 12-22, 1004.80 s, 70 km/h: the add stood 0.2 deg beyond STEERING_ANGLE_2 - Phase 190 allows
+  # 0.3 -, the wheel went 0.2 deg more in the frame of the pulse, the window was 0.3: gain 0, the wheel then ran 3.3 deg
+  # in 0.2 s; the pre-turn removal was 0 there). Now, on frames without a hand, the add stands at most
+  # clip(d - POST_STEP_BEYOND_MARGIN, POST_STEP_BEYOND_MIN, LANE_AVOID_OFF_WIRE_AHEAD) steps beyond the range between
+  # the incoming angle and the wheel (both angle frames): 3 / 2 / 1 / 1 steps for d >= 5 / 4 / 3 / <= 2 (up to Phase
+  # 190's LANE_AVOID_OFF_WIRE_AHEAD while the pre-turn removal stands the other way, see POST_STEP_BEYOND_SUM). A limit
+  # on the lead, not on the size: an add the wheel has followed needs none. The pre-turn removal (Phase 182) is NOT
+  # limited: that step runs as without this phase in every state (the corner pre-turn stays off the bus), so its own
+  # lead is what it was.
+  # POST_STEP_BEYOND_SUM: where the removal's shift stands the other way than the add, holding the add back
+  # alone would leave the angle sent farther beyond the wheel on the removal's side than without the limit (80 km/h,
+  # the removal of 0.8 deg and a share the other way, a pulse of 125 Nm: gain 0 where the build before keeps its gain;
+  # test_phase201); there the add keeps Phase 190's lead on its own side as far as both shifts together stay within
+  # the lead on that side. False: the add is limited on its own in every state. As shipped the angle sent is never left
+  # farther beyond the range than without the limit or than the lead (same state, same inputs: 0 of the frames without
+  # a hand in the drives of test_phase201; with POST_STEP_BEYOND_SUM off about a tenth of them at 70 km/h and above).
+  # POST_STEP_BEYOND_SUM is measured on test drives only: on the road the two stand on opposite sides on 25 frames of
+  # drive f4, and the switch changes no message there.
+  # Drive f4 through this version: 375 of 162,198 frames differ from the build before with Phase 202 off (386 with it
+  # on, as shipped), the cut of 1004.80 s is gone, the add on the bus is 93 % of before (sum of steps), the removal is
+  # the same on every frame.
+  # What it covers: a lead of the add alone (f4 1004.80 s). Replay of the 45 earlier drives: of the torque onsets that
+  # find the gain cut, 72 of 80 stay (road shocks: 41 of 45). Most of those come with the removal's own lead (3 to 10
+  # steps standing on the bus at the onset), which nothing limits: the open item of this phase.
+  # MARGIN 2: what the wheel and the build's own angle move in the frame of the pulse (that drive, 865 first hand frames:
+  # the wheel-side end of the range moved 0 steps in 64 %, 1 in 19 %, 2 in 10 %, more in 7 %); the frames of 1004.80 s are
+  # still cut with margin 0 or 1 and not with 2 (test_phase201). MIN 1: with lead 0 the bus is parked exactly on a
+  # sensor's value and follows that sensor frame by frame; one step is kept at any speed, so from 71.7 km/h the lead is
+  # the window less 1 (d 2) and from 90.9 the whole window (d 1) - the margin is not kept there.
+  # POST_STEP_BEYOND_RISE_FRAMES: d follows the raw speed, so the lead of the frame changes at 46.14 / 50.00 / 54.56 /
+  # 61.29 km/h (and 71.67 with MIN 0) and toggled there with the speed noise. The lead used falls at once and rises by
+  # one step only after this many frames in a row above it (0: the lead of the frame). On the frame the step first falls
+  # the add still stands at the old lead: the frames of 1004.80 s with d 4, 4, 3 are still cut (test_phase201).
+  # Hand frames run exactly as before. Kill: POST_STEP_BEYOND_LIMIT = False (= 49635d9d2f's message and controller state;
+  # the held lead's two attributes are then never written).
+  POST_STEP_BEYOND_LIMIT  = True
+  POST_STEP_BEYOND_MARGIN = 2      # 0.1 deg steps of the window kept free for the wheel's and the build's own move
+  POST_STEP_BEYOND_MIN    = 1      # 0.1 deg steps of lead allowed whatever the window (0: none where d <= MARGIN)
+  POST_STEP_BEYOND_RISE_FRAMES = 50   # frames in a row above the lead held before it rises one step (0: no hold)
+  POST_STEP_BEYOND_SUM    = True   # the add keeps Phase 190's lead against a pre-turn removal that stands the other way
+  # Phase 202: an angle that stands ON a wheel sensor's value is not across that wheel. On a hand frame the two angle steps
+  # put the angle sent into the range between the build's angle and the wheel - which ends exactly on a sensor's value -
+  # and where the window cannot get it there they lower the gain with _cc_force_gain: by the force ratio, and to 0 when
+  # the angle is on the other side of the wheel than the build's. That side test compared the floats as they arrive:
+  # STEERING_ANGLE_2 is CAN count x 0.1 (-24 -> -2.4000000000000004), steeringAngleDeg the same carried by carState as a
+  # float32 (-13 -> -1.2999999523162842), the angle sent is count / 10.0 (-2.4) - not the same float for 2026 of the 6001
+  # counts within +-300 deg, always the larger one (the float32: 4800 of 6001, either way). So an angle inside the range,
+  # exactly on STEERING_ANGLE_2, with no force at all in that sensor's frame, was read as across the wheel for a third of
+  # the counts whenever the build's angle was the one farther from 0: gain 0, then the climb back (drive f4 of 12-22:
+  # 666.65 s at 77 km/h, a road shock, sent -2.4 on STEERING_ANGLE_2 count -24: gain 0.816 -> 0; 844.03 s, a hand, sent
+  # 4.8 on count 48: 0.108 -> 0). Now an angle within POST_STEP_ON_WHEEL_DEG of a sensor's value stands on that wheel:
+  # no side cut from that sensor's frame; the force bound (gain x |angle - wheel| not above the build's, both frames) and
+  # the other sensor's frame are judged as before. 1e-4 deg: 1000 times below the 0.1 deg step of both sensors and of the
+  # message (a wheel that is really across is a whole step across), above a float32's rounding over the signals' whole
+  # range (9.8e-5 at 3276.7 deg, 1.2e-5 within 300; a float64's is 6e-14); the force it can let through the wrong way
+  # is gain x 1e-4 deg. The angle sent is never changed.
+  # Kill: POST_STEP_ON_WHEEL = False (= the message and controller state without this phase, Phase 201 on or off).
+  # POST_STEP_ON_WHEEL_CATCHUP: the same for the trend catch-up step's calls (Phase 162). Off: the comparison build
+  # 6629c4257b has that step with the old test, so a kept gain there is a strict frame above that build (the owner's
+  # rule 1). While it is off that step still reads an angle on a sensor's value as across the wheel (gain 0): not seen
+  # on drive f4, seen on test drives at 105 km/h. Tested by direct call and on one test drive, no replay of road
+  # drives with it on - switched on only with the owner's decision. It needs POST_STEP_ON_WHEEL.
+  POST_STEP_ON_WHEEL         = True
+  POST_STEP_ON_WHEEL_CATCHUP = False
+  POST_STEP_ON_WHEEL_DEG     = 1e-4
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0
   MDPS_ZERO_FAST_MAX_TQ = 120.0

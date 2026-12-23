@@ -43,7 +43,8 @@ ANGLE_FIELDS = ("LKAS_ANGLE_ACTIVE", "ADAS_StrAnglReqVal", "ADAS_ACIAnglTqRedcGa
 # Phase 170 removed (constant at the shipped switches), so the digests compare across builds with and without them
 P170_REMOVED = ("lfa_handoff", "lfa_handoff_tries", "lfa_handoff_done", "wiper_stale_frames", "parking_cruise_frames")
 _STATE_SKIP = (frozenset(ccmod._P172_TXL) | frozenset(getattr(ccmod, "_P162_CC", ())) | frozenset(P170_REMOVED)
-               | frozenset(getattr(ccmod, "_P182_PTO", ())))   # (Phase 182: the step after this one, its own state)
+               | frozenset(getattr(ccmod, "_P182_PTO", ()))    # (Phase 182: the step after this one, its own state)
+               | frozenset(getattr(ccmod, "_P205_LOG", ())))   # (Phase 205: log only, written and never read - test_phase205)
 _STATE_SKIP_PREFIX = ("ay_", "la_", "pcr_")   # Phase 176 / 183 / 184 (later in the same build; held off in the digest tests)
 
 

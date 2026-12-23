@@ -277,6 +277,19 @@ class ControlsExt(ModelStateBase):
     # Phase 183: the lane terms the Phase 83 release withholds from the request, wheel degrees (controlsd LANE_AVOID_WITHHELD)
     wh = float(getattr(self, '_lc_wh_deg', 0.0) or 0.0)
     CC_SP.laneAvoidWithheldDeg = min(max(wh, -5.0), 5.0) if math.isfinite(wh) else 0.0
+    # Phase 198 (log only): its two parts after their gates and why the inner share is 0 or reduced (controlsd LIS_*)
+    for name, attr in (('laneShareWithheldDeg', '_lc_wh_part'), ('laneShareInnerDeg', '_lc_wh_inner')):
+      part = float(getattr(self, attr, 0.0) or 0.0)
+      setattr(CC_SP, name, min(max(part, -5.0), 5.0) if math.isfinite(part) else 0.0)
+    CC_SP.laneShareInnerFlags = int(getattr(self, '_lc_wh_why', 0) or 0) & 0xFFFF
+    # Phase 205 (log only): bits 13-15 of the same word (controlsd LLF_*: the request on the lateral-acceleration limit,
+    # the lane opens left / right) and the 1 s change of the car's pitch in 0.05 deg
+    _lg = getattr(self, '_lg', None)
+    CC_SP.laneShareInnerFlags = CC_SP.laneShareInnerFlags | (int(getattr(_lg, 'bits', 0) or 0) & 0xE000)
+    try:
+      CC_SP.pitchChange1s = max(-127, min(127, int(getattr(_lg, 'pitch', 0) or 0)))
+    except (TypeError, ValueError, OverflowError):
+      CC_SP.pitchChange1s = 0
 
     return CC_SP
 

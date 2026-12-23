@@ -429,6 +429,29 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # LANE_AVOID_RELEASE_OFF_WIRE, LANE_AVOID_OFF_WIRE_*); what is on the bus: carStateSP.mdpsZeroBusDeg, mdpsZeroFlags bit 3.
   # 0.0 = none (default: old logs, replay).
   laneAvoidWithheldDeg @14 :Float32;
+  # i6n Phase 198 (log only: nothing reads them): the two parts of laneAvoidWithheldDeg after their gates, wheel degrees
+  # (the withheld share of Phases 183 / 186, the inner margin share of Phase 189), and why the inner share is 0 or reduced
+  # this frame (controlsd LIS_*: bit 0 unusable (blinker / lane change / press / dropout / unreadable / non-finite model
+  # action), 1 not in a curve, 2 speed, 3 lane-line probability, 4 blind spot on the outer side (or the published part
+  # within the hold and rise after one on its side), 5 lane width, 6 the plan leaves the lane, 7 the car stands outside
+  # of the lane centre, 8 limited by the request, 9 the planned margin is not short, 10 Phase 186's weight below 1,
+  # 11 at its lateral-acceleration cap, 12 wanted but still inside its backlash: nothing published yet). Each part is
+  # limited to +-5 deg on its own, as the sum is: where that limit acts the parts need not add up to
+  # laneAvoidWithheldDeg. What the car controller has on the bus of them: carStateSP.laneShareBusDeg. 0 = none
+  # (default: old logs).
+  laneShareWithheldDeg @15 :Float32;
+  laneShareInnerDeg @16 :Float32;
+  laneShareInnerFlags @17 :UInt16;
+  # i6n Phase 205 (log only: nothing reads them). laneShareInnerFlags bits 13-15 are not reasons of the inner share
+  # (controlsd LLF_*): bit 13 lateral is on and the lateral-acceleration limit holds the request under the demand this
+  # frame; bit 14 / 15 the lane opens to the left / right (the lane width at the car is more than 0.5 m above the
+  # narrowest of the last second, that side's line moved out more, the other line read probability 0.8 or more where
+  # the opening began).
+  # pitchChange1s: the car's pitch (carControl.orientationNED[1]) now minus 1 s ago, in 0.05 deg (+-127 = 6.35 deg or
+  # more; 0 until a second of samples is there, and in old logs). The same value can be computed offline from the pose
+  # in the log. Cost on the wire: one 8-byte word per message at 100 Hz (0.8 kB/s raw), about 0.03 kB/s compressed
+  # (measured on one drive's values with this struct alone in a zstd level 10 stream).
+  pitchChange1s @18 :Int8;
 
   struct Param {
     key @0 :Text;
@@ -569,6 +592,32 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # mirrored by card.py. Telemetry only: nothing reads it. Phase 182: bit 2 the corner pre-turn add is off the bus angle
   # this frame (the last step moved the bus angle). Phase 183: bit 3 the avoidance release's withheld share is on it.
   mdpsZeroFlags @23 :UInt8;
+  # i6n Phase 198 (log only: nothing reads them), mirrored by card.py: two of the steps in mdpsZeroBusDeg on their own
+  # (deg): the lane share on the bus last step (carcontroller la_q / 10; requested: carControlSP.laneAvoidWithheldDeg and
+  # its parts) and the corner pre-turn add taken off the bus angle (pto_c / 10). laneShareBusFlags: why the lane share on
+  # the bus is not the one requested (carcontroller LSB_*: bit 0 a held hand, 1 a hard hand frame, 2 gated (blinker /
+  # lane-change hold / rain / LFA band / rejected echo), 3 limited against the wheel, 4 limited by the panda window,
+  # 5 its weight below 1 (fading out, the quiet time after a hand, fading in), 6 held back by the step limit / play /
+  # slow fall). 0 = none (default: old logs).
+  laneShareBusDeg @24 :Float32;
+  preturnOffBusDeg @25 :Float32;
+  laneShareBusFlags @26 :UInt8;
+  # i6n Phase 205 (log only: nothing reads them), mirrored by card.py from the previous control step: the message gain at
+  # four places of the car controller's chain, each as gain / 0.004 (0-250) - gainStageOwn entering the post-steps (the
+  # controller's own, after the Phase 107 / 120 force ratio and its climb, the handover and the hold freeze),
+  # gainStageShift after the zero-offset and catch-up steps, gainStageLast entering the two last steps (the lane share,
+  # the pre-turn removal), gainStageSent in the message (0 in a passive frame). gainCauseFlags: which law holds the gain
+  # down and the hand-back states the other flag words lack (carcontroller GC_* / HB_*: bit 0 the last step cut it with
+  # the angle across a wheel sensor's value, 1 on a sensor's own count, 2 by the force ratio, 3 the lane share's cut,
+  # 4 the Phase 107 / 120 ratio, 5 the zero-offset step, 6 the catch-up step, 7 fast-return aftermath, 8 the Phase 184
+  # lift raised it, 9 the last step holds it down (cut or climb back), 10 the hold-climb freeze is on, 11 engage taper,
+  # 12 its tail, 13 a Phase 172 passive frame, 14 the Phase 176 lift raised it). 0 = none (default: old logs).
+  # Cost on the wire: one 8-byte word per message at 100 Hz (0.8 kB/s raw), about 0.05 kB/s compressed (same measurement).
+  gainStageOwn @27 :UInt8;
+  gainStageShift @28 :UInt8;
+  gainStageLast @29 :UInt8;
+  gainStageSent @30 :UInt8;
+  gainCauseFlags @31 :UInt16;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

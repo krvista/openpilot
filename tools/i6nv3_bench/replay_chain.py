@@ -12,6 +12,11 @@ card.py and controlsd hand each other is carried both ways:
                      press fade and the car never saw it)
 Per tick: crc = crc32 of CarControl, the lateral log, the curvature state and the four fields; ccrc / sth = the car
 controller's message CRC and state hash (replay_cc.py); dt = state_control time (ns); cmd, lat, fade, corner, add, slip.
+Phase 198 (log only): sh_wh / sh_in / sh_why = the two parts of wh and the inner share's reasons (controlsd LIS_*), sh_bus /
+sh_flags = the lane share on the bus (deg) and the car's reasons (carcontroller LSB_*).
+Phase 205 (log only): lg_bits = controlsd's LLF_* bits (the request on the lateral-acceleration limit, the lane opens left /
+right), lg_pitch = CarControlSP.pitchChange1s, gst / gwy = the car controller's gain stages and GC_* / HB_* bits (as
+replay_cc.py).
 
   PYTHONPATH=.:opendbc_repo python tools/i6nv3_bench/replay_chain.py ROUTE.npz OUT.npz [--win a:b] [--no-carry]
                                                                     [--mdps-zero none|learn|DEG|FILE.npy]
@@ -54,6 +59,27 @@ def ccsp_withheld(s):
   return min(max(wh, -5.0), 5.0) if math.isfinite(wh) else 0.0
 
 
+def ccsp_share(s):
+  """Phase 198 (log only): CarControlSP.laneShareWithheldDeg / laneShareInnerDeg / laneShareInnerFlags of a Controls
+  object, as controlsd_ext.state_control_ext publishes them; (0.0, 0.0, 0) for a tree without them."""
+  out = []
+  for attr in ("_lc_wh_part", "_lc_wh_inner"):
+    x = float(getattr(s, attr, 0.0) or 0.0)
+    out.append(min(max(x, -5.0), 5.0) if math.isfinite(x) else 0.0)
+  return out[0], out[1], int(getattr(s, "_lc_wh_why", 0) or 0) & 0xFFFF
+
+
+def ccsp_log(s):
+  """Phase 205 (log only): the LLF_* bits (13-15 of CarControlSP.laneShareInnerFlags) and CarControlSP.pitchChange1s of a
+  Controls object, as controlsd_ext.state_control_ext publishes them; (0, 0) for a tree without them."""
+  lg = getattr(s, "_lg", None)
+  try:
+    pc = max(-127, min(127, int(getattr(lg, "pitch", 0) or 0)))
+  except (TypeError, ValueError, OverflowError):
+    pc = 0
+  return int(getattr(lg, "bits", 0) or 0) & 0xE000, pc
+
+
 def run(route_npz, win=None, carry=True, mdps_zero="none"):
   e = rc.load_e184()
   R = rc.Route(route_npz)
@@ -74,7 +100,11 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
   L = n1 - n0
   out = dict(crc=np.zeros(L, np.uint32), ccrc=np.zeros(L, np.uint32), sth=np.zeros(L, np.uint32), dt=np.zeros(L, np.uint32),
              cmd=np.zeros(L), lat=np.zeros(L, np.int8), fade=np.zeros(L, np.float32), corner=np.zeros(L, np.float32),
-             add=np.zeros(L, np.float32), slip=np.zeros(L, np.int8), wh=np.zeros(L, np.float32), idx=np.arange(n0, n1))
+             add=np.zeros(L, np.float32), slip=np.zeros(L, np.int8), wh=np.zeros(L, np.float32), idx=np.arange(n0, n1),
+             sh_wh=np.zeros(L, np.float32), sh_in=np.zeros(L, np.float32), sh_why=np.zeros(L, np.uint16),   # Phase 198 (log only)
+             sh_bus=np.zeros(L, np.float32), sh_flags=np.zeros(L, np.uint8),
+             lg_bits=np.zeros(L, np.uint16), lg_pitch=np.zeros(L, np.int8), gst=np.zeros(L, np.uint32),   # Phase 205 (log only)
+             gwy=np.zeros(L, np.uint16))
   model, mi, hod = None, 0, -1
   for k in range(n0, n1):
     j = k - n0
@@ -123,6 +153,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
     out["fade"][j], out["corner"][j], out["add"][j], out["slip"][j] = f4
     x = dict(kw, cmd=cmd if math.isfinite(cmd) else kw["wheel"], wiper_mode=wm, hod_state=hod_k)
     out["wh"][j] = wh = ccsp_withheld(s)
+    out["sh_wh"][j], out["sh_in"][j], out["sh_why"][j] = ccsp_share(s)
+    out["lg_bits"][j], out["lg_pitch"][j] = ccsp_log(s)
     if carry:
       x.update(press_fade_deg=f4[0], corner_ahead=f4[1], corner_ahead_add_deg=f4[2], slip_hold_side=f4[3])
       x["lane_avoid_withheld_deg"] = wh   # Phase 183
@@ -131,6 +163,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
     car.step(**x)
     hod = hod_k
     out["ccrc"][j] = rc.msg_crc(car.msgs); out["sth"][j] = rc.state_hash(car.cc)
+    out["sh_bus"][j] = int(getattr(car.cc, "la_q", 0) or 0) / 10.0; out["sh_flags"][j] = int(getattr(car.cc, "la_why", 0) or 0) & 0xFF
+    out["gst"][j], out["gwy"][j] = getattr(car.cc, "gain_log", (0, 0))
   return out
 
 

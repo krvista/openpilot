@@ -220,9 +220,14 @@ _P182_PTO = frozenset(('pto_c', 'pto_bus_last_c', 'pto_b_last_c', 'pto_b0_last_c
 # Phase 183: the avoidance add's own state (values.py LANE_AVOID_RELEASE_OFF_WIRE; a post-step on the message only, after
 # Phase 176's lift and before Phase 172's step; nothing upstream reads it, a clone never runs it).
 _P183_LA = frozenset(('la_q', 'la_bus_last_c', 'la_w', 'la_quiet', 'la_light_run', 'la_soft_run', 'la_gain_cap', 'la_active',
-                      'la_lag'))
+                      'la_lag', 'la_why'))
+# Phase 201: the held lead of the avoidance add (values.py POST_STEP_BEYOND_RISE_FRAMES). Not set in __init__: the
+# attributes exist only once the step has run with POST_STEP_BEYOND_LIMIT on (the kill writes nothing); a clone never runs it.
+_P201_LA = frozenset(('la_ahead', 'la_ahead_run'))
 # Phase 184: the climb-back lift's own state (values.py POST_STEP_CUT_RISE; after the post-steps, a clone never runs it).
 _P184_PCR = frozenset(('pcr_last', 'pcr_lifted', 'pcr_quiet'))
+# Phase 205: the gain telemetry (log only, written at the end of the controller's own step; a clone never writes it).
+_P205_LOG = frozenset(('gain_log',))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 # Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
 # them - the normal path): the rain wire filter's chain of the angle really sent and the Phase 133 limit's own state. No
@@ -253,6 +258,39 @@ MZF_HAND      = 1 << 1   # Phase 155: a hand cut the shift back toward the wheel
 #                          also when the pre-turn removal lowered it: a window-bound hand frame and its climb back)
 MZF_PRETURN   = 1 << 2   # Phase 182: the last step moved the bus angle this frame (the corner pre-turn add taken off it)
 MZF_AVOID     = 1 << 3   # Phase 183: the bus angle carries the avoidance release's withheld share this frame
+# Phase 198 (log only; card.py -> carStateSP.laneShareBusFlags, CarController.la_why): why the lane share on the bus
+# (la_q) is not the one requested this frame
+LSB_HELD      = 1 << 0   # a held hand (the weight falls / is 0)
+LSB_HARD      = 1 << 1   # a hard hand frame (the hand range)
+LSB_GATED     = 1 << 2   # blinker / lane-change hold / rain / LFA band, or a rejected echo (weight 0)
+LSB_WHEEL     = 1 << 3   # where the add is to go is outside of the range against the wheel (hand range, or AHEAD without one)
+LSB_WINDOW    = 1 << 4   # the panda window held it back
+LSB_FADE      = 1 << 5   # the weight is below 1 without a gate: fading out, the quiet time after a hand, fading back in
+LSB_RATE      = 1 << 6   # held back by the step limit / play / slow fall
+# Phase 205 (log only; card.py -> carStateSP.gainStage* / gainCauseFlags, CarController.gain_log): the message gain at
+# four places of the chain and which law holds it down this frame, so a gain cut can be read from the log. Written at the
+# end of the step, read by nothing here. GC_LAST_*: the last step (the pre-turn removal, which also judges the lane
+# share's hand frame) lowered the gain, and how the angle sent stands to the message before both angle steps (one bit per
+# wheel sensor, so two of them can be set):
+GC_LAST_ACROSS = 1 << 0   # on the other side of a wheel sensor's value than that message (by half a 0.1 deg count or more)
+GC_LAST_COUNT  = 1 << 1   # on a sensor's own count and read as across it (the float of count x 0.1; only without POST_STEP_ON_WHEEL)
+GC_LAST_RATIO  = 1 << 2   # farther from a sensor's value than that message: the force ratio
+GC_SHARE       = 1 << 3   # the lane share could not get into its hand range (the cut is the share's), or its own climb back
+GC_P107        = 1 << 4   # the Phase 107 / 120 force ratio on the wire shift, or its climb back (wire_gain_cap)
+GC_ZERO        = 1 << 5   # the zero-offset step's cut or its climb back (mzc_gain_cap)
+GC_CATCHUP     = 1 << 6   # the trend catch-up step's cut or its climb back (cc_lag)
+GC_FR_AFTER    = 1 << 7   # the aftermath of a fast-return lead that ended early (fr_after: its gain ramp)
+GC_LIFT        = 1 << 8   # the Phase 184 lift raised the message gain this frame (pcr_lifted)
+GC_LAST_LOW    = 1 << 9   # the last step holds the gain down this frame: a cut (one of bits 0-2) or its climb back (none of them)
+# ... and the hand-back states that carStateSP.steerFlags / steerGuardFlags do not carry (those have: wheel-outrun passive
+# SF_WHEEL_OUTRUN, the request anchored on the wheel SF_HEAVY_GRIP_ANCHOR and its hold SF_ANCHOR_HOLD, the freeze lowering
+# the gain GF_HOLD_FREEZE):
+HB_FREEZE_ON   = 1 << 10  # the hold-climb freeze is on (hcf_on), whether or not it lowers the gain this frame
+HB_TAPER       = 1 << 11  # the engage taper holds the request at its rate cap this frame (Phase 73b, ENGAGE_TAPER_FRAMES after an
+#                           anchor; not on a frame that anchors the request again)
+HB_TAPER_TAIL  = 1 << 12  # ... its tail does (Phase 92)
+GC_ENVELOPE    = 1 << 13  # Phase 172 sent this frame passive (txl_passive): the gain sent is 0
+GC_KEEP        = 1 << 14  # the Phase 176 lift raised the message gain to the kept path's this frame (after the catch-up step)
 
 
 # Phase 72 telemetry (card.py -> carStateSP.gatewayFlags): what the vehicle's ADAS controller is doing with our request
@@ -688,6 +726,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.la_gain_cap = None       # the message gain after a hand frame the window could not clear (climbs back)
     self.la_active = False        # telemetry: the add is on the bus this frame
     self.la_lag = False           # a hand frame in which the window kept the add out of the hand range (the cut's condition)
+    self.la_why = 0               # Phase 198 telemetry (LSB_*): why the add on the bus is not the one requested
     # Phase 13a: low-speed scenario gate state.
     self.in_low_speed_zone = False
     # Phase 18: creep-zone latch (10/12 km/h hysteresis).
@@ -954,6 +993,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.mzc_tq_run = 0           # Phase 158: consecutive frames with raw |torque| >= MDPS_ZERO_COMP_HAND_NM
     self.pcr_last = None          # Phase 184: the message gain of the last active frame (its own climb from it)
     self.pcr_lifted = False       # Phase 184: telemetry - this frame's message gain was lifted above the base build's
+    self.gain_log = [0, 0]        # Phase 205 (log only): the message gain at four places of the last control step, one byte
+    #                               each from the lowest (gain / 0.004), and its GC_* / HB_* bits (one list: no plain state added)
     self.pcr_quiet = 0            # Phase 184: consecutive active frames with no hand by any test of the chain
     self.rain_lim_on = False      # the limit bound this frame
     self.rain_lim_rate = None     # Phase 148: this frame's rain climb rate (None: the limit cannot act); the freeze's ramp
@@ -1951,8 +1992,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # the window could not clear the shift a hand allows: force (gain x gap) not above the wire's, both frames
         self.mzc_lag = True
         bus = bus_c / 10.0
-        r = 1.0
-        for wh in (wheel, s2):
+        r = 1.0 if s2_ok else 0.0      # no STEERING_ANGLE_2: nothing to compare in its frame, gain 0 (as _cc_force_gain)
+        for wh in ((wheel, s2) if s2_ok else ()):
           gn, gs = abs(wire_tx - wh), abs(bus - wh)
           if (bus - wh) * (wire_tx - wh) < 0.0:
             r = 0.0
@@ -2022,19 +2063,81 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     return 0, 0
 
   @staticmethod
-  def _cc_force_gain(gain: float, ref: float, ang: float, wheel: float, s2, s2_ok: bool, side: bool) -> float:
+  def _cc_force_gain(gain: float, ref: float, ang: float, wheel: float, s2, s2_ok: bool, side: bool,
+                     catchup: bool = False) -> float:
     """Phase 162: the largest gain on the 0.004 grid with gain x |ang - wheel| <= `gain` x |ref - wheel| in both frames
-    (side: 0 when ang is on the other side of the wheel than ref; no STEERING_ANGLE_2: 0)."""
+    (side: 0 when ang is on the other side of the wheel than ref; no STEERING_ANGLE_2: 0).
+    Phase 202 (values.py POST_STEP_ON_WHEEL): an angle within POST_STEP_ON_WHEEL_DEG of a sensor's value stands on that
+    wheel, not on its other side (the sensors arrive as CAN count x 0.1, the angle as count / 10.0: not the same float
+    for a third of the counts, so an angle exactly on the wheel read as across it). Only the side test has the
+    tolerance: the force bound above holds in both frames as before, and the force toward the other side than the
+    build's is at most gain x POST_STEP_ON_WHEEL_DEG. catchup: a call of the trend catch-up step, which keeps the test
+    without the tolerance unless POST_STEP_ON_WHEEL_CATCHUP is on."""
     if not s2_ok:
       return 0.0
+    P = CarControllerParams
+    tol = P.POST_STEP_ON_WHEEL_DEG if (P.POST_STEP_ON_WHEEL and (P.POST_STEP_ON_WHEEL_CATCHUP or not catchup)) else 0.0
     r = 1.0
     for wh in (wheel, s2):
       gn, gs = abs(ref - wh), abs(ang - wh)
-      if side and (ang - wh) * (ref - wh) < 0.0:
+      if side and (ang - wh) * (ref - wh) < 0.0 and gs > tol:   # (tol 0.0: gs > 0.0 is true whenever the product is < 0.0)
         r = 0.0
       elif gs > gn + 1e-9:
         r = min(r, gn / gs)
     return gain if r >= 1.0 else math.floor(max(gain * r, 0.0) / 0.004 + 1e-6) * 0.004
+
+  @staticmethod
+  def _last_cut_why(ref: float, ang: float, wheel: float, s2, s2_ok: bool) -> int:
+    """Phase 205 (log only): how the angle the last step sent (ang) stands to the message before both angle steps (ref)
+    in the two wheel frames, in the terms of _cc_force_gain's side test and force bound: GC_LAST_ACROSS / GC_LAST_COUNT
+    (the side test gives 0: by half a count or more / on that sensor's own count) and GC_LAST_RATIO (farther from the
+    sensor than ref). No STEERING_ANGLE_2: GC_LAST_ACROSS (the gain is 0 there). 0: neither holds (a climb back)."""
+    if not s2_ok:
+      return GC_LAST_ACROSS
+    P = CarControllerParams
+    tol = P.POST_STEP_ON_WHEEL_DEG if P.POST_STEP_ON_WHEEL else 0.0
+    why = 0
+    for wh in (wheel, s2):
+      gn, gs = abs(ref - wh), abs(ang - wh)
+      if (ang - wh) * (ref - wh) < 0.0 and gs > tol:
+        why |= GC_LAST_ACROSS if gs >= 0.05 else GC_LAST_COUNT
+      elif gs > gn + 1e-9:
+        why |= GC_LAST_RATIO
+    return why
+
+  @staticmethod
+  def _post_beyond(d_c: int) -> int:
+    """Phase 201 (values.py POST_STEP_BEYOND_LIMIT): the 0.1 deg steps the avoidance add may stand beyond the wheel on a
+    frame without a hand, for a governor step d_c - that step (what the window of a hand frame can take back) less
+    POST_STEP_BEYOND_MARGIN for the wheel's and the build's own move in that frame, at least POST_STEP_BEYOND_MIN and at
+    most Phase 190's LANE_AVOID_OFF_WIRE_AHEAD. The lead of one frame; _post_beyond_held is the one the step uses."""
+    P = CarControllerParams
+    return int(_clip(int(d_c) - P.POST_STEP_BEYOND_MARGIN, min(P.POST_STEP_BEYOND_MIN, P.LANE_AVOID_OFF_WIRE_AHEAD),
+                     P.LANE_AVOID_OFF_WIRE_AHEAD))
+
+  def _post_beyond_held(self, gov_can) -> int:
+    """Phase 201: the lead the avoidance add uses this frame. _post_beyond of the frame's governor step, held: it falls
+    at once and rises by one step only after POST_STEP_BEYOND_RISE_FRAMES frames in a row with the frame's lead above the
+    one held (0: the lead of the frame) - the governor's step follows the raw speed, and at the speeds where it changes
+    the lead would otherwise toggle with the speed noise and the bus with it. Called once on every active frame of the
+    step with POST_STEP_BEYOND_LIMIT on, hand or not (a rejected echo is such a frame: the count goes on). State: la_ahead
+    (None: nothing held, the next frame takes its own lead), la_ahead_run (frames in a row above it); both only written
+    here and on the step's passive frames with the switch on. No governor (TX_GOVERNOR killed): nothing held, and
+    Phase 190's LANE_AVOID_OFF_WIRE_AHEAD as without the limit. Cost: one clip and a count per frame."""
+    P = CarControllerParams
+    if gov_can is None:
+      self.la_ahead, self.la_ahead_run = None, 0
+      return P.LANE_AVOID_OFF_WIRE_AHEAD
+    a = self._post_beyond(gov_can[0])
+    held = getattr(self, 'la_ahead', None)
+    rise = int(P.POST_STEP_BEYOND_RISE_FRAMES)
+    if rise <= 0 or held is None or a <= held:
+      self.la_ahead, self.la_ahead_run = a, 0
+    else:
+      self.la_ahead_run = int(getattr(self, 'la_ahead_run', 0)) + 1
+      if self.la_ahead_run >= rise:
+        self.la_ahead, self.la_ahead_run = held + 1, 0
+    return int(self.la_ahead)
 
   def _cmd_catchup_bus(self, CS, gain_w, wire_tx: float, gain_tx, bus_tx: float, wheel: float, s2, gov_can, grip: bool,
                        tqa: float, active: bool, resync: bool):
@@ -2149,7 +2252,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     lag = hard and not (lo <= qw <= hi)
     g_w = gain_w
     if lag and gain_w is not None:
-      g_w = self._cc_force_gain(gain_w, wire_tx, (w_c + qw) / 10.0, wheel, s2, s2_ok, True)
+      g_w = self._cc_force_gain(gain_w, wire_tx, (w_c + qw) / 10.0, wheel, s2, s2_ok, True, catchup=True)
     # (2) on the bus, with the zero-offset shift. counted: a hand by the shift's own test this frame (EPS flag,
     # driver_pressed, raw >= FAST_RETURN_NM not falling; Phase 158: other raw torque from the N-th frame in a row -
     # mzc_tq_run is only read; its pre-fade band). A raw frame it has not counted yet is no hand for it.
@@ -2183,11 +2286,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       bus = (b_c + q) / 10.0
       if hard and not (lo_b <= q <= hi_b):
         # the step a hard hand does not allow is still on the bus: force not above the incoming message's
-        gain = min(gain, self._cc_force_gain(gain_tx, bus_tx, bus, wheel, s2, s2_ok, True))
+        gain = min(gain, self._cc_force_gain(gain_tx, bus_tx, bus, wheel, s2, s2_ok, True, catchup=True))
       if g_w is not None and counted and (q != 0 or qw != 0) and (b_c != w_c or q != qw):
         # a step together with a zero-offset shift on the bus: force not above the wire frame's (the build without the
         # shift). Without a step in either frame the incoming message is left as the shift made it.
-        gain = min(gain, self._cc_force_gain(g_w, (w_c + qw) / 10.0, bus, wheel, s2, s2_ok, False))
+        gain = min(gain, self._cc_force_gain(g_w, (w_c + qw) / 10.0, bus, wheel, s2, s2_ok, False, catchup=True))
       if self.cc_gain_cap is not None:         # the climb back after a cut (as the zero-offset shift's)
         if bool(getattr(self, 'hcf_on', False)):
           up = 0.0
@@ -2218,7 +2321,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     SOFT_FRAMES or >= LIGHT_NM for LIGHT_FRAMES in a row) w goes to 0 over FADE_OUT_FRAMES (Phase 190; at once with
     LANE_AVOID_OFF_WIRE_GENTLE off), back after QUIET_FRAMES without one over FADE_IN_FRAMES; q moves at most STEPS x 0.1
     deg per frame, except into the hand range and inside the panda window, and has PLAY x 0.1 deg of play with the bus
-    (Phase 190). With q = 0 and no cap the inputs are returned untouched.
+    (Phase 190). Without a hand it stands at most AHEAD steps beyond the wheel (Phase 190), and no more than the window
+    of a hand frame can take back less a margin, at least POST_STEP_BEYOND_MIN (Phase 201, _post_beyond_held: this
+    step's angle is never left farther beyond the range between the incoming angle and the wheel than without the limit
+    or than that lead; the pre-turn removal after it is not limited and runs as without it; where its shift of last
+    frame stands the other way the add keeps Phase 190's lead as far as both together stay within the lead on the add's
+    side, POST_STEP_BEYOND_SUM). With q = 0 and no cap the inputs are returned untouched.
     With the pre-turn removal on (CORNER_PRETURN_OFF_WIRE) the gain is not lowered here but in that last step, from pto_in:
     this step's record of the angle sent leaves the removal out, so the real angle can be on the other side of the wheel.
     Passive frames: no add. The Phase 145 clones do not run it. Returns (gain, bus angle)."""
@@ -2239,7 +2347,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # passive (or no camera message, no LKAS_ALT): the message carries STEERING_ANGLE_2 (as with the kill), the panda's
       # reference for the next active frame
       self.la_q, self.la_w, self.la_gain_cap = 0, 0.0, None
+      self.la_why = 0
       self.la_bus_last_c = int(round(s2 * 10.0)) if s2_ok else None
+      if P.POST_STEP_BEYOND_LIMIT:
+        self.la_ahead, self.la_ahead_run = None, 0   # Phase 201: nothing held (the first active frame takes its own lead)
       return gain_tx, bus_tx
     try:
       add = float(getattr(self._cc_sp, 'laneAvoidWithheldDeg', 0.0) or 0.0)
@@ -2266,10 +2377,21 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     want_all = want                            # (Phase 191: where the add is to go, before the play and the step limit)
     b_c = int(round(bus_tx * 10.0))
     h_lo, h_hi = self._cc_hand_range(b_c, wheel, s2, s2_ok)
+    # Phase 201: ... and no more than the window of a hand frame can take back (the held lead, counted on every active frame)
+    ahead = self._post_beyond_held(gov_can) if P.POST_STEP_BEYOND_LIMIT else P.LANE_AVOID_OFF_WIRE_AHEAD
     if hand:
       f_lo, f_hi = h_lo, h_hi                  # a hand: only toward the wheel in both frames, never past either
     elif gentle:                               # none: at most AHEAD steps beyond the wheel (what a hard frame would have to take back)
-      f_lo, f_hi = min(h_lo - P.LANE_AVOID_OFF_WIRE_AHEAD, 0), max(h_hi + P.LANE_AVOID_OFF_WIRE_AHEAD, 0)
+      f_lo, f_hi = min(h_lo - ahead, 0), max(h_hi + ahead, 0)
+      if P.POST_STEP_BEYOND_LIMIT and P.POST_STEP_BEYOND_SUM and ahead < P.LANE_AVOID_OFF_WIRE_AHEAD and self.pto_c:
+        # Phase 201: the pre-turn removal (the step after this one, not limited) stands the other way: the add keeps
+        # Phase 190's lead on its own side as far as the two together stay within the lead there - holding the add back
+        # alone would leave the angle sent farther beyond the wheel on the removal's side than without the limit
+        _k = int(self.pto_c)                   # (the removal's shift of last frame)
+        if _k < 0:
+          f_hi = min(max(h_hi + P.LANE_AVOID_OFF_WIRE_AHEAD, 0), max(f_hi, h_hi + ahead - _k))
+        else:
+          f_lo = max(min(h_lo - P.LANE_AVOID_OFF_WIRE_AHEAD, 0), min(f_lo, h_lo - ahead - _k))
     if gentle and not rejected:                # Phase 190
       if want and not hard and self.la_bus_last_c is not None:
         # a play on the SUM: the bus stays where it is as long as an add of up to PLAY steps less than want holds it there
@@ -2309,6 +2431,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # resync, an envelope that shrinks faster than the window): the add between 0 and last frame's that is nearest to the
     # window - the bus then never moves farther in this frame than the incoming one does.
     wlo, whi = lo, hi
+    # Phase 198 (log only): why the add is not round(add x 10) this frame
+    go = int(_clip(want_all, f_lo, f_hi)) if (hand or gentle) else want_all
+    self.la_why = ((LSB_HELD if held else 0) | (LSB_HARD if hard else 0) | (LSB_FADE if self.la_w < 1.0 and not (gated or rejected) else 0)
+                   | (LSB_GATED if gated or rejected else 0)
+                   | (LSB_WHEEL if go != want_all else 0) | (LSB_RATE if want != go else 0)
+                   | (0 if wlo <= want <= whi else LSB_WINDOW))
     lo, hi = max(wlo, min(q0, want)), min(whi, max(q0, want))
     if lo > hi:
       lo, hi = max(wlo, min(q0, 0)), min(whi, max(q0, 0))
@@ -2742,7 +2870,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P183_LA:    # Phase 183: the avoidance add's own state (a clone never runs it)
         continue
+      if k in _P201_LA:    # Phase 201: the add's held lead (a clone never runs it)
+        continue
       if k in _P184_PCR:   # Phase 184: the climb-back lift's own state (a clone never runs it)
+        continue
+      if k in _P205_LOG:   # Phase 205: telemetry only (a clone never writes it)
         continue
       if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c):
         continue           # Phase 182 / 183: the relay telemetry of a bus angle with a shift the clone does not know
@@ -2982,6 +3114,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 145: the pre-138 clone runs first, on the same inputs (values.py P138_SHADOW)
     self._p145_step((apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC), CC)
     can_sends = []
+    _lg_taper = 0   # Phase 205 (log only): HB_TAPER / HB_TAPER_TAIL of this frame
 
     _flags = int(self.CP.flags)
     lka_steering = bool(_flags & _F_LKA)
@@ -3925,6 +4058,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           _er = float(_interp(self.frames_since_apply_anchor, [0, CarControllerParams.ENGAGE_TAPER_FRAMES], _tr)) * DT_CTRL
           apply_angle = float(_clip(apply_angle, self.apply_angle_last - _er, self.apply_angle_last + _er))
           self.engage_tail = True
+          if apply_angle in (self.apply_angle_last - _er, self.apply_angle_last + _er):
+            _lg_taper = HB_TAPER   # (the request stands on the taper's bound)
         elif self.engage_tail:
           # Phase 92: tail of the engage taper - with the request still behind when the 1.5 s end, the cap does not end
           # in one frame (30 deg/s -> none): it keeps rising until the request has caught up once (the cap no longer
@@ -3941,6 +4076,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                   and abs(apply_angle - self.apply_angle_last) > _er)
           if self.engage_tail:
             apply_angle = float(_clip(apply_angle, self.apply_angle_last - _er, self.apply_angle_last + _er))
+            _lg_taper = HB_TAPER_TAIL
         self.apply_angle_last = apply_angle
 
       if not CC.latActive:
@@ -5097,6 +5233,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 183 (values.py LANE_AVOID_RELEASE_OFF_WIRE): the avoidance release's withheld share on the bus angle - after the
     # lift (its record above stays the build's) and before Phase 172's step. A hand takes the add off; where the panda
     # window cannot take it off in that frame, the last step below lowers the gain by the force ratio.
+    _lg_gain, _lg_bus = gain_tx, bus_tx   # Phase 205 (log only): the message entering the two last steps
     gain_tx, bus_tx = self._lane_avoid_bus(CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can, fr_grip, _tqa,
                                            bool(ccnc_lka_alt and wire_active and effective_lat_active))
     if ccnc_lka_alt and wire_active:
@@ -5118,6 +5255,42 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     gain_tx, bus_tx = self._preturn_off_wire(CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, _gov_can, _hand_any,
                                              bool(ccnc_lka_alt and wire_active and effective_lat_active
                                                   and lkas_alt_cam_msg is not None and not self.txl_passive))
+    if self.p145_kind is None:
+      # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
+      # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two
+      # last steps and in the message (0 in a passive frame; the packer's rounding), and why it is held down. Nothing
+      # reads either value.
+      _lg_sent = 0.0
+      if lkas_alt_cam_msg is not None and wire_active and not self.txl_passive:
+        _lg_sent = gain_tx if gain_tx is not None else lkas_alt_cam_msg["ADAS_ACIAnglTqRedcGainVal"]
+      _lg = 0
+      for _lg_i, _lg_v in enumerate((self.aci_gain_wire, self.mzc_gain_sent, _lg_gain, _lg_sent)):
+        if _lg_v is not None and _lg_v == _lg_v:
+          _lg |= max(0, min(int(math.floor(_lg_v / 0.004 + 0.5)), 250)) << (8 * _lg_i)
+      self.gain_log[0] = _lg
+      _lg = _lg_taper if (self.frames_since_apply_anchor and wire_active and effective_lat_active) else 0
+      if self.ay_msg_last is not None and self.ay_msg_last > self.mzc_gain_sent + 1e-9:
+        _lg |= GC_KEEP
+      if self.pto_lag:
+        _lg |= GC_LAST_LOW | self._last_cut_why(_lg_bus, bus_tx, steer_angle_safe, _mz_s2, _mz_s2 is not None
+                                                and math.isfinite(_mz_s2) and math.isfinite(steer_angle_safe))
+      if self.la_gain_cap is not None or (self.la_lag and self.pto_lag):
+        _lg |= GC_SHARE
+      if self.wire_gain_cap is not None:
+        _lg |= GC_P107
+      if self.mzc_gain_cap is not None:
+        _lg |= GC_ZERO
+      if self.cc_lag:
+        _lg |= GC_CATCHUP
+      if self.fr_after:
+        _lg |= GC_FR_AFTER
+      if self.pcr_lifted:
+        _lg |= GC_LIFT
+      if self.hcf_on:
+        _lg |= HB_FREEZE_ON
+      if self.txl_passive:
+        _lg |= GC_ENVELOPE
+      self.gain_log[1] = _lg
     if self.p145_kind is not None and ccnc_lka_alt:
       # Phase 145 clone: its messages are discarded (_p145_run), only its state is read, so it does not pack LKAS_ALT.
       # It still fails as packing would: on a non-finite angle or gain of the frame (the values packed as floats).

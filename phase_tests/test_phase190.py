@@ -29,6 +29,37 @@ SWITCHES = ("LANE_AVOID_OFF_WIRE_GENTLE", "LANE_AVOID_OFF_WIRE_FADE_OUT_FRAMES",
 
 
 @pytest.fixture
+def _before_phase201():
+  """the amounts pinned by the tests that ask for this fixture are those of the build before Phase 201 (the limit on how
+  far the avoidance add leads the wheel, which keeps part of it off the bus while the wheel stands, as it does in these
+  rigs; a gain cut such a test waits for no longer comes): held off for those tests only, every other test of the file
+  runs as shipped; its own tests are in test_phase201.py"""
+  saved = P.POST_STEP_BEYOND_LIMIT
+  P.POST_STEP_BEYOND_LIMIT = False
+  yield
+  P.POST_STEP_BEYOND_LIMIT = saved
+
+
+@pytest.fixture
+def _before_phase201_env(request):
+  """_before_phase201 for the envelope cases of the panda oracle (a share on a wheel that hangs behind: the amount on the bus is pinned);
+  the other cases of the test run as shipped"""
+  if request.node.callspec.params["case"].startswith("env"):
+    request.getfixturevalue("_before_phase201")
+
+
+@pytest.fixture
+def _before_phase202():
+  """the digest pinned by the test that asks for this fixture is that of the build before Phase 202 (an angle exactly on
+  a sensor's value is no longer read as across the wheel, so a hand frame of these drives keeps its gain): held off for
+  that test only, every other test of the file runs with it as shipped; its own tests are in test_phase202.py"""
+  saved = P.POST_STEP_ON_WHEEL
+  P.POST_STEP_ON_WHEEL = False
+  yield
+  P.POST_STEP_ON_WHEEL = saved
+
+
+@pytest.fixture
 def sw():
   saved = {k: getattr(P, k) for k in SWITCHES}
   P.LANE_AVOID_OFF_WIRE_GENTLE = P.LANE_AVOID_RELEASE_OFF_WIRE = True
@@ -105,6 +136,7 @@ def test_a_hand_that_stays_takes_all_of_it_off_within_the_fade(sw):
   assert [r[1:3] for r in a[470:]] == [r[1:3] for r in b[470:]]
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_blinker_and_a_cut_to_zero_leave_at_the_step_limit(sw):
   for kw in (dict(blinker=lambda k: k >= 400), dict(blinker_right=lambda k: k >= 400), dict(add=lambda k: 2.0 if k < 400 else 0.0)):
     rows, _ = _run(460, _curve(**kw))
@@ -210,10 +242,12 @@ def _digest(seeds, gentle=False):
     X = _stream(s, 2500)
     rows, sim = _run(len(X), lambda k, X=X: X[k], gentle=gentle)
     h.update(repr([r[:7] for r in rows]).encode())
-    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items() if isinstance(v, (bool, int, float, str, tuple, type(None))))).encode())
+    h.update(repr(sorted((k, v) for k, v in vars(sim.cc).items() if isinstance(v, (bool, int, float, str, tuple, type(None)))
+                         and k != "la_why")).encode())   # (la_why: Phase 198's reason bits, log only, not in that build)
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_kill_is_the_build_before(sw):
   assert _digest((7, 77, 777)) == BASE_DIGEST
 
@@ -265,6 +299,7 @@ def test_two_ramps_against_each_other_do_not_shake_the_bus(play, sg):
   assert max(abs(x - y) for x, y in zip(a, b)) <= 0.1 * PLAY + 1e-9 and abs(on[-1][3]) >= 25 - PLAY
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_play_never_more_than_asked_for_never_the_other_side_no_rest(play):
   rows, _ = _run(900, _curve(add=lambda k: 2.0 if k < 300 else (0.1 if k < 500 else (0.0 if k < 650 else -1.5))))
   q = [r[3] for r in rows]
@@ -285,6 +320,7 @@ def test_play_never_more_than_asked_for_never_the_other_side_no_rest(play):
   assert n > 2000 and lag > 200
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_play_not_on_a_hard_frame(play):
   # a one-frame spike of 130 Nm: on that frame the hand range alone decides (as without the play), and nothing of it stays
   spike = lambda k: -130.0 if k == 400 else 0.0  # noqa: E731
@@ -308,6 +344,7 @@ def test_play_needs_the_bus_of_last_frame(play):
 NOPLAY_DIGEST = "1c28b346150c0073cea3fcd7"
 
 
+@pytest.mark.usefixtures("_before_phase201", "_before_phase202")
 def test_play_kill_is_the_version_without_it(sw):
   def dig(play, ahead, gentle=True):
     P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = play, ahead
@@ -336,6 +373,7 @@ def test_ahead_shipped_value():
   assert P.LANE_AVOID_OFF_WIRE_AHEAD == 3
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_ahead_never_farther_beyond_the_wheel_without_a_hand(ahead):
   n = lim = 0
   for seed in (4, 44, 444):
@@ -357,6 +395,7 @@ def test_ahead_never_farther_beyond_the_wheel_without_a_hand(ahead):
   assert n > 2000 and lim > 200
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_ahead_a_wheel_that_follows_gets_all_of_it_and_one_that_stands_does_not(ahead):
   rows, _ = _run(500, _curve())
   assert abs(rows[499][3]) >= 20 - PLAY
@@ -373,6 +412,7 @@ def test_ahead_the_play_takes_part_of_the_wheels_jitter(ahead):
   assert min(q) <= -10 and max(q) - min(q) <= 2 - PLAY
 
 
+@pytest.mark.usefixtures("_before_phase201")
 def test_ahead_a_pulse_while_the_share_comes_on_takes_no_gain(ahead):
   # the share comes on at up to 0.1 deg per frame, faster than the wheel follows: a pulse of 130 Nm found the bus 1 deg beyond
   # the wheel and took the gain down for the frames the window needs. With the limit there is nothing to take back
@@ -388,6 +428,7 @@ def test_ahead_a_pulse_while_the_share_comes_on_takes_no_gain(ahead):
 
 # ---- the panda oracle of Phase 183 with the shipped play and limit (its own file holds both off) ---------------------------
 
+@pytest.mark.usefixtures("_before_phase201_env")
 @pytest.mark.parametrize("case", ["gen45", "gen49", "env90step", "env120speed", "env140ramp"])
 def test_panda_contract_and_strict_frames_as_shipped(panda, case):   # noqa: F811
   assert P.LANE_AVOID_OFF_WIRE_GENTLE and (P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD) == (PLAY, 3)

@@ -17,7 +17,7 @@ from openpilot.common.swaglog import cloudlog
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.scalar import interp as _interp
-from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
+from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, MAX_CURVATURE
 from openpilot.selfdrive.controls.lib.bsm_guard import BsmLaneGuard, BSM_LANE_GUARD_M, BSM_LANE_GUARD_MIN_PROB
 from openpilot.selfdrive.controls.lib.lowconf_rate_cap import LowConfRateCap, LOWCONF_CAP_DPS, LOWCONF_RELEASE_DPS
 from openpilot.selfdrive.controls.lib.lane_oneside import LaneOneSideGate
@@ -63,7 +63,7 @@ class _ModelFrame:
   """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
                "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead",
-               "_inner")
+               "_inner", "_inner_why")
   _UNSET = object()
 
   def __init__(self, model_v2, key):
@@ -76,6 +76,7 @@ class _ModelFrame:
     self._lfit = _ModelFrame._UNSET  # Phase 82
     self._k_ahead = _ModelFrame._UNSET   # Phase 186
     self._inner = {}                     # Phase 189
+    self._inner_why = {}                 # Phase 198 (log only)
     probs = getattr(model_v2, "laneLineProbs", [])
     self.lane_min = min(float(probs[1]), float(probs[2])) if len(probs) >= 4 else 1.0
     self.lane_max = max(float(probs[1]), float(probs[2])) if len(probs) >= 4 else 1.0   # Phase 49
@@ -159,6 +160,7 @@ class _ModelFrame:
     out of LANE_INNER_WIDTH_M or one that opens or closes, a plan that leaves the lane over the inner line."""
     if side not in self._inner:
       self._inner[side] = None
+      why = LIS_UNUSABLE                   # Phase 198: why there is none (log only)
       if self._lanes is _ModelFrame._UNSET:
         self.lane_preview(0.0)
       if self._lanes is not None:
@@ -167,13 +169,17 @@ class _ModelFrame:
         if min(xl[-1], xr[-1], px[-1]) >= x[-1]:
           left, right = np.interp(x, xl, yl) + LANE_CENTER_BIAS_M, np.interp(x, xr, yr) + LANE_CENTER_BIAS_M
           width = right - left
+          why = LIS_WIDTH
           if (LANE_INNER_WIDTH_M[0] <= width.min() and width.max() <= LANE_INNER_WIDTH_M[1]
               and np.abs(width / width[0] - 1.0).max() <= LANE_CENTER_WIDTH_RATIO):
             inner = right if side > 0 else -left
             room = inner[1:] - side * np.interp(x[1:], px, py) - LANE_INNER_HALF_WIDTH_M
             wanted = np.minimum(LANE_INNER_MARGIN_M, 0.5 * width[1:] - LANE_INNER_HALF_WIDTH_M)      # never past the centre
+            why = LIS_LEAVES
             if room.min() >= -LANE_INNER_LEAVES_M:
               self._inner[side] = float(inner[0] - 0.5 * width[0]), (wanted - room).tolist()
+              why = 0
+      self._inner_why[side] = why
     return self._inner[side]
 
   def lane_fit(self, xf):
@@ -525,6 +531,63 @@ LANE_INNER_TAU_S = [0.3, 0.2]        # up, down
 LANE_INNER_AVG_FRAMES = 3
 LANE_INNER_HYST_DEG = 0.15
 LANE_INNER_LEAVES_M = 0.10           # a plan whose car side is this far beyond the inner line leaves the lane: no corner cut
+# i6n Phase 198 (review of Phase 190, 4.3 / 4.4 / 5.2): two items around the lane share.
+# (1) Neither part of the lane share (the withheld share of Phases 183 / 186, the inner share of Phase 189) is published
+# toward a side with a vehicle in its blind spot, nor for HOLD_S after the last such frame (a flag that flickers; a
+# vehicle that leaves the zone forward is still alongside); then it comes back over RISE_S. The hold is a state of each
+# SIDE, counted on every frame from the two flags alone, whatever the share does (lateral off, a blinker, a non-finite
+# model action, a share at 0 or pointing the other way): a part takes the weight of the side its published value
+# points to, so one that has turned to the free side is published whole, and one that turns to a side flagged within
+# HOLD_S is not. Every state of Phases 183 / 186 / 189 runs as without it (taken through Phase 186's 'usable' a blind
+# spot let that gate's S-bend wait run out, and the share came on earlier than without the blind spot; the inner
+# share's request and its account of what it published still read the parts unweighted, the cautious side), so each
+# published part is that of the build without the gate times a weight in 0..1: never larger, never of the other sign;
+# the car controller takes it off the bus at its own rate. Only the side a part points to counts: with a vehicle on
+# both sides the share is off as well, and the bus follows the model plan there, as the build without the share does.
+# (Phase 189's share had this condition on its target only, behind LANE_INNER_TAU_S, so the sum still pointed to the
+# occupied side for up to 0.9 s.) A held share (non-finite model action) is set to 0 while its side's weight is below 1.
+# Kill: LANE_AVOID_WITHHELD_BSM = False.
+LANE_AVOID_WITHHELD_BSM = True
+LANE_AVOID_WITHHELD_BSM_HOLD_S = 1.0
+LANE_AVOID_WITHHELD_BSM_RISE_S = 0.3
+# (2) Log only: the two parts of CarControlSP.laneAvoidWithheldDeg after their gates (laneShareWithheldDeg,
+# laneShareInnerDeg) and why the inner share is 0 or reduced this frame (laneShareInnerFlags):
+LIS_UNUSABLE = 1 << 0     # blinker / lane change / press / dropout, no plan curvature, lines or plan unreadable or too short,
+#                           non-finite model action
+LIS_NO_CURVE = 1 << 1     # |K| not above LANE_AVOID_WITHHELD_K[0]
+LIS_SPEED    = 1 << 2     # the speed weight is below 1 (LANE_INNER_SPEED_MS)
+LIS_PROB     = 1 << 3     # the lane-line weight is below 1 (LANE_CENTER_PROB)
+LIS_BSM      = 1 << 4     # a vehicle in the blind spot on the outer side, or item (1)'s weight on the published part below 1
+LIS_WIDTH    = 1 << 5     # lane width out of LANE_INNER_WIDTH_M, or opening / closing
+LIS_LEAVES   = 1 << 6     # the plan leaves the lane over the inner line (LANE_INNER_LEAVES_M)
+LIS_OUT      = 1 << 7     # the car stands outside of the lane centre (LANE_INNER_OUT_M): less or none
+LIS_REQ      = 1 << 8     # limited by the request (never beyond straight)
+LIS_ENOUGH   = 1 << 9     # the planned inner margin is not short (with what the share of the last DELAY_S still wins)
+LIS_WEIGHT   = 1 << 10    # Phase 186's weight on the published part is below LIS_WEIGHT_BELOW (curve weight, or 0: inside / waiting)
+LIS_CAP      = 1 << 11    # at the lateral acceleration it may ask for (LANE_CENTER_ACC)
+LIS_HYST     = 1 << 12    # a share is wanted and still inside its backlash (LANE_INNER_HYST_DEG): nothing published yet
+LIS_WEIGHT_BELOW = 0.99   # (the weight only approaches 1: LIS_WEIGHT below this)
+# Phase 205 (log only: nothing reads them; _log_step below). Three more bits in CarControlSP.laneShareInnerFlags, which
+# are not reasons of the inner share (the route extractor gives them their own columns), and CarControlSP.pitchChange1s:
+#   LLF_LATCAP: lateral is on and the lateral-acceleration limit of clip_curvature (MAX_LATERAL_ACCEL_NO_ROLL with the
+#     roll term) holds the request under the demand this frame (not its jerk step, not MAX_CURVATURE).
+#   LLF_OPEN_LEFT / LLF_OPEN_RIGHT: the lane opens to that side - the lane width at the car (the model's two inner lines
+#     at x = 0) is more than LANE_OPEN_LOG_M above the narrowest of the last LANE_OPEN_LOG_S of model frames, that side's
+#     line moved out more than the other, and the other line read LANE_OPEN_LOG_PROB or more on that narrowest frame (where
+#     the opening began; asked of every frame since, the first road drive's own case - 2.9 to 4.1 m in a second, the
+#     staying line falling from 0.94 to 0.75 meanwhile - sets no bit, and the whole drive has one episode instead of ten).
+#   pitchChange1s: the car's pitch (calibrated pose, as carControl.orientationNED[1]) now minus PITCH_LOG_S ago, in
+#     PITCH_LOG_UNIT_DEG, sampled every PITCH_LOG_EVERY control steps; 0 until a second of samples is there.
+LLF_LATCAP     = 1 << 13
+LLF_OPEN_LEFT  = 1 << 14
+LLF_OPEN_RIGHT = 1 << 15
+LANE_OPEN_LOG_M = 0.5
+LANE_OPEN_LOG_S = 1.0
+LANE_OPEN_LOG_PROB = 0.8
+LANE_OPEN_LOG_FRAMES = 21   # LANE_OPEN_LOG_S of model frames (20 Hz) and the one before
+PITCH_LOG_S = 1.0
+PITCH_LOG_EVERY = 5
+PITCH_LOG_UNIT_DEG = 0.05
 # Phase 84 (report 116, consistency audit): the Phase 80b / 82 / 83 states are cleared wherever the older lane-term states
 # already were - lateral off cleared _lc_p/_lc_i/_lc_e but left the fit part (0.1e-3 on the first frame after 5 s off),
 # the usual spot of the road before (lane terms at a quarter for seconds) and the 1 s blend exemption; a lane change
@@ -903,6 +966,63 @@ def _lane_rain_fade(self, lane_prob):
   return (rw if LANE_CENTER_RAIN_FADE and rw >= 1e-3 else 0.0), rs
 
 
+def _lane_open_side(h) -> int:
+  """Phase 205 (log only): LLF_OPEN_LEFT / LLF_OPEN_RIGHT / 0 from the last model frames' (y left, y right, p left,
+  p right) at the car, newest last (y + = right)."""
+  yl, yr = h[-1][0], h[-1][1]
+  j, w0 = 0, math.inf
+  for i, x in enumerate(h):
+    if x[1] - x[0] < w0:
+      j, w0 = i, x[1] - x[0]
+  if not (yr - yl) - w0 > LANE_OPEN_LOG_M:
+    return 0
+  left = (h[j][0] - yl) > (yr - h[j][1])      # the line that moved out more since the narrowest frame
+  if not h[j][3 if left else 2] >= LANE_OPEN_LOG_PROB:   # the other line, where the opening began
+    return 0
+  return LLF_OPEN_LEFT if left else LLF_OPEN_RIGHT
+
+
+class _LogState:
+  """Phase 205 (log only): the log step's own state, in one object (no plain attribute of Controls is added): the last
+  model frame's key, the lane lines of the last second, the lane-open bits, the published bits, the step count, the pitch
+  samples of the last second and the published pitch change."""
+  __slots__ = ("key", "lane", "open", "bits", "n", "ph", "pitch")
+
+  def __init__(self):
+    self.key, self.open, self.bits, self.n, self.pitch = None, 0, 0, 0, 0
+    self.lane = deque(maxlen=LANE_OPEN_LOG_FRAMES)
+    self.ph = deque(maxlen=int(round(PITCH_LOG_S / (PITCH_LOG_EVERY * DT_CTRL))) + 1)
+
+
+def _log_step(self, mf, lat_cap: bool) -> None:
+  """Phase 205 (log only): the bits and the pitch change controlsd_ext publishes (_lg.bits, _lg.pitch). Reads the model
+  frame's cached lane lines and the calibrated pose; writes only its own state, which nothing else reads."""
+  lg = getattr(self, "_lg", None)
+  if lg is None:
+    lg = self._lg = _LogState()
+  if mf.key != lg.key:                        # a new model frame
+    lg.key = mf.key
+    ln = mf.bsm_lane
+    if ln is None or not (math.isfinite(ln[0]) and math.isfinite(ln[1])):
+      lg.lane.clear()
+      lg.open = 0
+    else:
+      lg.lane.append(ln)
+      lg.open = _lane_open_side(lg.lane)
+  lg.bits = (LLF_LATCAP if lat_cap else 0) | lg.open
+  lg.n += 1
+  if lg.n % PITCH_LOG_EVERY == 1:
+    pose = getattr(self, "calibrated_pose", None)
+    x = float(pose.orientation.xyz[1]) if pose is not None else math.nan
+    if not math.isfinite(x):
+      lg.ph.clear()
+      lg.pitch = 0
+    else:
+      lg.ph.append(x)
+      d = math.degrees(x - lg.ph[0]) / PITCH_LOG_UNIT_DEG if len(lg.ph) == lg.ph.maxlen else 0.0
+      lg.pitch = int(_clip(round(d), -127, 127))
+
+
 def _lcb_hand_update(self, hand: bool) -> None:
   """Phase 155 review r1: frames since a hand (the hand reference; no HOD)."""
   self._lcb_hq = 0 if hand else min(getattr(self, "_lcb_hq", 10 ** 6) + 1, 10 ** 6)
@@ -1135,14 +1255,24 @@ class Controls(ControlsExt):
         self._lc_whn_past = deque([0.0] * n, maxlen=n)
       self._lc_whn_d = []
       self._lc_whn_y = self._lc_whn = 0.0; self._lc_whn_side = 0
+      self._lc_wh_why = LIS_UNUSABLE
       return 0.0
     past.append(self._lc_whn * (getattr(self, "_lc_whn_g", 1.0) if LANE_AVOID_WITHHELD_CURVE else 1.0))
     k = kp if abs(kp) > abs(kn) else kn
     side = 1 if k > 0.0 else -1
     x, y = 0.0, self._lc_whn_y
-    w = (float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0])) * float(_interp(v, LANE_INNER_SPEED_MS, [0.0, 1.0, 1.0, 0.0]))
-         if abs(k) > LANE_AVOID_WITHHELD_K[0] and not (CS.leftBlindspot if side > 0 else CS.rightBlindspot) else 0.0)
+    w, why = 0.0, 0                                                      # (why: Phase 198, log only)
+    if not abs(k) > LANE_AVOID_WITHHELD_K[0]:
+      why = LIS_NO_CURVE
+    elif CS.leftBlindspot if side > 0 else CS.rightBlindspot:
+      why = LIS_BSM
+    else:
+      w_p, w_v = float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0])), float(_interp(v, LANE_INNER_SPEED_MS, [0.0, 1.0, 1.0, 0.0]))
+      w = w_p * w_v
+      why = (0 if w_p >= 1.0 else LIS_PROB) | (0 if w_v >= 1.0 else LIS_SPEED)
     short = mf.inner_short(side, v) if w > 0.0 else None
+    if short is None and w > 0.0:
+      why |= mf._inner_why.get(side, LIS_UNUSABLE)
     if short is None or side != self._lc_whn_side:
       self._lc_whn_d = []
     self._lc_whn_side = side
@@ -1151,17 +1281,40 @@ class Controls(ControlsExt):
         self._lc_whn_d = (self._lc_whn_d + [short[1]])[-LANE_INNER_AVG_FRAMES:]
       won = max(-side * sum(past) * DT_CTRL, 0.0) * v * v                # m per s ahead, from the share of the last DELAY_S
       a = max(2.0 * (sum(d) / len(d) - won * t) / (t * t) for t, *d in zip(LANE_INNER_T_S, *self._lc_whn_d, strict=True))
-      a *= LANE_INNER_GAIN * w * float(_interp(short[0], LANE_INNER_OUT_M, [1.0, 0.0]))
+      w_out = float(_interp(short[0], LANE_INNER_OUT_M, [1.0, 0.0]))
+      why |= (0 if a > 0.0 else LIS_ENOUGH) | (0 if w_out >= 1.0 else LIS_OUT)
+      a *= LANE_INNER_GAIN * w * w_out
+      why |= LIS_CAP if a > LANE_CENTER_ACC else 0
       x = -side * float(_clip(a, 0.0, LANE_CENTER_ACC)) / v ** 2
     y += DT_CTRL / (LANE_INNER_TAU_S[0 if abs(x) > abs(y) and x * y >= 0.0 else 1] + DT_CTRL) * (x - y)
     kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), v, 0.0)))  # curvature per wheel degree
     if not math.isfinite(y) or (x == 0.0 and abs(y) < 0.05 * kpd):       # (below half a step of the bus: over)
       y = 0.0
     y_lo, y_hi = -max(k_req, 0.0), max(-k_req, 0.0)                      # less turning to the inside, never beyond straight
+    self._lc_wh_why = why | (0 if y_lo <= y <= y_hi else LIS_REQ)
     self._lc_whn_y = y = float(_clip(y, y_lo, y_hi))
     z = y - math.copysign(min(LANE_INNER_HYST_DEG * kpd, abs(y)), y)     # backlash while it grows; a falling share is followed at once
     self._lc_whn = float(_clip(_clip(self._lc_whn, min(y, z), max(y, z)), y_lo, y_hi))
+    if y != 0.0 and self._lc_whn == 0.0:
+      self._lc_wh_why |= LIS_HYST                                        # (Phase 198, log only)
     return self._lc_whn
+
+  def _lane_bsm_sides(self, CS):
+    """Phase 198: frames since the last frame with a vehicle in the left / in the right blind spot (0 on such a frame;
+    counted up to the first frame past the hold and the rise, where it starts). Run on every frame, whatever the share
+    and the lateral state are."""
+    cap = int(round((LANE_AVOID_WITHHELD_BSM_HOLD_S + LANE_AVOID_WITHHELD_BSM_RISE_S) / DT_CTRL)) + 1
+    self._lc_wh_bsl = 0 if CS.leftBlindspot else min(getattr(self, "_lc_wh_bsl", cap) + 1, cap)
+    self._lc_wh_bsr = 0 if CS.rightBlindspot else min(getattr(self, "_lc_wh_bsr", cap) + 1, cap)
+
+  def _lane_bsm_weight(self, deg):
+    """Phase 198: the weight (0..1) of a published part of the lane share (wheel degrees, + = left) against the blind
+    spot on the side it points to: 0 on a frame with a vehicle there and for LANE_AVOID_WITHHELD_BSM_HOLD_S after the
+    last one, then linear to 1 over LANE_AVOID_WITHHELD_BSM_RISE_S (one frame at least)."""
+    n = self._lc_wh_bsl if deg > 0.0 else self._lc_wh_bsr
+    if n > int(round((LANE_AVOID_WITHHELD_BSM_HOLD_S + LANE_AVOID_WITHHELD_BSM_RISE_S) / DT_CTRL)):
+      return 1.0
+    return float(_clip((n * DT_CTRL - LANE_AVOID_WITHHELD_BSM_HOLD_S) / max(LANE_AVOID_WITHHELD_BSM_RISE_S, DT_CTRL), 0.0, 1.0))
 
   def _lane_share_deg(self, mf, CS, whk, usable, st="_lc_wh"):
     """A share (curvature) as published: wheel degrees, Phase 186: only in a curve, only toward its outside."""
@@ -1507,6 +1660,8 @@ class Controls(ControlsExt):
     _lcb_hand_update(self, pressed_now or bool(hand & HAND_ON)
                      or (math.isfinite(_tq_cs) and abs(_tq_cs) >= LANE_CENTER_I_HAND_NM))
 
+    if LANE_AVOID_WITHHELD and LANE_AVOID_WITHHELD_BSM:
+      self._lane_bsm_sides(CS)   # Phase 198: the blind-spot hold of each side (every frame)
     # Phase 73c: lane-centre term
     if CC.latActive:
       # Phase 90 (not on the held command: it would compound)
@@ -1527,6 +1682,12 @@ class Controls(ControlsExt):
           self._ant_add_deg = float(getattr(self, '_ant_add_deg', 0.0)) * float(_nf_ramp)
           if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share follows the same ramp
             self._lc_wh_deg = float(getattr(self, '_lc_wh_deg', 0.0)) * float(_nf_ramp)
+            self._lc_wh_part = float(getattr(self, '_lc_wh_part', 0.0)) * float(_nf_ramp)   # Phase 198: its parts as well (log only)
+            self._lc_wh_inner = float(getattr(self, '_lc_wh_inner', 0.0)) * float(_nf_ramp)
+            self._lc_wh_why = LIS_UNUSABLE if LANE_INNER_SHARE else 0   # (no model to read: the last frame's reasons are not this one's)
+            # Phase 198: nor is the held share published toward a blind spot that is occupied or was within the hold
+            if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0 and self._lane_bsm_weight(self._lc_wh_deg) < 1.0:
+              self._lc_wh_deg = self._lc_wh_part = self._lc_wh_inner = 0.0
       else:
         k_act = new_desired_curvature
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
@@ -1541,9 +1702,27 @@ class Controls(ControlsExt):
               wide = not lanes[3] <= LANE_AVOID_WITHHELD_WIDTH_M - (LANE_AVOID_WITHHELD_WIDTH_HYST_M if wide else 0.0)
             self._lc_wh_wide = wide
           self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, free and not wide)
+          # Phase 198: not toward a side with a vehicle in its blind spot (wheel degrees + = left), nor within the hold
+          # after one - the side's weight on what is published, behind Phase 186's gate, which runs as without it
+          if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0:
+            bg = self._lane_bsm_weight(self._lc_wh_deg)
+            if bg < 1.0:
+              self._lc_wh_deg = self._lc_wh_deg * bg if bg > 0.0 else 0.0
+          self._lc_wh_part, self._lc_wh_inner, self._lc_wh_why = self._lc_wh_deg, 0.0, 0   # Phase 198: the parts (log only)
           if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
             whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
-            self._lc_wh_deg += self._lane_share_deg(mf, CS, self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok), free, "_lc_whn")
+            whn = self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok)
+            inner = self._lane_share_deg(mf, CS, whn, free, "_lc_whn")
+            if LANE_AVOID_WITHHELD_CURVE and whn != 0.0 and getattr(self, "_lc_whn_g", 0.0) < LIS_WEIGHT_BELOW:
+              self._lc_wh_why |= LIS_WEIGHT
+            # Phase 198: this part leaves in the same way (its own condition only moves its target to 0, behind LANE_INNER_TAU_S)
+            if LANE_AVOID_WITHHELD_BSM and inner != 0.0:
+              bn = self._lane_bsm_weight(inner)
+              if bn < 1.0:
+                inner = inner * bn if bn > 0.0 else 0.0
+                self._lc_wh_why |= LIS_BSM
+            self._lc_wh_deg += inner
+            self._lc_wh_inner = inner   # (Phase 198, log only: the sum is not built from it)
         el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
         if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
           el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
@@ -1580,6 +1759,7 @@ class Controls(ControlsExt):
       self._ant_lp1 = self._ant_lp2 = self._ant_firm = self._ant_add_deg = 0.0   # Phase 107
       if LANE_AVOID_WITHHELD:
         self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
+        self._lc_wh_part = self._lc_wh_inner = 0.0; self._lc_wh_why = 0   # Phase 198 (log only)
         if LANE_AVOID_WITHHELD_CURVE:
           self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
           self._lc_wh_wide = False   # Phase 191
@@ -1777,6 +1957,9 @@ class Controls(ControlsExt):
       fade = math.degrees(self.VM.get_steer_from_curvature(-x, CS.vEgo, 0.0))   # base - faded angle (angle = -curvature)
       self.press_fade_deg = fade if math.isfinite(fade) else 0.0
     self._slip_guard_step(CS, CC, mf, pressed_now)   # Phase 151 (on the request, before the actuator conversion)
+    # Phase 205 (log only): is the request on the lateral-acceleration limit, does the lane open, the pitch change
+    _log_step(self, mf, bool(CC.latActive and curvature_limited and abs(self.desired_curvature) < MAX_CURVATURE
+                             and not self._kstate_nonfinite_frames))
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)
