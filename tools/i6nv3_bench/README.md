@@ -164,6 +164,8 @@ route_extract v23(Phase 198)은 차선 몫의 기록 열 여섯 개를 더한다
 
 route_extract v24(Phase 205)는 기록용 열 여덟 개를 더한다: `sp_gain_own`·`sp_gain_shift`·`sp_gain_last`·`sp_gain_sent`(carStateSP 의 gainStageOwn / Shift / Last / Sent 를 이득으로 — 차례로 메시지 직전 단계들에 들어가는 값, 영점 보정·추세 따라잡기 뒤의 값, 마지막 두 각도 단계에 들어가는 값, 메시지에 실린 값(대기 프레임은 0)), `sp_gain_why`(gainCauseFlags: 어느 규칙이 이득을 누르는지, carcontroller 의 `GC_*` / `HB_*` 비트 0–15 — 비트 15 는 Phase 204 의 칸 수 판정 버팀 동결 상한이 보낸 이득을 낮춘 프레임이고, 열과 추출기 버전은 그대로다), `cc_lat_cap`(carControlSP.laneShareInnerFlags 의 비트 13: 횡가속 한계가 요청을 요구 아래로 묶음), `cc_lane_open`(비트 14–15: 0 없음, 1 차로가 왼쪽으로 열림, 2 오른쪽), `cc_pitch_d1s`(pitchChange1s × 0.05, 도: 차의 피치 지금 − 1 초 전). `cc_share_why` 는 v24 부터 비트 0–12(안쪽 여유 몫의 까닭)만 담는다. `sp_` 열은 `mz_bus` 처럼 행 k 가 행 k − 2 단계 뒤의 제어기 상태이고, `cc_` 열은 `cc_avoid_wh` 처럼 유지값이다. 옛 로그에서는 모두 0 이다(없는 필드와 0 을 가릴 수 없다). `replay_cc.py --full` 은 같은 값을 `gst`·`gwy` 로(`gain_stages()` 가 네 이득으로 나눈다), `replay_chain.py` 는 `lg_bits`·`lg_pitch`·`gst`·`gwy` 로 낸다. 비트의 뜻은 STEERING_RULES 2-4 의 Phase 205 표, 네 값으로 이득 깎임을 읽는 법과 f4 의 예는 보고서 §230-3 에 있다.
 
+route_extract v25(Phase 206)는 계획 곡률 열 여섯 개를 더한다: `k_plan_b`·`k_plan`·`k_plan_a`(modelDataV2SP 의 planCurvatureBefore / planCurvature / planCurvatureAfter × 1e-5, 1/m, `k_model` 의 부호: 모델 요청의 식을 계획의 요청 시점 0.1 초 앞 / 요청 시점 / 0.1 초 뒤에서 계산한 값), `plan_t_ms`(planActionTimeMs: 계획의 시계로 본 요청 시점, 0 = 그 프레임에 계획 없음 또는 필드가 없는 로그), `plan_age_ms`(그 행이 쥐고 있는 메시지가 기록된 뒤 지난 시간, 첫 메시지 전은 −1), `frame_age_ms`(modelV2 가 기록될 때 카메라 프레임의 나이 = logMonoTime − timestampEof, 메시지 전은 −1). 20 Hz 값을 100 Hz 행에 보간 없이 쥔다. 어느 행의 `k_plan` 이 가리키는 도로 시각은 `T − (plan_age_ms + frame_age_ms − plan_t_ms) / 1000` 이다. `ccsp_sidecar.py` 는 v25 이전 보관본의 격자에 같은 열(`frame_age_ms` 제외)을 만든다.
+
 ```sh
 PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/replay_cc.py ROUTE.npz OUT.npz was@interp head
 ```
@@ -176,10 +178,13 @@ PYTHONPATH=.:opendbc_repo python3 tools/i6nv3_bench/replay_cc.py ROUTE.npz OUT.n
 
 `first_drive_checks.py p205`(Phase 205)는 12-23 원인 분석(보고서 §227)에서 나온 표 여섯 개를 기록 열만으로 낸다(재생 없음, v20 이상의 기록, 새 열은 있으면 읽는다). (a) 누름 기준 아래의 손에 맞서는 구간을 SAS 기준, MDPS 각 기준, 그리고 SAS 에서 손 토크가 만든 컬럼 비틀림(주행마다 맞춘 값, 토크 100 당 약 0.27°)을 뺀 기준으로 세고, 누름 깃발마다 토크 100 이상에서 깃발까지 걸린 시간과 직전 1초의 게인 × 맞서는 각도를 두 기준으로 낸다. 기존의 프리즈 깃발과 누름 페이드가 옆 열에 있다. (b) 직선 정숙 표: 80 km/h 이상, 손 없음, 직선성(느린 버스 각 1° 미만·1°/s 미만)으로 고른 4초 창에서 요청·버스·두 센서의 1–2 Hz / 2–5 Hz RMS, 버스 반전 횟수, 모델 출력 자체의 같은 대역 성분. 빌드끼리는 모델 잡음이 같을 때만 견준다. (c) 손 없는 게인 컷(3행 안에 0.25 이상 하락, 직전 0.5초 조용)과 원인: v24 의 단계 게인(`sp_gain_own` / `shift` / `last` / `sent`)과 원인 깃발(`sp_gain_why`)이 있으면 사슬에서 게인이 가장 많이 떨어진 단계(한 프레임에 두 단계가 내리면 더 많이 내린 쪽; 보낸 값으로의 하락이 비트 15 가 선 행에서 났으면 마지막 두 단계가 아니라 칸 수 판정 버팀 동결(Phase 204)로 적는다)와 그동안 선 깃발 전부(표에 이름이 없는 비트는 `bit N` 으로 적는다), 없으면 단계 깃발의 표시만. (d) 놓기: 놓은 뒤 핸들이 요청에서 달아난 각도, 패시브 행 수, 버스와 핸들이 돌아오는 시간, 이후 2.5초의 차선 여유. (e) 마루 보정 차선 여유: 1초 피치 변화가 ±0.6° 를 넘고 순정 차선이 읽히는 행은 순정 차선으로 채점하고 두 값을 함께 낸다. 피치 변화는 보정된 피치(`pose_pitch`)의 0.5초 뒤 평균에서 0.5초 앞 평균을 뺀 값이고, 그 열이 없는 기록은 v24 의 `cc_pitch_d1s`(지금 − 1초 전)를 0.5초 뒤 행에서 읽어 같은 가운데 기준으로 맞춘다. (f) 고정 장소: `--place 기준기록 시각` 으로 준 굽은 길(기준 기록 첫 행부터의 초)을 위치와 진행 방향으로 맞춰 이 주행의 통과를 기준 통과 옆에 낸다. 장소는 실행할 때 준 기록에만 있고 저장소에는 좌표나 지명이 없다.
 
+`first_drive_checks.py p206`(Phase 206)은 진입 타이밍 표를 낸다 — 코너 진입에서 핸들이 제때 도는가. v25 열이 있어야 하고, 없는 보관본에는 계획이 기록되지 않았다고만 낸다. 손 없는 코너 진입은 기록된 계획 곡률(`k_plan`, 모델 프레임 사이는 직선으로 이음)의 크기가 2초 동안 1/800 m 아래에 있다가 넘는 곳(30 km/h 이상)이고, 고속 묶음은 1/2000 m·70 km/h 이상이다. 조향이 켜져 송신 중이고, 진입 1.5초 전부터 2초 뒤까지 누름 깃발·60 이상의 토크(5행 최솟값)·깜빡이·차선 변경이 없으며, 곡률이 그 수준의 4/3 까지 이어져야 한다. 속도대 30–50 / 50–70 / 70–90 / 90+ km/h 마다 (1) 계획·요청·버스 각·핸들(STEERING_ANGLE_2, SAS)·차의 곡률(요레이트 ÷ 속도)이 각자의 돌아 들어가는 폭(진입 2–1초 전 수준에서 진입 뒤 4초 안의 자기 꼭대기까지)의 25 / 50 / 75 % 에 닿는 시각의 중앙값, (2) 같은 도로 시각에서 차의 곡률이 계획의 곡률보다 늦는 시간(ms; 중앙값 [사분위] n; + = 차가 늦음, − = 계획보다 먼저 돎) — 요청 시점의 값과 그 0.1 초 앞·뒤의 값으로 세 번 읽는다, (3) 진입 0.5 / 1.0 초 뒤 바깥쪽 치우침(모델 차선, 진입 2–1초 전 대비, cm). 카메라 프레임 나이는 `frame_age_ms` 의 중앙값(5–250 ms 안일 때)을 쓰고 아니면 modeld 가 가정하는 50 ms 를 쓰며 표 머리에 어느 쪽인지 적는다. numpy 만 쓰고 기록 하나에 몇 초다.
+
 ```sh
 python3 tools/i6nv3_bench/takeover_ledger.py DRIVE1.npz DRIVE2.npz
 python3 tools/i6nv3_bench/lane_opening_scan.py DRIVE1.npz DRIVE2.npz
 python3 tools/i6nv3_bench/first_drive_checks.py p205 NEW.npz --place MORNING.npz 960 --place EVENING.npz 1002
+python3 tools/i6nv3_bench/first_drive_checks.py p206 NEW.npz
 ```
 
 세 도구가 옛 기록으로 낸 첫 값과 그 한계(장부의 건수는 정의에 달린 값, 차로 열림 316 곳은 영상으로 보지 않음, 직선 정숙 표는 추정 방법에 18–34 % 좌우됨)는 보고서 §230-4 에 있다.

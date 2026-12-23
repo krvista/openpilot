@@ -94,3 +94,29 @@ def get_curvature_from_plan_win(yaws, yaw_rates, t_idxs, vego, action_t, pressed
   if not np.isfinite(kw):
     return k0
   return k0 + w * (kw - k0)
+
+# i6n Phase 206 (log only: nothing reads the result but the two modeld's fill_plan_log, which writes it to
+# modelDataV2SP). Does the wheel turn on time at a corner entry? The action is the plan's curvature at action_t (the
+# lateral delay the model is told + the frame delay + half a model interval, on the plan's clock, which starts at the
+# camera frame), so that the wheel's lag is paid in advance; the plan was not in the route archive and the lead that is
+# left could only be inferred. plan_curvature_log gives the formula above (get_curvature_from_plan_win, the one the
+# action comes from, on the same plan, speed and press flag) at action_t - PLAN_LOG_DT_S, action_t and action_t +
+# PLAN_LOG_DT_S (never under PLAN_LOG_MIN_T_S) in PLAN_LOG_UNIT 1/m, and action_t in ms; (0, 0, 0, 0) = a plan that is
+# missing, short or not a number.
+PLAN_LOG_DT_S = 0.1
+PLAN_LOG_MIN_T_S = 0.05
+PLAN_LOG_UNIT = 1e-5
+PLAN_LOG_MAX = 32767
+
+def plan_curvature_log(yaws, yaw_rates, t_idxs, vego, action_t, pressed=False) -> tuple[int, int, int, int]:
+  try:
+    if not (len(yaws) == len(yaw_rates) == len(t_idxs)) or not (np.isfinite(vego) and np.isfinite(action_t) and action_t > 0.0):
+      return 0, 0, 0, 0
+    ks = [float(get_curvature_from_plan_win(yaws, yaw_rates, t_idxs, vego, max(action_t + d, PLAN_LOG_MIN_T_S), pressed))
+          for d in (-PLAN_LOG_DT_S, 0.0, PLAN_LOG_DT_S)]
+    if not np.all(np.isfinite(ks)):
+      return 0, 0, 0, 0
+    kb, k0, ka = (int(min(max(round(k / PLAN_LOG_UNIT), -PLAN_LOG_MAX), PLAN_LOG_MAX)) for k in ks)
+    return kb, k0, ka, int(min(max(round(action_t * 1000.0), 1), 65535))
+  except Exception:  # noqa: BLE001 - a log value must never take modeld down
+    return 0, 0, 0, 0

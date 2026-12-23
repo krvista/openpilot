@@ -112,6 +112,28 @@ car-side steps) and the Phase 205 tables. Post-drive only, on route_extract arch
         turn, inner margin by both systems, press, torque, lowest gain, largest request - SAS, pitch change). The place
         exists only in the archives given at run time.
       The hands-on label (hod) is printed in columns and read by no selection.
+  p206 <archives>
+      Phase 206: entry timing - does the wheel turn on time at a corner entry? Needs the v25 columns (the plan's
+      curvature around the action time, logged by modeld from Phase 206 on); an older archive prints that the plan is
+      not logged. Hands-off corner entries: the plan's curvature at the action time (k_plan, between model frames in a
+      straight line) rises in size through 1/800 m after 2 s below it, at 30 km/h or more, and a highway set through
+      1/2000 m from 70 km/h; lateral on and sending, no press flag, torque under 60 (5-row running minimum), no blinker
+      or lane change from 1.5 s before to 2 s after, the turn goes on to 4/3 of the level. Per speed band 30-50 / 50-70 /
+      70-90 / 90+ km/h:
+      1 the time after the entry at which the plan's curvature at the action time, the request, the bus angle, the wheel
+        (STEERING_ANGLE_2 and SAS) and the car's curvature (yaw rate / speed) reach 25 / 50 / 75 % of their own turn-in
+        (from the level of 2-1 s before the entry to the signal's own peak in the 4 s after it; medians). Each signal
+        has its own end of the turn-in: read against one common end, a signal that is still rising there reads early
+        by (1 - the fraction) of its lag;
+      2 the car's curvature against the plan's curvature AT THE SAME ROAD TIME: the plan value logged at time t was
+        made for the road time t - the camera frame's age + the action time, so it is moved there and the two are
+        compared at 25 / 50 / 75 % (their mean per entry): median, quartiles, n, in ms. A positive value = the car is
+        late, a negative one = the car turns before the plan asks. The same against the plan 0.1 s before and after the
+        action time, each moved to its own road time (three readings of one plan: they agree when the plan does not
+        change from frame to frame);
+      3 the car's offset to the outside of the turn 0.5 s and 1.0 s after the entry, from the model's lane lines, against
+        2-1 s before it (cm; the lines must read 0.5 or more on 90 % of the rows).
+      The camera frame's age is the drive's median of frame_age_ms where that is plausible, else the 50 ms modeld assumes.
 
 Run from the repository root with PYTHONPATH=.:opendbc_repo (the replay imports the car controller)."""
 import argparse
@@ -2363,10 +2385,178 @@ def p205(archives, places=(), half_s=PLACE_HALF_S, name=os.path.basename):
   return out
 
 
+# ---- Phase 206: entry timing -------------------------------------------------------------------------------------------
+
+ENTRY_SETS = (('1/800 m from 30 km/h', 1.0 / 800.0, 30.0), ('1/2000 m from 70 km/h', 1.0 / 2000.0, 70.0))
+ENTRY_BANDS = ((30.0, 50.0), (50.0, 70.0), (70.0, 90.0), (90.0, 400.0))
+ENTRY_LEVELS = (25, 50, 75)
+ENTRY_TQ = 60.0                  # a hand: the 5-row running minimum of |torque| at this or more (or a press flag)
+ENTRY_BEFORE, ENTRY_AFTER = 300, 500     # rows of an entry's window
+ENTRY_FRAME_AGE_MS = 50.0        # modeld's own figure for the age of the camera frame when the message goes out
+ENTRY_FRAME_AGE_OK = (5.0, 250.0)        # a measured age outside this is not believed
+ENTRY_PLAN_GAP_S = 0.25          # no plan value for longer than this: no plan there
+ENTRY_SIGNALS = (('plan', 'plan at the action time'), ('req', 'request'), ('bus', 'bus angle'), ('s2', 'wheel (STEERING_ANGLE_2)'),
+                 ('sas', 'wheel (SAS)'), ('car', 'car (yaw rate / speed)'))
+ENTRY_ROAD = (('k', 'the plan at the action time'), ('b', 'the plan 0.1 s before it'), ('a', 'the plan 0.1 s after it'))
+
+
+def entry_plan(d):
+  """The logged plan of a v25 archive on the archive's rows: at = k_plan at log time, in a straight line between model
+  frames; road[k / b / a] = the three logged curvatures moved to the road time they are for (message time - the camera
+  frame's age + the action time, - / + 0.1 s). None = the plan is not logged."""
+  if not all(k in d for k in ('k_plan', 'plan_t_ms', 'plan_age_ms')) or not np.asarray(d['plan_t_ms']).any():
+    return None
+  T = np.asarray(d['T'], float)
+  ta, age = _col(d, 'plan_t_ms'), _col(d, 'plan_age_ms', -1.0)
+  new = np.r_[True, np.diff(age) < 0] & (age >= 0) & (ta > 0)        # the first row of each model message that has a plan
+  if new.sum() < 2:
+    return None
+  fa = _col(d, 'frame_age_ms', -1.0)
+  fok = (fa > ENTRY_FRAME_AGE_OK[0]) & (fa < ENTRY_FRAME_AGE_OK[1])
+  frame_age, measured = (float(np.median(fa[fok])), True) if fok.sum() > 100 else (ENTRY_FRAME_AGE_MS, False)
+  tm = T[new] - age[new] / 1e3
+
+  def onto(t, y):
+    x = np.interp(T, t, y, left=np.nan, right=np.nan)
+    i = np.clip(np.searchsorted(t, T), 1, len(t) - 1)
+    return np.where(t[i] - t[i - 1] > ENTRY_PLAN_GAP_S, np.nan, x)
+  kb, k0, ka = (_col(d, n)[new] for n in ('k_plan_b', 'k_plan', 'k_plan_a'))
+  tr = tm + (ta[new] - frame_age) / 1e3
+  return dict(at=onto(tm, k0), road=dict(k=onto(tr, k0), b=onto(tr - 0.1, kb), a=onto(tr + 0.1, ka)), frames=int(new.sum()),
+              t_a=(float(np.median(ta[new])), float(ta[new].min()), float(ta[new].max())), frame_age=frame_age, measured=measured)
+
+
+def _turn_in(x):
+  """x turned so that its turn-in is a rise, and the row of its peak in the 4 s after the entry (from 0.5 s before it)."""
+  lo = np.nanmedian(x[100:200])
+  y = x * (1.0 if np.nanmean(x[ENTRY_BEFORE:700]) >= lo else -1.0)
+  return y, 250 + int(np.argmax(y[250:700])) if np.isfinite(y[250:700]).all() else 250
+
+
+def _cross(y, f, ip):
+  """Row time (s from the entry) at which y last rises through the fraction f of its own turn-in: from the median of 2-1 s
+  before the entry to its peak at row ip."""
+  lo, hi = np.nanmedian(y[100:200]), y[ip]
+  if not np.isfinite(lo + hi) or hi - lo <= 0:
+    return np.nan
+  lev, j = lo + f * (hi - lo), ip
+  while j > 50 and y[j] > lev:
+    j -= 1
+  if j <= 50 or not np.isfinite(y[j] + y[j + 1]):
+    return np.nan
+  return (j - ENTRY_BEFORE) * 0.01 + (lev - y[j]) / (y[j + 1] - y[j] + 1e-12) * 0.01
+
+
+def entry_timing(d, k0, v_min, P=None, plan=None):
+  """The hands-off corner entries of one set (the plan's curvature at the action time rising through k0, from v_min km/h)
+  -> a list of dicts (v, t0, the crossing times per signal, lag_k / lag_b / lag_a in ms, out05 / out10 in m); None = the
+  plan is not logged."""
+  plan = plan or entry_plan(d)
+  if plan is None:
+    return None
+  P = P or _p205(d)
+  n, T, v = P['n'], np.asarray(d['T'], float), P['v']
+  km = plan['at']
+  a = np.abs(km)
+  tqm = np.abs(P['tq'])
+  hand = P['press'] | (np.minimum.reduce([np.roll(tqm, k) for k in range(-2, 3)]) >= ENTRY_TQ)
+  bad = hand | ~P['act'] | ~P['lat'] | P['busy'] | (v < v_min) | ~np.isfinite(km)
+  car = np.radians(_raw(d, ('yaw',))) / np.maximum(v / 3.6, 1.0)
+  out, last = [], -1e9
+  for i in np.where((a[1:] >= k0) & (a[:-1] < k0))[0] + 1:
+    if i < ENTRY_BEFORE or i + ENTRY_AFTER >= n or T[i] - last < 3.0:
+      continue
+    w = slice(i - ENTRY_BEFORE, i + ENTRY_AFTER)
+    sg = np.sign(km[i])
+    if (not np.all(np.diff(T[w]) < 0.05) or not np.isfinite(km[w]).all() or a[i - 200:i - 1].max() >= k0
+        or (km[i:i + 400] * sg).max() < k0 * 4.0 / 3.0 or bad[i - 150:i + 200].any()):
+      continue
+    last = T[i]
+    e = dict(v=float(v[i]), t0=float(T[i] - T[0]), row=int(i))
+    nan = np.full(ENTRY_BEFORE + ENTRY_AFTER, np.nan)
+    sig = dict(plan=km[w], req=P['req'][w], bus=P['bus'][w], s2=P['s2'][w], sas=P['sas'][w], car=car[w])
+    for nm, x in sig.items():
+      sig[nm] = y, ip = _turn_in(_sm(x, 31 if nm == 'car' else 11)) if np.isfinite(x).all() else (nan, 250)
+      for f in ENTRY_LEVELS:
+        e['%s_%d' % (nm, f)] = _cross(y, f / 100.0, ip)
+    for nm, r in plan['road'].items():                               # the car against the plan at the same road time
+      y, ip = _turn_in(_sm(r[w], 11)) if np.isfinite(r[w]).all() else (nan, 250)
+      dts = [_cross(*sig['car'][:1], f / 100.0, sig['car'][1]) - _cross(y, f / 100.0, ip) for f in ENTRY_LEVELS]
+      e['lag_' + nm] = 1e3 * float(np.mean(dts)) if np.isfinite(dts).all() else np.nan
+    yl, yr = P['yl'][w], P['yr'][w]
+    e['out05'] = e['out10'] = np.nan
+    if ((P['pl'][w] > 0.5) & (P['pr'][w] > 0.5))[100:600].mean() >= 0.9 and np.isfinite(P['sas'][w]).all():
+      left = np.mean(P['sas'][w][ENTRY_BEFORE:700]) > np.nanmedian(P['sas'][w][100:200])   # the wheel angle (+ = left) rises: a left turn
+      off = -(yl + yr) / 2.0                                         # + = the car right of the lane centre
+      o = _sm(off if left else -off, 21)
+      base = np.nanmedian((off if left else -off)[100:200])
+      e['out05'], e['out10'] = float(o[ENTRY_BEFORE + 50] - base), float(o[ENTRY_BEFORE + 100] - base)
+    out.append(e)
+  return out
+
+
+def _q3(xs):
+  xs = np.array([x for x in xs if x is not None and np.isfinite(x)], float)
+  return (np.nan, np.nan, np.nan, 0) if not len(xs) else (float(np.median(xs)), float(np.percentile(xs, 25)), float(np.percentile(xs, 75)), len(xs))
+
+
+def entry_table(rows):
+  """Per speed band: n, the median crossing times (ms), the three lags and the outward offsets as (median, q25, q75, n)."""
+  out = []
+  for lo, hi in ENTRY_BANDS:
+    r = [e for e in rows if lo <= e['v'] < hi]
+    b = dict(band=(lo, hi), n=len(r))
+    for nm, _ in ENTRY_SIGNALS:
+      b[nm] = tuple(1e3 * _q3([e['%s_%d' % (nm, f)] for e in r])[0] for f in ENTRY_LEVELS)
+    for nm, _ in ENTRY_ROAD:
+      b['lag_' + nm] = _q3([e['lag_' + nm] for e in r])
+    b['out05'], b['out10'] = _q3([100 * e['out05'] for e in r]), _q3([100 * e['out10'] for e in r])
+    out.append(b)
+  return out
+
+
+def print_p206(name, d):
+  print(f'== Phase 206 entry timing  {name}')
+  plan = entry_plan(d)
+  if plan is None:
+    print(' the plan is not logged in this archive (k_plan / plan_t_ms of extractor v25, from a build with Phase 206): no table')
+    return None
+  P = _p205(d)
+  print(f" plan logged on {plan['frames']} model frames; action time {plan['t_a'][0]:.0f} ms on the plan's clock (median; {plan['t_a'][1]:.0f} to "
+        f"{plan['t_a'][2]:.0f}); camera frame's age {plan['frame_age']:.0f} ms ({'measured, median' if plan['measured'] else 'not in the archive: the figure modeld assumes'})")
+  res = {}
+  head = '                                   ' + ''.join('%-27s' % ('%.0f-%.0f km/h' % b if b[1] < 400 else '%.0f+ km/h' % b[0]) for b in ENTRY_BANDS)
+  for title, k0, v_min in ENTRY_SETS:
+    rows = entry_timing(d, k0, v_min, P, plan)
+    tab = res[title] = entry_table(rows)
+    print(f' hands-off corner entries, the plan through {title}: {len(rows)}')
+    print(head)
+    print('   entries                         ' + ''.join('%-27d' % b['n'] for b in tab))
+    print('   1 ms after the entry to 25 / 50 / 75 % of the turn-in (medians)')
+    for nm, label in ENTRY_SIGNALS:
+      print('     %-30s' % label + ''.join('%-27s' % ' / '.join(_nf(x, '%4.0f', '   -') for x in b[nm]) for b in tab))
+    print('   2 the car against the plan at the same road time, ms (+ = the car is late): median [quartiles] n')
+    for nm, label in ENTRY_ROAD:
+      print('     %-30s' % label + ''.join('%-27s' % ('%s [%s, %s] n %d' % (_nf(b['lag_' + nm][0], '%+4.0f', '   -'), _nf(b['lag_' + nm][1], '%+4.0f', '   -'),
+                                                                        _nf(b['lag_' + nm][2], '%+4.0f', '   -'), b['lag_' + nm][3])) for b in tab))
+    print('   3 offset to the outside of the turn against 2-1 s before, cm: median [quartiles] n')
+    for nm, label in (('out05', '0.5 s after the entry'), ('out10', '1.0 s after the entry')):
+      print('     %-30s' % label + ''.join('%-27s' % ('%s [%s, %s] n %d' % (_nf(b[nm][0], '%+4.0f', '   -'), _nf(b[nm][1], '%+4.0f', '   -'),
+                                                                        _nf(b[nm][2], '%+4.0f', '   -'), b[nm][3])) for b in tab))
+  return res
+
+
+def p206(archives, name=os.path.basename):
+  return {name(p): print_p206(name(p), _load_cols(p, P206_COLS)) for p in archives}
+
+
 P205_COLS = ('T', 'v', 'tq_s', 'pressed', 'hand_flags', 'lat', 'lb', 'rb', 'lcs', 'blink_state', 'ang', 'mdps_ang2_hold', 'mdps_ang', 'k_meas', 'k_model',
              'll_y_l', 'll_y_r', 'll_p_l', 'll_p_r', 'fcam_l', 'fcam_r', 'fcam_ql', 'fcam_qr', 'gain', 'tx_step_gain', 'tx_step_active', 'tx_active',
              'tx_step_angle', 'wire', 'cc_used', 'apply', 'hod', 'sp_guard', 'cc_fade', 'mz_flags', 'pose_pitch', 'gps_lat', 'gps_lon',
              'sp_gain_own', 'sp_gain_shift', 'sp_gain_last', 'sp_gain_sent', 'sp_gain_why', 'cc_pitch_d1s')
+
+
+P206_COLS = P205_COLS + ('yaw', 'k_plan_b', 'k_plan', 'k_plan_a', 'plan_t_ms', 'plan_age_ms', 'frame_age_ms')
 
 
 def _load(path):
@@ -2408,8 +2598,12 @@ def main(argv=None):
   s7.add_argument('--place', nargs=2, action='append', default=[], metavar=('REFERENCE', 'SECONDS'),
                   help='a fixed place: a reference archive and the time of its pass there (s from its first row); may be given several times')
   s7.add_argument('--place-half-s', type=float, default=PLACE_HALF_S, help='the pass is read this long before and after that time')
+  s8 = sub.add_parser('p206', help='Phase 206 entry timing: the car against the logged plan at corner entries, by speed band')
+  s8.add_argument('archives', nargs='+')
   a = ap.parse_args(argv)
   name = lambda p: os.path.basename(p)[:14]  # noqa: E731
+  if a.cmd == 'p206':
+    return p206(a.archives, name)
   if a.cmd == 'p205':
     return p205(a.archives, [(p, float(t)) for p, t in a.place], a.place_half_s, name)
   if a.cmd == 'p182':

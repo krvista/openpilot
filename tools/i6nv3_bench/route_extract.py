@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -183,6 +183,14 @@ Saved (carState-rate grid, T relative to the first log message):
       demand), cc_lane_open = bits 14-15 (0 none, 1 the lane opens to the left, 2 to the right), cc_pitch_d1s =
       pitchChange1s x 0.05 (deg: the car's pitch now minus 1 s ago). Held like cc_avoid_wh. cc_share_why keeps bits 0-12
       (the reasons of the inner share) only.
+  v25 (Phase 206): the plan's curvature around the action time (log-only fields of modelDataV2SP, 20 Hz; 0 in logs
+    without them). k_plan_b / k_plan / k_plan_a = planCurvatureBefore / planCurvature / planCurvatureAfter x 1e-5 (1/m,
+      the sign of k_model): the formula of the model's action on the plan at the action time less 0.1 s, at it and 0.1 s
+      after it; plan_t_ms = planActionTimeMs (the action time on the plan's clock, which starts at the camera frame; 0 =
+      no plan on that frame, or a log without the fields). Each row holds the last message at or before it, not
+      interpolated; plan_age_ms = how long before the row that message was logged (-1 before the first), and
+      frame_age_ms = the age of the camera frame when its modelV2 was logged (logMonoTime - timestampEof; -1 without a
+      message): the road time a row's k_plan is for = T - (plan_age_ms + frame_age_ms - plan_t_ms) / 1000.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -196,7 +204,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 24
+VERSION = 25
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -376,6 +384,13 @@ def log_fields(x):
   return (f >> 13) & 1, (f >> 14) & 3, 0.05 * int(getattr(x, "pitchChange1s", 0))
 
 
+def plan_fields(x):
+  """v25: modelDataV2SP (planCurvatureBefore / planCurvature / planCurvatureAfter in 1/m, planActionTimeMs); a field the
+  schema or the log lacks reads 0."""
+  return (*(1e-5 * int(getattr(x, k, 0)) for k in ("planCurvatureBefore", "planCurvature", "planCurvatureAfter")),
+          int(getattr(x, "planActionTimeMs", 0)))
+
+
 def gain_fields(x):
   """v24: carStateSP (gainStageOwn / Shift / Last / Sent as gains, gainCauseFlags); a field the schema or the log lacks
   reads 0."""
@@ -390,6 +405,7 @@ class Extractor:
     (self.cs, self.cc, self.wr, self.ct, self.md, self.lp, self.gp, self.mp, self.rj, self.sd, self.sp, self.cam, self.cbm,
      self.e0m, self.lnc, self.lnt) = ([] for _ in range(16))
     self.mads, self.pnd, self.btn, self.ld, self.ccsp = [], [], [], [], []   # v6
+    self.mdsp = []   # v25
     self.fcam, self.lpar, self.cal = [], [], []   # v7
     self.mdps2 = []
     self.fcam_bus1 = False
@@ -468,6 +484,8 @@ class Extractor:
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
                         *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),   # v18, v20, v23
                         *log_fields(m.carControlSP)))   # v24
+    elif w == "modelDataV2SP":   # v25
+      self.mdsp.append((t, *plan_fields(m.modelDataV2SP), t))
     elif w == "selfdriveStateSP":
       x = m.selfdriveStateSP.mads
       self.mads.append((t, int(x.state.raw), x.enabled, x.active, x.available))
@@ -480,7 +498,8 @@ class Extractor:
     elif w == "modelV2":
       d = m.modelV2
       lm = min(d.laneLineProbs[1], d.laneLineProbs[2]) if len(d.laneLineProbs) >= 4 else 1.0
-      self.md.append((t, d.action.desiredCurvature, lm, int(d.meta.laneChangeState.raw)))
+      self.md.append((t, d.action.desiredCurvature, lm, int(d.meta.laneChangeState.raw),
+                      (m.logMonoTime - int(getattr(d, "timestampEof", 0))) * 1e-6))   # v25: the frame's age, ms
       ds = list(d.meta.desireState)
       self.mdl.append((t, ds[1] + ds[2] if len(ds) > 4 else 0.0, ds[3] + ds[4] if len(ds) > 4 else 0.0,
                        int(d.meta.laneChangeDirection.raw), d.frameDropPerc, t - self.last_model if self.last_model else 0.0))
@@ -804,6 +823,11 @@ class Extractor:
       sp_gain_sent=res(sp, 23, kind="since"), sp_gain_why=res(sp, 24, kind="since").astype(np.int64),
       cc_lat_cap=res(self.ccsp, 11, kind="since") > 0.5, cc_lane_open=res(self.ccsp, 12, kind="since").astype(np.int64),
       cc_pitch_d1s=res(self.ccsp, 13, kind="since"),
+      # v25
+      k_plan_b=res(self.mdsp, 1, kind="since"), k_plan=res(self.mdsp, 2, kind="since"), k_plan_a=res(self.mdsp, 3, kind="since"),
+      plan_t_ms=res(self.mdsp, 4, kind="since").astype(np.int64),
+      plan_age_ms=np.where(np.isfinite(res(self.mdsp, 5, np.nan, kind="since")), (T - res(self.mdsp, 5, np.nan, kind="since")) * 1e3, -1.0),
+      frame_age_ms=res(md, 4, -1.0, kind="since"),
       # v22
       v_raw=CS[:, 18], mdps_ang2_hold=angle2, mdps_ang2_age=age2, mdps_step_can=step,
       cb_req_hold=res(cbm, 1, np.nan, kind="since"),

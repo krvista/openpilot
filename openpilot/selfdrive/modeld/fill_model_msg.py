@@ -4,10 +4,22 @@ import numpy as np
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan, Meta
 from openpilot.sunnypilot.models.helpers import plan_x_idxs_helper
+from openpilot.selfdrive.controls.lib.drive_helpers import plan_curvature_log
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
 ConfidenceClass = log.ModelDataV2.ConfidenceClass
+
+
+def fill_plan_log(sp_msg, net_output_data, vego, lat_action_t, pressed) -> None:
+  """i6n Phase 206 (log only): the plan's curvature around the action time into modelDataV2SP (drive_helpers
+  plan_curvature_log on the plan get_action_from_model reads). Writes four log fields and nothing else."""
+  try:
+    plan = net_output_data['plan'][0]
+    (sp_msg.planCurvatureBefore, sp_msg.planCurvature, sp_msg.planCurvatureAfter, sp_msg.planActionTimeMs) = plan_curvature_log(
+      plan[:, Plan.T_FROM_CURRENT_EULER][:, 2], plan[:, Plan.ORIENTATION_RATE][:, 2], ModelConstants.T_IDXS, vego, lat_action_t, pressed)
+  except Exception:  # noqa: BLE001 - a log value must never take modeld down
+    pass
 
 
 class PublishState:

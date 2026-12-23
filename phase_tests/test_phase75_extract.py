@@ -150,7 +150,7 @@ def route(tmp_path_factory):
 
 
 def test_version_and_grid(route):
-  assert int(route["version"]) == rx.VERSION == 24   # (v22: raw speed and bus-1 MDPS samples; v23: the lane share by part; v24: Phase 205)
+  assert int(route["version"]) == rx.VERSION == 25   # (v22: raw speed and bus-1 MDPS samples; v23: the lane share by part; v24: Phase 205; v25: Phase 206)
   assert len(route["T"]) == N and str(route["commit"]) == "012345678"
   n = len(route["T"])
   for k in route.files:

@@ -639,6 +639,16 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   laneTurnDirection @0 :TurnDirection;
   leftLaneChangeEdgeBlock @1 :Bool;
   rightLaneChangeEdgeBlock @2 :Bool;
+  # i6n Phase 206 (log only: nothing reads them). The plan's curvature by the formula the action comes from (drive_helpers
+  # get_curvature_from_plan_win, on the plan, speed and press flag the action of this frame was made with): at the
+  # action time t_a (planCurvature), 0.1 s before it (planCurvatureBefore) and 0.1 s after it (planCurvatureAfter), in
+  # 1e-5 1/m, the sign of action.desiredCurvature, +-32767 = 0.33 1/m or more. planActionTimeMs = t_a in ms on the
+  # plan's clock, which starts at the camera frame (the lateral delay the model is told + its lead + 75). 0 in all four
+  # = no plan on this frame, and old logs. Cost on the wire: one 8-byte word per message at 20 Hz (0.16 kB/s raw).
+  planCurvatureBefore @3 :Int16;
+  planCurvature @4 :Int16;
+  planCurvatureAfter @5 :Int16;
+  planActionTimeMs @6 :UInt16;
 
   enum TurnDirection {
     none @0;
