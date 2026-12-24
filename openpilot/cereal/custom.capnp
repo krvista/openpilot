@@ -452,6 +452,13 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # in the log. Cost on the wire: one 8-byte word per message at 100 Hz (0.8 kB/s raw), about 0.03 kB/s compressed
   # (measured on one drive's values with this struct alone in a zstd level 10 stream).
   pitchChange1s @18 :Int8;
+  # i6n Phase 210 (log only: nothing reads it): how much of laneShareInnerDeg comes from the lower lane-line schedule,
+  # wheel degrees (controlsd LANE_WEAK_SHARE): the published inner margin share times (weight on LANE_WEAK_PROB - weight
+  # on LANE_CENTER_PROB) / weight on LANE_WEAK_PROB of that control frame. The share follows its target through a 0.2-0.3
+  # s low-pass, so right after the weights change this is the current fraction of a share that still carries the earlier
+  # weight. A part of laneShareInnerDeg, not a third part of the sum. Limited to +-5 deg. 0 = none (default: old logs).
+  # It lies in the word pitchChange1s opened: no byte more per message.
+  laneShareWeakDeg @19 :Float32;
 
   struct Param {
     key @0 :Text;

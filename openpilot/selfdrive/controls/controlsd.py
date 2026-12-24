@@ -514,7 +514,8 @@ LANE_AVOID_WITHHELD_WIDTH_HYST_M = 0.3
 # LANE_INNER_AVG_FRAMES model frames and the share has a backlash of its own while it grows (LANE_INNER_HYST_DEG; a falling
 # share is followed at once): it is added behind the request's, and the plan's 20 Hz jitter came through (the play of the car
 # side with the sum of both: values.py LANE_AVOID_OFF_WIRE_PLAY). Not with a plan that leaves the lane over the inner line
-# (LANE_INNER_LEAVES_M: an opening lane, no corner cut), not with an inner line below LANE_CENTER_PROB, not outside of
+# (LANE_INNER_LEAVES_M: an opening lane, no corner cut), not with either lane line below LANE_CENTER_PROB (from Phase 210:
+# below LANE_WEAK_PROB, see there), not outside of
 # LANE_INNER_SPEED_MS (in fast curves the outer margin at the exit is the one that runs short), not with a vehicle in the
 # blind spot on the outer side, less (LANE_INNER_OUT_M) and then nothing where the car already stands outside of the lane
 # centre. The request and every other state are unchanged. Kill: LANE_INNER_SHARE = False.
@@ -531,6 +532,25 @@ LANE_INNER_TAU_S = [0.3, 0.2]        # up, down
 LANE_INNER_AVG_FRAMES = 3
 LANE_INNER_HYST_DEG = 0.15
 LANE_INNER_LEAVES_M = 0.10           # a plan whose car side is this far beyond the inner line leaves the lane: no corner cut
+# Phase 210 (report 235): THE INNER MARGIN SHARE ON WEAK LINES - where a lane widens before a bend the model's lane-line
+# probabilities fall to 0.45-0.65 while its plan runs toward the inner line of the bend; the inner margin share above
+# carried the weight of LANE_CENTER_PROB (0 at 0.5, full at 0.8) on the weaker of the two lines and was off on those
+# frames. Its lane-line weight is now the lower schedule LANE_WEAK_PROB (0 at 0.3, full at 0.5) on the same weaker line:
+# both lines must read 0.3 or more (the outer line gives the lane width, the lane centre and where the car stands in it,
+# so a share with an outer line that is gone is not kept). Nothing else of the share changes: one evaluation, its own
+# states, gates and limits - only with a planned margin to the inner line under LANE_INNER_MARGIN_M, at most
+# LANE_CENTER_ACC outward, never beyond straight, not with a plan that leaves the lane over the inner line, not where
+# the car stands outside of the lane centre, blind-spot weight, only in a curve and toward its outside, in the car only
+# frames without a hand. A line that moves out or is misread on the outside can raise the wanted margin to
+# LANE_INNER_MARGIN_M at most and never makes a shortfall by itself. Two other forms were measured and are not carried
+# (report 235): the lane-centre parts evaluated again at a lower weight (they lean on the mean of both lines and pull
+# toward a lane opening on the outside), and counting a plan that leaves the lane over the inner line as a shortfall
+# (it holds the car off a plan that is right when the lines are wrong). The request and every other state are
+# unchanged. Log: CarControlSP.laneShareWeakDeg = the published inner share times (weak weight - normal weight) / weak
+# weight of this control frame; the share follows its target through LANE_INNER_TAU_S, so right after the weights
+# change it is this frame's fraction of a share that still carries the earlier weight. Kill: LANE_WEAK_SHARE = False.
+LANE_WEAK_SHARE = True
+LANE_WEAK_PROB = [0.3, 0.5]
 # i6n Phase 198 (review of Phase 190, 4.3 / 4.4 / 5.2): two items around the lane share.
 # (1) Neither part of the lane share (the withheld share of Phases 183 / 186, the inner share of Phase 189) is published
 # toward a side with a vehicle in its blind spot, nor for HOLD_S after the last such frame (a flag that flickers; a
@@ -556,7 +576,7 @@ LIS_UNUSABLE = 1 << 0     # blinker / lane change / press / dropout, no plan cur
 #                           non-finite model action
 LIS_NO_CURVE = 1 << 1     # |K| not above LANE_AVOID_WITHHELD_K[0]
 LIS_SPEED    = 1 << 2     # the speed weight is below 1 (LANE_INNER_SPEED_MS)
-LIS_PROB     = 1 << 3     # the lane-line weight is below 1 (LANE_CENTER_PROB)
+LIS_PROB     = 1 << 3     # the lane-line weight is below 1 (LANE_CENTER_PROB; Phase 210: LANE_WEAK_PROB)
 LIS_BSM      = 1 << 4     # a vehicle in the blind spot on the outer side, or item (1)'s weight on the published part below 1
 LIS_WIDTH    = 1 << 5     # lane width out of LANE_INNER_WIDTH_M, or opening / closing
 LIS_LEAVES   = 1 << 6     # the plan leaves the lane over the inner line (LANE_INNER_LEAVES_M)
@@ -1260,18 +1280,26 @@ class Controls(ControlsExt):
       self._lc_whn_d = []
       self._lc_whn_y = self._lc_whn = 0.0; self._lc_whn_side = 0
       self._lc_wh_why = LIS_UNUSABLE
+      if LANE_WEAK_SHARE:
+        self._lc_whn_wf = 0.0
       return 0.0
     past.append(self._lc_whn * (getattr(self, "_lc_whn_g", 1.0) if LANE_AVOID_WITHHELD_CURVE else 1.0))
     k = kp if abs(kp) > abs(kn) else kn
     side = 1 if k > 0.0 else -1
     x, y = 0.0, self._lc_whn_y
     w, why = 0.0, 0                                                      # (why: Phase 198, log only)
+    wf = 0.0                                                             # (Phase 210, log only)
     if not abs(k) > LANE_AVOID_WITHHELD_K[0]:
       why = LIS_NO_CURVE
     elif CS.leftBlindspot if side > 0 else CS.rightBlindspot:
       why = LIS_BSM
     else:
       w_p, w_v = float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0])), float(_interp(v, LANE_INNER_SPEED_MS, [0.0, 1.0, 1.0, 0.0]))
+      if LANE_WEAK_SHARE:                                                # Phase 210: the lower schedule on the weaker line
+        w_k = float(_interp(mf.lane_min_p, LANE_WEAK_PROB, [0.0, 1.0]))
+        if w_k > w_p:                                                    # (never with a NaN: both come from the same value)
+          wf = (w_k - w_p) / w_k                                         # (the part of the weight this rule gives)
+          w_p = w_k
       w = w_p * w_v
       why = (0 if w_p >= 1.0 else LIS_PROB) | (0 if w_v >= 1.0 else LIS_SPEED)
     short = mf.inner_short(side, v) if w > 0.0 else None
@@ -1301,6 +1329,8 @@ class Controls(ControlsExt):
     self._lc_whn = float(_clip(_clip(self._lc_whn, min(y, z), max(y, z)), y_lo, y_hi))
     if y != 0.0 and self._lc_whn == 0.0:
       self._lc_wh_why |= LIS_HYST                                        # (Phase 198, log only)
+    if LANE_WEAK_SHARE:
+      self._lc_whn_wf = wf                                               # (Phase 210, log only)
     return self._lc_whn
 
   def _lane_bsm_sides(self, CS):
@@ -1688,10 +1718,14 @@ class Controls(ControlsExt):
             self._lc_wh_deg = float(getattr(self, '_lc_wh_deg', 0.0)) * float(_nf_ramp)
             self._lc_wh_part = float(getattr(self, '_lc_wh_part', 0.0)) * float(_nf_ramp)   # Phase 198: its parts as well (log only)
             self._lc_wh_inner = float(getattr(self, '_lc_wh_inner', 0.0)) * float(_nf_ramp)
+            if LANE_WEAK_SHARE:   # Phase 210 (log only)
+              self._lc_wh_weak = float(getattr(self, '_lc_wh_weak', 0.0)) * float(_nf_ramp)
             self._lc_wh_why = LIS_UNUSABLE if LANE_INNER_SHARE else 0   # (no model to read: the last frame's reasons are not this one's)
             # Phase 198: nor is the held share published toward a blind spot that is occupied or was within the hold
             if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0 and self._lane_bsm_weight(self._lc_wh_deg) < 1.0:
               self._lc_wh_deg = self._lc_wh_part = self._lc_wh_inner = 0.0
+              if LANE_WEAK_SHARE:
+                self._lc_wh_weak = 0.0
       else:
         k_act = new_desired_curvature
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
@@ -1727,6 +1761,8 @@ class Controls(ControlsExt):
                 self._lc_wh_why |= LIS_BSM
             self._lc_wh_deg += inner
             self._lc_wh_inner = inner   # (Phase 198, log only: the sum is not built from it)
+            if LANE_WEAK_SHARE:         # Phase 210 (log only): its part by the weak-line weight of this frame
+              self._lc_wh_weak = inner * getattr(self, "_lc_whn_wf", 0.0)
         el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
         if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
           el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
@@ -1770,6 +1806,8 @@ class Controls(ControlsExt):
         if LANE_INNER_SHARE:   # Phase 189
           self._lc_whn = self._lc_whn_y = self._lc_whn_g = self._lc_whn_cut = 0.0
           self._lc_whn_past, self._lc_whn_d = None, []
+          if LANE_WEAK_SHARE:   # Phase 210 (log only)
+            self._lc_whn_wf = self._lc_wh_weak = 0.0
 
     # Model uncertainty damping: when the model is unsure about lane position
     # (e.g. lead car occluding lane lines, ambiguous lane split), blend toward

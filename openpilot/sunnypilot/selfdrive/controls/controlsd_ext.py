@@ -282,6 +282,10 @@ class ControlsExt(ModelStateBase):
       part = float(getattr(self, attr, 0.0) or 0.0)
       setattr(CC_SP, name, min(max(part, -5.0), 5.0) if math.isfinite(part) else 0.0)
     CC_SP.laneShareInnerFlags = int(getattr(self, '_lc_wh_why', 0) or 0) & 0xFFFF
+    # Phase 210 (log only): the inner part times the weight fraction the lower schedule gives (controlsd LANE_WEAK_SHARE; not written when 0)
+    weak = float(getattr(self, '_lc_wh_weak', 0.0) or 0.0)
+    if weak != 0.0 and math.isfinite(weak):
+      CC_SP.laneShareWeakDeg = min(max(weak, -5.0), 5.0)
     # Phase 205 (log only): bits 13-15 of the same word (controlsd LLF_*: the request on the lateral-acceleration limit,
     # the lane opens left / right) and the 1 s change of the car's pitch in 0.05 deg
     _lg = getattr(self, '_lg', None)

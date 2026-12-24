@@ -635,6 +635,19 @@ def test_the_parts_add_up_to_the_published_share(sw, sg):
   assert not none["wh"].any() and not none["part"].any() and not none["inner"].any()
 
 
+@pytest.fixture
+def _before_phase210():
+  """the test that asks for this fixture pins the inner margin share's lane-line weight at probabilities of 0.5 to 0.8
+  (0 at 0.5, the LIS_PROB reason below 0.8): the build before Phase 210 (LANE_WEAK_SHARE: the weight is LANE_WEAK_PROB,
+  full from 0.5). Held off for that test only, every other test of the file runs as shipped; the weight as shipped is
+  pinned in test_phase210.py"""
+  saved = cd.LANE_WEAK_SHARE
+  cd.LANE_WEAK_SHARE = False
+  yield
+  cd.LANE_WEAK_SHARE = saved
+
+
+@pytest.mark.usefixtures("_before_phase210")
 def test_reasons_of_the_inner_share():
   why = lambda mf, **k: _inner(mf, **k)[1]._lc_wh_why  # noqa: E731
   # (the car 15 cm inside of the centre: full weight)
@@ -849,7 +862,7 @@ def test_the_flag_changes_no_message():
 
 def test_extractor_columns_are_optional():
   rxm = _load("route_extract_p198", "route_extract.py")
-  assert rxm.VERSION == 25 and "v23 " in rxm.__doc__.splitlines()[0]   # (Phase 205: v24; Phase 206: v25)
+  assert rxm.VERSION == 26 and "v23 " in rxm.__doc__.splitlines()[0]   # (Phase 205: v24; Phase 206: v25; Phase 210: v26)
   old = types.SimpleNamespace(pressFadeDeg=-1.0, cornerAhead=0.5, cornerAheadAddDeg=0.75, slipHoldSide=-1)
   assert rxm.share_fields(old) == (0.0, 0.0, 0) and rxm.ccsp_fields(old) == (-1.0, 0.5, 0.75, -1, 0.0)
   new = types.SimpleNamespace(laneShareWithheldDeg=0.5, laneShareInnerDeg=-0.25, laneShareInnerFlags=17)
@@ -946,7 +959,7 @@ def test_v23_columns_through_the_extractor_and_the_sidecar():
   i = np.arange(n - 1)
   msgs = _share_log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 25   # (Phase 205: v24; Phase 206: v25)
+  assert int(r["version"]) == rx.VERSION == 26   # (Phase 205: v24; Phase 206: v25; Phase 210: v26)
   # row k holds the last message before its carState: the one of frame k - 1, itself (float32), not interpolated
   want = dict(cc_share_wh=f32(0.005 * i - 0.5), cc_share_in=f32(0.02 * i - 3.0), cc_share_why=(i * 11) % 4096,
               sp_share_bus=f32(0.1 * (i % 41 - 20)), sp_pto_bus=f32(-0.1 * (i % 13 - 6)), sp_share_flags=(i * 7) % 128)

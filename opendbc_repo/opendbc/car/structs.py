@@ -158,6 +158,7 @@ class CarControlSP:
   laneShareInnerDeg: float = auto_field()        # Phase 198 (log only): its inner margin part (Phase 189)
   laneShareInnerFlags: int = auto_field()        # Phase 198 (log only): why the inner part is 0 or reduced (controlsd LIS_*)
   pitchChange1s: int = auto_field()              # Phase 205 (log only): the car's pitch now minus 1 s ago, 0.05 deg
+  laneShareWeakDeg: float = auto_field()         # Phase 210 (log only): the inner part times the weight fraction of LANE_WEAK_PROB
 
   @auto_dataclass
   class Param:

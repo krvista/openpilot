@@ -186,6 +186,19 @@ def _y(n=400, s=None, **k):
   return abs(_run([_frame(**k.pop("mf", {}))], n, s=s, **k)[1]._lc_whn_y)
 
 
+@pytest.fixture
+def _before_phase210():
+  """the test that asks for this fixture pins the inner margin share's lane-line weight at probabilities of 0.5 to 0.8
+  (0 at 0.5, the LIS_PROB reason below 0.8): the build before Phase 210 (LANE_WEAK_SHARE: the weight is LANE_WEAK_PROB,
+  full from 0.5). Held off for that test only, every other test of the file runs as shipped; the weight as shipped is
+  pinned in test_phase210.py"""
+  saved = cd.LANE_WEAK_SHARE
+  cd.LANE_WEAK_SHARE = False
+  yield
+  cd.LANE_WEAK_SHARE = saved
+
+
+@pytest.mark.usefixtures("_before_phase210")
 def test_gates():
   full = _y()
   assert full > 2 * cd.LANE_INNER_HYST_DEG * _kpd()

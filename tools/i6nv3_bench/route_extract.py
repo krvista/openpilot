@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -192,6 +192,8 @@ Saved (carState-rate grid, T relative to the first log message):
       interpolated; plan_age_ms = how long before the row that message was logged (-1 before the first), and
       frame_age_ms = the age of the camera frame when its modelV2 was logged (logMonoTime - timestampEof; -1 without a
       message): the road time a row's k_plan is for = T - (plan_age_ms + frame_age_ms - plan_t_ms) / 1000.
+  v26 (Phase 210): cc_share_weak = carControlSP.laneShareWeakDeg: cc_share_in times the fraction of its lane-line weight
+    that the lower schedule gives on that frame (wheel deg, + = left; log only; a part of cc_share_in). Held like cc_avoid_wh; 0 in logs without the field.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -205,7 +207,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 25
+VERSION = 26
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -378,6 +380,11 @@ def share_fields(x):
           int(getattr(x, "laneShareInnerFlags", 0)) & 0x1FFF)   # (v24: bits 13-15 are log_fields')
 
 
+def weak_field(x):
+  """v26: carControlSP.laneShareWeakDeg; a field the schema or the log lacks reads 0."""
+  return float(getattr(x, "laneShareWeakDeg", 0.0))
+
+
 def log_fields(x):
   """v24: carControlSP (bit 13 of laneShareInnerFlags, its bits 14-15 as 0 / 1 left / 2 right, pitchChange1s in deg); a
   field the schema or the log lacks reads 0."""
@@ -484,7 +491,7 @@ class Extractor:
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
                         *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),   # v18, v20, v23
-                        *log_fields(m.carControlSP)))   # v24
+                        *log_fields(m.carControlSP), weak_field(m.carControlSP)))   # v24, v26
     elif w == "modelDataV2SP":   # v25
       self.mdsp.append((t, *plan_fields(m.modelDataV2SP), t))
     elif w == "selfdriveStateSP":
@@ -824,6 +831,7 @@ class Extractor:
       sp_gain_sent=res(sp, 23, kind="since"), sp_gain_why=res(sp, 24, kind="since").astype(np.int64),
       cc_lat_cap=res(self.ccsp, 11, kind="since") > 0.5, cc_lane_open=res(self.ccsp, 12, kind="since").astype(np.int64),
       cc_pitch_d1s=res(self.ccsp, 13, kind="since"),
+      cc_share_weak=res(self.ccsp, 14, kind="since"),   # v26
       # v25
       k_plan_b=res(self.mdsp, 1, kind="since"), k_plan=res(self.mdsp, 2, kind="since"), k_plan_a=res(self.mdsp, 3, kind="since"),
       plan_t_ms=res(self.mdsp, 4, kind="since").astype(np.int64),
