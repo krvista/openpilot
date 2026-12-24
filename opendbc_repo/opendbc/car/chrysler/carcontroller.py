@@ -2,7 +2,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL
 from opendbc.car.lateral import apply_meas_steer_torque_limits
 from opendbc.car.chrysler import chryslercan
-from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, CarControllerParams, ChryslerFlags, RAM_DT
+from opendbc.car.chrysler.values import CAR, CUSW_CARS, RAM_CARS, CarControllerParams, ChryslerFlags, RAM_DT
 from opendbc.car.interfaces import CarControllerBase
 
 from opendbc.sunnypilot.car.chrysler.carcontroller_ext import CarControllerExt
@@ -27,6 +27,71 @@ def wind_down(apply_torque_last: int, delta_down: int, v_ego: float, cut_speed: 
   return min(apply_torque_last + delta_down, 0)
 
 
+class WK2TorqueRecovery:
+  """Suppress a one-step rebound as the target unwinds during a sustained driver override (50 Hz)."""
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.reference: int | None = None
+    self.direction = 0
+    self.high_frames = 0
+    self.exit_frames = 0
+    self.high_target = 0.
+    self.low_target = 0.
+    self.recovery_frames = 0
+
+  def update(self, CC, CS, request: int, last: int, limits: CarControllerParams) -> int:
+    motor = CS.steeringTorqueEps
+    # Carry a separate unmodified command until the two agree. Repeated dips cannot stack the
+    # reduction, and a quick unwind through zero must not start the opposite command earlier.
+    previous = last if self.reference is None else self.reference
+    reference = apply_meas_steer_torque_limits(request, previous, motor, limits)
+
+    direction = 1 if last > 0 else -1
+    # Torque is left-positive, curvature right-positive. Compare in the direction of assistance.
+    target = -direction * CC.actuators.curvature * CS.vEgo ** 2
+    actual = -direction * CC.currentCurvature * CS.vEgo ** 2
+    opposing = (CS.canValid and not (CS.steerFaultTemporary or CS.steerFaultPermanent or CS.leftBlinker or CS.rightBlinker
+                                     or CC.leftBlinker or CC.rightBlinker or CS.leftBlindspot or CS.rightBlindspot)
+                and CS.vEgo > 17.5 and CS.steeringPressed and direction * CS.steeringTorque <= -140
+                and direction * request > 0 and 0. < target < 2.5 and 0. < actual < 1.)
+    # Discard an unfinished exit if demand rises again, even in the same direction.
+    if not opposing or direction != self.direction or (self.exit_frames and target > self.low_target + 0.15):
+      self.high_frames = self.exit_frames = self.recovery_frames = 0
+    self.direction = direction
+
+    # First require 200 ms of high demand and undertracking. No change during the deficit.
+    high = opposing and abs(last) >= 100 and abs(request) >= 150 and direction * motor > 0 and target > max(0.8, actual + 0.45)
+    self.high_frames = min(10, self.high_frames + 1) if high else 0
+    if self.high_frames == 10:
+      self.exit_frames = 60  # at most 1.2 s after high demand ends
+      self.high_target = self.low_target = target
+    elif self.exit_frames:
+      self.exit_frames -= 1
+      self.low_target = min(self.low_target, target)
+
+    # Only filter renewed growth immediately after a decrease. A sustained rise resumes at the
+    # normal rate. Stop on a new turn, release, or renewed tracking deficit.
+    goal = reference
+    unwinding = (self.exit_frames > 0 and self.high_target - target > 0.25 and target <= min(1.2, actual + 0.45)
+                 and abs(request) <= 175 and abs(last) >= 15)
+    if not unwinding:
+      self.recovery_frames = 0
+    elif direction * reference < abs(last):
+      self.recovery_frames = 3  # 60 ms
+    elif self.recovery_frames:
+      self.recovery_frames -= 1
+      goal = direction * min(abs(reference), max(abs(last), abs(reference) - limits.STEER_DELTA_UP))
+
+    # Always use the actual motor measurement and last transmitted torque for the final limits.
+    output = reference
+    if previous != last or goal != reference:
+      output = apply_meas_steer_torque_limits(goal, last, motor, limits)
+    self.reference = reference if reference != output else None
+    return output
+
+
 class CarController(CarControllerBase, MadsCarController, CarControllerExt, IntelligentCruiseButtonManagementInterface):
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
@@ -34,6 +99,7 @@ class CarController(CarControllerBase, MadsCarController, CarControllerExt, Inte
     CarControllerExt.__init__(self, CP, CP_SP)
     IntelligentCruiseButtonManagementInterface.__init__(self, CP, CP_SP)
     self.apply_torque_last = 0
+    self.torque_recovery = WK2TorqueRecovery() if CP.carFingerprint == CAR.JEEP_GRAND_CHEROKEE_2019 else None
 
     self.hud_count = 0
     self.last_lkas_falling_edge = 0
@@ -105,7 +171,12 @@ class CarController(CarControllerBase, MadsCarController, CarControllerExt, Inte
 
       # steer torque
       new_torque = int(round(CC.actuators.torque * self.params.STEER_MAX))
-      apply_torque = apply_meas_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorqueEps, self.params)
+      if self.torque_recovery is not None and lkas_active and lkas_control_bit:
+        apply_torque = self.torque_recovery.update(CC, CS.out, new_torque, self.apply_torque_last, self.params)
+      else:
+        apply_torque = apply_meas_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorqueEps, self.params)
+        if self.torque_recovery is not None:
+          self.torque_recovery.reset()
       if not lkas_active or not lkas_control_bit:
         # No wind-down while the EPS reports a temporary LKAS fault: it is rejecting torque and
         # the ramp only prolongs the fault (seen on a WK2 override-induced fault).
