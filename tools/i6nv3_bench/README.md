@@ -192,6 +192,15 @@ python3 tools/i6nv3_bench/first_drive_checks.py p206 NEW.npz
 
 세 도구가 옛 기록으로 낸 첫 값과 그 한계(장부의 건수는 정의에 달린 값, 차로 열림 316 곳은 영상으로 보지 않음, 직선 정숙 표는 추정 방법에 18–34 % 좌우됨)는 보고서 §230-4 에 있다.
 
+`steer_scorecard.py`(Phase 211)는 주행마다 조향 품질 성적표를 낸다(보고서 §236). 보관본 하나에 범위(빌드, 모델, 조향 시간, 속도대별 토크 없는(TF) 시간, 비의 몫), 관문 5 개(걸리면 FAIL 과 T − T[0] 시각), 10 차원 지표의 값·기준·같은 자리 차이·판정(BETTER / SAME / WORSE / thin), 사건과 그 자리 번호를 찍고, 주행마다 JSON 하나를 `--history` 폴더에 쓴다. 이력 폴더는 **저장소 밖**에 둔다: 자리 표(`places.json`)의 원점이 거기에만 있고, 출력과 저장소에는 좌표가 없다(자리는 번호뿐). TF 는 '토크 없음'(누름 깃발 없음 ±1 초, 0.5 초 평균 |토크| < 60)이지 '손 뗌' 이 아니다 — 손 감지 라벨은 TF 마스크의 정밀도 한 줄에만 쓴다. 기준은 그 지표가 있는 직전 다섯 주행(주행의 순서는 보관본 이름의 16 진 번호)이고 `--ref-build <commit>` 으로 빌드를 지정할 수 있다. 처음에는 옛 보관본을 `--json-only` 로 한 번 넣어 이력을 만든다(같은 주행의 보관본이 여럿이면 추출기 판이 높은 것 하나만 쓴다, 10 초 미만은 건너뜀). `--by-build` 는 빌드별 표와 같은 자리 비교(두 빌드가 함께 TF 로 ±10 km/h 에서 지난 칸만), `--places` 는 사건이 되풀이되는 자리를 낸다. 노출이 모자란 지표는 `thin`, 열이 없는 옛 보관본의 지표는 `n/a`, 위치 열이 없으면 자리 대신 `no position` 이다. press_force 관문은 버스 각도와 핸들 각도로 만든 대용 지표이고 규칙 1 의 판정은 `takeover_ledger.py` 가 한다.
+
+```sh
+python3 tools/i6nv3_bench/steer_scorecard.py OLD1.npz OLD2.npz --history HISTORY_DIR --json-only
+python3 tools/i6nv3_bench/steer_scorecard.py NEW.npz --history HISTORY_DIR
+python3 tools/i6nv3_bench/steer_scorecard.py NEW.npz --history HISTORY_DIR --ref-build 391a429ff
+python3 tools/i6nv3_bench/steer_scorecard.py --history HISTORY_DIR --by-build --builds 5 --places
+```
+
 ```sh
 python tools/i6nv3_bench/steering_events.py segment.rlog.zst events.npz
 ```
