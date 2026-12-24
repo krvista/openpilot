@@ -1,3 +1,4 @@
+import math
 import numpy as np
 
 from openpilot.common.realtime import DT_MDL
@@ -34,7 +35,7 @@ class CurveExitLead:
     self.enabled = enabled
 
   def update(self, model, v_ego: float, desired_curvature: float, lat_delay: float) -> float:
-    if not self.enabled or v_ego < MIN_SPEED:
+    if not self.enabled or v_ego < MIN_SPEED or not all(map(math.isfinite, (v_ego, lat_delay, desired_curvature))):
       return desired_curvature
     curve = np.interp(abs(desired_curvature) * v_ego ** 2, CURVE_BP, [0., 1.])
     if curve <= 0.:
@@ -46,9 +47,12 @@ class CurveExitLead:
     # same action time as modeld's plan-to-curvature (lat_delay + frame delay + half a frame)
     action_t = lat_delay + 1.5 * DT_MDL
     now = get_curvature_from_plan(yaws, yaw_rates, ModelConstants.T_IDXS, v_ego, action_t)
-    if abs(now - desired_curvature) * v_ego ** 2 > MAX_MISMATCH:
+    if not math.isfinite(now) or abs(now - desired_curvature) * v_ego ** 2 > MAX_MISMATCH:
       return desired_curvature
     ahead = get_curvature_from_plan(yaws, yaw_rates, ModelConstants.T_IDXS, v_ego, action_t + EXIT_LEAD_T)
+
+    if not math.isfinite(ahead):
+      return desired_curvature
 
     # only toward straight: keep the sign of the current request, never more than it
     direction = 1. if desired_curvature > 0 else -1.

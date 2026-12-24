@@ -8,12 +8,14 @@ import json
 import math
 import os
 import tempfile
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 from cereal import log
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.wk2_trace import SteeringTrace
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.transformations.model import get_warp_matrix
 
@@ -142,7 +144,8 @@ class OffsetMemory:
     self.saved = None
     self.pending = None
     self.confirming: list[float] | None = None
-    self.stable = 0
+    self.restore_status = "none"
+    self.errors: deque[float] = deque(maxlen=SETTLE_FRAMES)
     self.writer = ThreadPoolExecutor(max_workers=1)
     self.write = None
     self.inflight = None
@@ -159,6 +162,8 @@ class OffsetMemory:
           and abs(base + shift) <= MAX_CAMERA_OFFSET + 1e-6):
         self.saved = shift
         self.pending = shift if shift else None
+        if self.pending is not None:
+          self.restore_status = "pending"
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
       pass
 
@@ -171,7 +176,9 @@ class OffsetMemory:
         mean = sum(self.confirming) / len(self.confirming)
         self.confirming = None
         if mean * self.saved <= 0 or abs(self.saved) > abs(mean) + ADAPT_RELEASE:
+          self.restore_status = "mismatch"
           return 0.
+        self.restore_status = "confirmed"
       return None
     if self.pending is None:
       return None
@@ -179,12 +186,17 @@ class OffsetMemory:
     # A wrong-way restoration within the learning deadband can persist for
     # the entire straight. Require agreement even for a small saved shift.
     if raw * shift <= 0 or abs(raw - shift) > ADAPT_DEADBAND or abs(shift) > abs(raw) + ADAPT_RELEASE:
+      self.restore_status = "rejected"
       return None
+    self.restore_status = "checking"
     self.confirming = []
     return shift
 
-  def observe(self, shift: float, settled: bool):
-    self.stable = self.stable + 1 if settled and self.confirming is None else 0
+  def observe(self, shift: float, settled: bool, residual: float = 0.):
+    if settled and self.confirming is None and math.isfinite(residual):
+      self.errors.append(abs(residual))
+    else:
+      self.errors.clear()
     if self.write is not None and self.write.done():
       result, self.write = self.write, None
       try:
@@ -193,9 +205,12 @@ class OffsetMemory:
       except Exception:
         cloudlog.exception("WK2 offset writer failed")
       self.inflight = None
-    if self.stable < SETTLE_FRAMES or self.write is not None:
+    # The slow bias filter can still be near zero after a lane reassociation
+    # or alternating errors. Check the same second of raw residuals without
+    # adding another wait once the estimate really is stable.
+    if self.write is not None or len(self.errors) < SETTLE_FRAMES or math.fsum(self.errors) > SETTLE_FRAMES * SETTLE_ERROR:
       return
-    self.stable = 0
+    self.errors.clear()
     if self.saved is not None and abs(self.saved - shift) < 0.005:
       return
     # Flash writes and fsync must not block the model loop.
@@ -210,6 +225,7 @@ class AdaptiveOffset:
     self.offset = 0.0     # learned CameraOffset addition (m, + = shift left, as CameraOffset)
     self.learning = False
     self.last_raw = None
+    self.reassociated = False
     self.seen1 = 0.0      # applied shift through the car's response ...
     self.seen = 0.0       # ... and the bias filter: the part of the shift the bias already shows
     self.car_alpha = DT_MODEL / (ADAPT_CAR_TAU + DT_MODEL)
@@ -229,6 +245,7 @@ class AdaptiveOffset:
       if self.memory:
         self.memory.base = base
         self.memory.saved = self.memory.pending = None
+        self.memory.restore_status = "base_changed"
 
   def publish(self, applied: float) -> None:
     """Share the shift actually in the image with controlsd's curve centering (only when it changed)."""
@@ -237,11 +254,12 @@ class AdaptiveOffset:
 
   def _interrupt_memory(self):
     if self.memory:
-      self.memory.stable = 0
+      self.memory.errors.clear()
       if self.memory.confirming is not None:
         # A seed backed by only a few observations must not persist through
         # a dropout, an override or a lane change. The image still fades out.
         self.memory.confirming = None
+        self.memory.restore_status = "interrupted"
         self.offset = self.bias = 0.
         self.learning = False
 
@@ -272,6 +290,7 @@ class AdaptiveOffset:
     """Call once per model output. applied: the learned shift actually in the image the model just saw
     (CameraOffsetHelper.actual_camera_offset - camera_offset). Returns the shift to add to CameraOffset now (m, + = left):
     the learned value, faded out in curves."""
+    self.reassociated = False
     if not self.enabled:
       self.reset()
       self.offset = self.seen = self.seen1 = 0.0
@@ -300,6 +319,7 @@ class AdaptiveOffset:
           gated = True
         else:
           if self.last_raw is not None and abs(raw - self.last_raw) > ADAPT_JUMP:
+            self.reassociated = True
             self._interrupt_memory()
             self.bias = 0.0  # lane lines re-associated: the filtered value belongs to another pair
             self.learning = False
@@ -328,7 +348,7 @@ class AdaptiveOffset:
           if remember:
             settled = (not self.learning and abs(self.bias) <= SETTLE_ERROR and abs(self.offset - applied) < 0.01
                        and abs(raw - applied) <= ADAPT_DEADBAND)
-            self.memory.observe(self.offset, settled)
+            self.memory.observe(self.offset, settled, raw - applied)
       if (self.offset > 0. and CS.leftBlindspot) or (self.offset < 0. and CS.rightBlindspot):
         self.offset -= self.bsm_decay * self.offset  # a car alongside on the side of the shift
       seen_before = self.seen
@@ -358,6 +378,8 @@ class CameraOffsetHelper:
     self.camera_offset = 0.0
     self.adaptive_offset = 0.0  # AdaptiveOffset's learned part, on top of the CameraOffset param
     self.actual_camera_offset = 0.0
+    self.trace = SteeringTrace("wk2_offset", "modelFrame valid enabled base appliedBase raw learned target applied learning " +
+                               "settledFrames restore reassociated saved")
     self.actual_base_offset = 0.0  # the CameraOffset part of actual_camera_offset, same smoothing
 
   def applied_adaptive(self) -> float:
@@ -405,6 +427,13 @@ class CameraOffsetHelper:
     applied = self.applied_adaptive()
     self.adaptive_offset = adaptive.update(msg.modelV2, sm['carState'], sm['carControl'].latActive, applied, valid=valid)
     adaptive.publish(applied)  # controlsd must see the shift in this image, not the next target
+    mem = adaptive.memory
+    active = sm['carControl'].latActive
+    if mem and (active or self.trace.rows):
+      self.trace.add(msg.modelV2.frameId, valid, adaptive.enabled, round(self.camera_offset, 4), round(self.actual_base_offset, 4),
+                     None if adaptive.last_raw is None else round(adaptive.last_raw, 4), round(adaptive.offset, 4),
+                     round(self.adaptive_offset, 4), round(applied, 4), adaptive.learning, len(mem.errors), mem.restore_status,
+                     adaptive.reassociated, mem.saved, flush=not active)
 
   def build_transforms(self, sm, main_wide_camera: bool):
     # Keep both cameras on the same calibration. A malformed rotation must

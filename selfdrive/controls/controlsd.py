@@ -8,6 +8,7 @@ from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.wk2_trace import SteeringTrace
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
@@ -17,7 +18,7 @@ from openpilot.selfdrive.controls.lib.curve_exit_lead import CurveExitLead
 from openpilot.sunnypilot.livedelay.helpers import get_model_lat_lead
 from openpilot.selfdrive.controls.lib.low_speed_reengage import LowSpeedReengage, read_toggle as read_low_speed_reengage, \
                                                                default_state_path as low_speed_state_path
-from openpilot.selfdrive.controls.lib.wk2_steering import WK2, BrakeReentry, DriverYield
+from openpilot.selfdrive.controls.lib.wk2_steering import WK2, BrakeReentry, DriverYield, low_speed_curve, valid_steering_target
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -68,6 +69,8 @@ class Controls(ControlsExt):
     self.low_speed_reengage = LowSpeedReengage(self.CP, read_low_speed_reengage(self.params), low_speed_state_path())
     self.brake_reentry = BrakeReentry() if self.car_fingerprint == WK2 else None
     self.driver_yield = DriverYield() if self.car_fingerprint == WK2 else None
+    self.steering_trace = SteeringTrace("wk2_control", "carStateNs modelFrame active waiting floorKph ramp planLagMs lagMs " +
+                                        "centerAy exitAy nnlc preYield postYield applied limitMargin") if self.driver_yield else None
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
@@ -143,6 +146,10 @@ class Controls(ControlsExt):
 
     # Get which state to use for active lateral control
     _lat_active = self.get_lat_active(self.sm)
+    if self.car_fingerprint == WK2 and not valid_steering_target(self.sm):
+      # Use the inactive path (measured curvature and controller reset).
+      # Zeroing the final actuator alone leaves NaNs in future requests.
+      _lat_active = False
 
     CC.latActive = _lat_active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                    (not standstill or self.CP.steerAtStandstill)
@@ -171,15 +178,20 @@ class Controls(ControlsExt):
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
+    curve_centering = exit_delta = 0.
     if self.sm.valid['lateralManeuverPlan']:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       curve_centering = self.curve_centering.update(CC.latActive, model_v2, self.sm.updated['modelV2'], CS)
       model_curvature = self.curve_exit_lead.update(model_v2, CS.vEgo, model_v2.action.desiredCurvature,
                                                     self.lat_delay + get_model_lat_lead(self.car_fingerprint, CS.vEgo))  # as modeld
+      exit_delta = model_curvature - model_v2.action.desiredCurvature
       new_desired_curvature = model_curvature + curve_centering if CC.latActive else self.curvature
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
-    lat_delay = self.sm["liveDelay"].lateralDelay + LAT_SMOOTH_SECONDS
+    # Tracking uses the latest lagd sample, while NNLC lookahead and curve
+    # exit use the slower plan cadence. Respect the fixed setting in both.
+    lag = self.wk2_delay(self.sm, self.lat_delay) if self.car_fingerprint == WK2 else self.sm["liveDelay"].lateralDelay
+    lat_delay = lag + LAT_SMOOTH_SECONDS
 
     actuators.curvature = self.desired_curvature
     steer, steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
@@ -187,8 +199,13 @@ class Controls(ControlsExt):
                                                        self.calibrated_pose, curvature_limited, lat_delay)
     actuators.torque = float(steer) * self.low_speed_reengage.torque_scale  # 1 except just after a low-speed entry
     if self.driver_yield is not None:
+      limit_growth = (CC.latActive and CS.steeringPressed and CS.canValid and not self.sm.valid['lateralManeuverPlan']
+                      and not (CS.leftBlinker or CS.rightBlinker or CS.leftBlindspot or CS.rightBlindspot)
+                      and model_v2.meta.laneChangeState == LaneChangeState.off
+                      and self.sm.all_checks(['carState', 'carOutput', 'modelV2'])
+                      and low_speed_curve(CS.vEgo, model_v2))
       actuators.torque = self.driver_yield.update(CC.latActive, CS.steeringPressed, CS.steeringTorque, CS.steeringTorqueEps,
-                                                 self.sm['carOutput'].actuatorsOutput.torque, actuators.torque)
+                                                 self.sm['carOutput'].actuatorsOutput.torque, actuators.torque, limit_growth)
     actuators.steeringAngleDeg = float(steeringAngleDeg)
     # Ensure no NaNs/Infs
     for p in ACTUATOR_FIELDS:
@@ -199,6 +216,11 @@ class Controls(ControlsExt):
       if not math.isfinite(attr):
         cloudlog.error(f"actuators.{p} not finite {actuators.to_dict()}")
         setattr(actuators, p, 0.0)
+
+    if self.steering_trace is not None:
+      # carStateNs and modelFrame join the trace to the logged torqueState
+      # (P/I/D/feedforward), raw model curvature, carOutput and EPS feedback.
+      self.trace_state = (min_lat_speed, lat_delay, curve_centering, exit_delta, steer)
 
     return CC, lac_log
 
@@ -278,6 +300,21 @@ class Controls(ControlsExt):
     cc_send.valid = CS.canValid
     cc_send.carControl = CC
     self.pm.send('carControl', cc_send)
+
+    # Sample after publishing actuators. Include low-speed waiting even when lateral is off.
+    if self.steering_trace is not None:
+      waiting = self.brake_reentry.waiting
+      running = CC.latActive or waiting
+      if (running and self.sm.updated['modelV2']) or (not running and self.steering_trace.rows):
+        floor, delay, center, exit_delta, steer = self.trace_state
+        scale = self.low_speed_reengage.torque_scale
+        applied = self.sm['carOutput'].actuatorsOutput.torque
+        self.steering_trace.add(self.sm.logMonoTime['carState'], self.sm['modelV2'].frameId, CC.latActive, waiting,
+                                round(floor * 3.6, 2), round(scale, 4), round(self.lat_delay * 1000, 2), round(delay * 1000, 2),
+                                round(float(center * CS.vEgo**2), 5), round(float(exit_delta * CS.vEgo**2), 5),
+                                bool(getattr(getattr(self.LaC, 'extension', None), '_nnlc_enabled', False)),
+                                round(float(steer * scale), 5), round(CC.actuators.torque, 5), round(applied, 5),
+                                round(1. - abs(applied), 5), flush=not running)
 
   def run(self):
     rk = Ratekeeper(100, print_delay_threshold=None)

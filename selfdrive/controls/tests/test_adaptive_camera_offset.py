@@ -414,6 +414,12 @@ def test_restore_waits_for_calibration_and_publishes_only_applied_shift(tmp_path
   helper.update_adaptive(ao, msg, sm)
   assert helper.adaptive_offset == 0.18
   assert published == [0., 0., 0.]
+  assert len(helper.trace.rows) == 3
+  assert dict(zip(helper.trace.columns.split(), helper.trace.rows[-1], strict=True))['restore'] == 'checking'
+  msg.modelV2 = make_model(22., 0., -0.5)
+  helper.update_adaptive(ao, msg, sm)
+  recorded = dict(zip(helper.trace.columns.split(), helper.trace.rows[-1], strict=True))
+  assert recorded['reassociated'] and recorded['restore'] == 'interrupted'
 
 
 def test_writer_failure_can_retry_without_blocking_model(tmp_path, monkeypatch):
@@ -468,3 +474,27 @@ def test_old_write_cannot_mark_new_base_as_saved(tmp_path):
     mem.observe(0.12, True)
   mem.writer.shutdown()
   assert AdaptiveOffset(state_path=path, camera_offset=0.01).memory.pending == 0.12
+
+
+def test_saved_offset_requires_small_absolute_residual_in_same_window(tmp_path):
+  from openpilot.sunnypilot.modeld_v2.camera_offset_helper import OffsetMemory, SETTLE_FRAMES
+  path = str(tmp_path / 'offset.json')
+  mem = OffsetMemory(path, 0.)
+  for i in range(2 * SETTLE_FRAMES):
+    mem.observe(0.12, True, (-1)**i * 0.09)
+  assert mem.write is None
+  for residual in [0., float('nan')]:
+    mem.observe(0.12, bool(residual), residual)
+    assert not mem.errors
+    for _ in range(SETTLE_FRAMES - 1):
+      mem.observe(0.12, True, 0.05)
+    assert mem.write is None
+  mem.observe(0.12, True, 0.05)
+  mem.writer.shutdown()
+  assert mem.write.result()
+  restored = OffsetMemory(path, 0.)
+  assert restored.restore(0.12) == 0.12
+  assert restored.restore_status == 'checking'
+  for _ in range(SETTLE_FRAMES):
+    assert restored.restore(0.12) is None
+  assert restored.restore_status == 'confirmed'

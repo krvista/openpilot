@@ -8,7 +8,6 @@ import math
 import numpy as np
 
 from openpilot.common.pid import PIDController
-from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 LAT_PLAN_MIN_IDX = 5
@@ -112,7 +111,13 @@ class LatControlTorqueExtBase:
 
   def update_model_v2(self, model_v2):
     self.model_v2 = model_v2
-    self.model_valid = self.model_v2 is not None and len(self.model_v2.orientation.x) >= CONTROL_N
+    # Jerk prediction takes a difference over the full time grid. NNLC also
+    # interpolates both attitude arrays over that grid. Reject incomplete or
+    # non-finite plans before they can enter either calculation.
+    self.model_valid = model_v2 is not None and all(
+      len(series) == len(ModelConstants.T_IDXS) and all(map(math.isfinite, series))
+      for series in (model_v2.orientation.x, model_v2.orientation.y, model_v2.acceleration.y)
+    )
 
   def update_lateral_lag(self, lag):
     self.desired_lat_jerk_time = max(0.01, lag) + LATERAL_LAG_MOD

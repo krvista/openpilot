@@ -12,6 +12,7 @@ from cereal import log, custom
 from opendbc.car import structs
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.wk2_steering import WK2, steering_delay
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
@@ -32,6 +33,9 @@ class ControlsExt(ModelStateBase):
     self.CP = CP
     self.params = params
     self._param_update_time: float = 0.0
+    if str(CP.carFingerprint) == WK2:
+      self.use_live_delay = self.params.get_bool("LagdToggle")
+      self.lat_delay = steering_delay(0., self.lat_delay, False, CP.steerActuatorDelay)
     self.blinker_pause_lateral = BlinkerPauseLateral()
 
     cloudlog.info("controlsd_ext is waiting for CarParamsSP")
@@ -58,12 +62,21 @@ class ControlsExt(ModelStateBase):
     else:
       return lac
 
+  def wk2_delay(self, sm: messaging.SubMaster, fallback: float) -> float:
+    live = self.use_live_delay and sm.all_valid(['liveDelay']) and sm.all_alive(['liveDelay'])
+    return steering_delay(sm['liveDelay'].lateralDelay, fallback, live, self.CP.steerActuatorDelay)
+
   def get_params_sp(self, sm: messaging.SubMaster) -> None:
     if time.monotonic() - self._param_update_time > PARAMS_UPDATE_PERIOD:
       self.blinker_pause_lateral.get_params()
 
       if self.CP.lateralTuning.which() == 'torque':
-        self.lat_delay = get_lat_delay(self.params, sm["liveDelay"].lateralDelay)
+        if str(self.CP.carFingerprint) == WK2:
+          # Keep the original plan/NNLC refresh period in sync with modeld.
+          self.use_live_delay = self.params.get_bool("LagdToggle")
+          self.lat_delay = self.wk2_delay(sm, self.params.get("LagdValueCache", return_default=True))
+        else:
+          self.lat_delay = get_lat_delay(self.params, sm["liveDelay"].lateralDelay)
 
       self._param_update_time = time.monotonic()
 

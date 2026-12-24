@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from openpilot.selfdrive.controls.lib.low_speed_reengage import LowSpeedReengage
-from openpilot.selfdrive.controls.lib.wk2_steering import BrakeReentry, DriverYield, SteeringReserve, STEER_MAX, WK2
+from openpilot.selfdrive.controls.lib.wk2_steering import BrakeReentry, DriverYield, SteeringReserve, STEER_MAX, WK2, low_speed_curve, steering_delay
 from opendbc.car.chrysler.carcontroller import wind_down, LOW_SPEED_TORQUE_CUT
 from opendbc.car.chrysler.values import CAR, CarControllerParams
 from opendbc.car.lateral import apply_meas_steer_torque_limits
@@ -137,3 +137,137 @@ def test_braking_sweep_does_not_cycle_or_leave_torque(tmp_path):
             break
         assert dropped
         assert reentries <= 1  # at most one re-entry per braking, and the braking floor still ends it in time
+
+
+def test_low_speed_curve_envelope():
+  from openpilot.selfdrive.controls.tests.test_curve_centering import make_model
+  for width in [2.4, 4.4, float('nan')]:
+    assert not low_speed_curve(15., make_model(15., 0.5, 0., width=width))
+  md = make_model(15., 0.5, 0.)
+  md.laneLines[1].y = []
+  assert not low_speed_curve(15., md)
+  md = make_model(15., 0.5, 0.)
+  md.laneLineProbs = [1., 1., float('nan'), 1.]
+  assert not low_speed_curve(15., md)
+  md.laneLineProbs = []
+  assert not low_speed_curve(15., md)
+  for sign in (-1, 1):
+    assert low_speed_curve(15., make_model(15., sign * 0.5, 0., prob=0.71))
+    for speed, accel, prob in [(47.6 / 3.6, 0.5, 1.), (17.5, 0.5, 1.), (15., 0.149, 1.), (15., 0.801, 1.),
+                               (15., 0.5, 0.69), (15., 0.5, float('nan')), (15., float('nan'), 1.)]:
+      assert not low_speed_curve(speed, make_model(speed, sign * accel, 0., prob=prob))
+
+
+def test_opposing_growth_only_after_continuous_confirmation():
+  for sign in (-1, 1):
+    guard = DriverYield()
+
+    def sample(request, driver=-140, eligible=True, sign=sign, guard=guard):
+      return sign * guard.update(True, True, sign * driver, sign * 120, sign * 0.6, sign * request, eligible)
+
+    for _ in range(30):
+      assert sample(0.7) == 0.7
+    assert abs(sample(0.7) - 0.698) < 1.e-9
+    for _ in range(50):
+      value = sample(0.7)
+      assert 0.96 * 0.7 <= value <= 0.7
+    assert abs(value - 0.96 * 0.7) < 1.e-9
+    assert sample(0.59) == 0.59
+    assert sample(0.6) == 0.6
+    assert sample(0.75) < 0.75
+    assert sample(0.75, eligible=False) == 0.75
+    for _ in range(29):
+      assert sample(0.75) == 0.75
+    assert sample(0.75, -139) == 0.75
+    for _ in range(30):
+      assert sample(0.75) == 0.75
+    assert sample(0.75, 150) == 0.75
+    for _ in range(200):
+      assert 0.9 <= sample(1., -200) <= 1.
+    assert sample(1., -200) == 0.9
+
+
+def test_reserve_opposite_response_and_s_turn():
+  for sign in (-1, 1):
+    guard = SteeringReserve()
+    for _ in range(39):
+      assert not guard.update(True, sign, -sign * 1.1, sign * 1.1)
+    assert not guard.update(True, sign, -sign * 1.1, float('nan'))
+    for _ in range(39):
+      assert not guard.update(True, sign, -sign * 1.1, sign * 1.1)
+    for _ in range(39):
+      assert not guard.update(True, -sign, sign * 1.1, -sign * 1.1)
+    assert guard.update(True, -sign, sign * 1.1, -sign * 1.1)
+
+
+def test_wk2_delay_fallback():
+  assert steering_delay(0.36, 0.25, True, 0.1) == 0.36
+  assert steering_delay(0.36, 0.25, False, 0.1) == 0.25
+  for bad in [0., -1., 0.149, 1.01, float('nan'), float('inf')]:
+    assert steering_delay(bad, 0.31, True, 0.1) == 0.31
+  assert steering_delay(float('nan'), float('nan'), True, 0.17) == 0.17
+  assert steering_delay(0., -1., False, 0.) == 0.2
+
+
+def test_incomplete_or_nonfinite_torque_plan_falls_back():
+  from cereal import log
+  from openpilot.selfdrive.modeld.constants import ModelConstants
+  from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_base import LatControlTorqueExtBase
+  ext = LatControlTorqueExtBase.__new__(LatControlTorqueExtBase)
+  ext.update_model_v2(None)
+  assert not ext.model_valid
+  model = log.ModelDataV2.new_message()
+  grid = [0.] * len(ModelConstants.T_IDXS)
+  model.orientation.x = model.orientation.y = model.acceleration.y = grid
+  for field, key in [(model.orientation, 'x'), (model.orientation, 'y'), (model.acceleration, 'y')]:
+    for bad in [grid[:-1], grid + [0.], grid[:-1] + [float('nan')], [float('inf')] + grid[1:]]:
+      setattr(field, key, bad)
+      ext.update_model_v2(model)
+      assert not ext.model_valid
+    setattr(field, key, grid)
+    ext.update_model_v2(model)
+    assert ext.model_valid
+
+
+def test_trace_flush_and_drop_on_failure(monkeypatch):
+  from openpilot.common.wk2_trace import SteeringTrace, cloudlog
+  records = []
+  trace = SteeringTrace('test', 'id value')
+  monkeypatch.setattr(cloudlog, 'event', lambda name, **kw: records.append((name, kw)))
+  trace.add(1)
+  assert not trace.rows
+  for i in range(10):
+    trace.add(i, float('nan'))
+  assert records == [('test', {'columns': 'id value', 'samples': [[i, None] for i in range(10)]})]
+  trace.add(11, 0., flush=True)
+  assert records[-1][1]['samples'] == [[11, 0.]]
+
+  def broken(*args, **kw):
+    raise OSError
+
+  monkeypatch.setattr(cloudlog, 'event', broken)
+  for i in range(30):
+    trace.add(i, 0.)
+  assert not trace.rows
+
+
+def test_invalid_selected_request_disables_lateral_before_clipping():
+  from openpilot.selfdrive.controls.lib.wk2_steering import valid_steering_target
+
+  class Services(dict):
+    valid = {'lateralManeuverPlan': False}
+
+  action = SimpleNamespace(desiredCurvature=0.01)
+  maneuver = SimpleNamespace(desiredCurvature=0.)
+  sm = Services(modelV2=SimpleNamespace(action=action), lateralManeuverPlan=maneuver)
+  for plan in [action, maneuver]:
+    sm.valid['lateralManeuverPlan'] = plan is maneuver
+    assert valid_steering_target(sm)
+    for bad in [float('nan'), float('inf'), -float('inf')]:
+      plan.desiredCurvature = bad
+      assert not valid_steering_target(sm)
+      sm.valid['lateralManeuverPlan'] = plan is not maneuver
+      assert valid_steering_target(sm)
+      sm.valid['lateralManeuverPlan'] = plan is maneuver
+    plan.desiredCurvature = -0.01
+    assert valid_steering_target(sm)

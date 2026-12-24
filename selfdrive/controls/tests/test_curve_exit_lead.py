@@ -75,3 +75,14 @@ class TestCurveExitLead:
     assert CurveExitLead().update(log.ModelDataV2.new_message(), V, k, LAT_DELAY) == k
     md, k = plan(lambda t: max(0., 0.15 - 0.5 * t) / V ** 2)  # straight-ish
     assert CurveExitLead().update(md, V, k, LAT_DELAY) == k
+
+
+def test_bad_heading_or_delay_cannot_unwind_a_valid_request():
+  md, action = plan(lambda t: 0.004 - 0.001 * t)
+  lead = CurveExitLead()
+  assert lead.update(md, V, action, LAT_DELAY) < action
+  assert lead.update(md, V, action, float('nan')) == action
+  md.orientation.z = [float('nan')] * len(T)
+  assert lead.update(md, V, action, LAT_DELAY) == action
+  md.orientation.z = []
+  assert lead.update(md, V, action, LAT_DELAY) == action
