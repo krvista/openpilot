@@ -175,6 +175,7 @@ def bound_violations(rows, on, off):
 
 
 # ---------------------------------------------------------------- the switch, its levels, the thresholds it leaves alone
+@pytest.mark.usefixtures("before_phase218")
 def test_shipped_values():
   assert P.PRESS_FLOOR is True
   assert P.PRESS_FLOOR_NM_BP == [400.0, 500.0] and P.PRESS_FLOOR_V == [0.032, 0.012]
@@ -244,6 +245,7 @@ def test_the_floor_acts():
   assert n_p > 300 and n_r > 100 and n_more > 300
 
 
+@pytest.mark.usefixtures("before_phase218")
 def test_floor_level_by_torque_and_after_release():
   # a press held at 60 km/h in a bend, the wheel 2 deg off the request: the floor over the raw torque (0.032 up to 400 Nm,
   # 0.012 from 500 Nm, on the gain's 0.004 grid between)
@@ -379,6 +381,7 @@ def test_no_gain_step_beyond_the_rate_caps(seed):
       assert up <= P.PRESS_FLOOR_RISE + 0.004 + 1e-9, (k, a0['g'], a1['g'])
 
 
+@pytest.mark.usefixtures("before_phase218")
 def test_handover_after_release_is_continuous():
   """a press in a bend, then the hand leaves and the wheel stays: the gain starts from the floor (not from 0), never
   falls on the way and joins the build's climb; from the first frame after the press the message is never at gain 0"""
@@ -397,6 +400,7 @@ def test_handover_after_release_is_continuous():
   assert all(r['fl'] and r['g'] == 0.012 for r in on[450:500])
 
 
+@pytest.mark.usefixtures("before_phase218")
 def test_press_gain_does_not_flicker_with_the_builds():
   rows = [dict(v=70.0, tq=0.0, wheel=10.0, cmd=10.0)] * 300 + [dict(v=70.0, tq=620.0, wheel=14.0, cmd=10.0)] * 400
   on, off = pair(rows)

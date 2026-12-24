@@ -1341,8 +1341,13 @@ class CarControllerParams:
   # Log: no bit of its own - gainStageSent above gainStageLast (nothing else raises the gain after the last steps).
   # Kill: PRESS_FLOOR = False (= the message and controller state without this phase).
   PRESS_FLOOR                  = True
-  PRESS_FLOOR_NM_BP            = [400.0, 500.0]   # raw |torque| of a press-bound frame
-  PRESS_FLOOR_V                = [0.032, 0.012]   # the floor there (factory: 1st percentile 300-400 Nm / 400-500 Nm)
+  # Phase 218 (report §243; owner's decision of 12-25): like the factory, the floor under a press goes on down to 0 -
+  # 0.012 at 500 Nm, 0 from 700 Nm (factory: 36 % of the frames at 0 and a median of 0.008 at 500-700 Nm, 94 % at 0 from
+  # 700 Nm). Where the floor is 0 the step sends the build's own message (the free wheel of the build before Phase 217);
+  # after the press the release floor starts from there. Kill: PRESS_FLOOR_NM_BP = [400.0, 500.0] and
+  # PRESS_FLOOR_V = [0.032, 0.012] (= the build before).
+  PRESS_FLOOR_NM_BP            = [400.0, 500.0, 700.0]   # raw |torque| of a press-bound frame
+  PRESS_FLOOR_V                = [0.032, 0.012, 0.0]     # the floor there (factory: 1st percentile 300-400 / 400-500 Nm, 0 from 700 Nm)
   PRESS_FLOOR_RELEASE_FRAMES_BP = [0, 50]         # frames since the last press frame
   PRESS_FLOOR_RELEASE_V        = [0.056, 0.104]   # the floor there (factory: lowest 0-0.5 s / lowest per episode 0.5-2 s)
   PRESS_FLOOR_RISE             = 0.012            # the floor's step a frame (factory: its rise after a release)

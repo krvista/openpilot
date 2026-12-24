@@ -101,3 +101,13 @@ def before_phase217(monkeypatch):
   (fuzzed drives, and a mirror over drives of the earlier rule-1 tests)."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR", False)
+
+
+@pytest.fixture
+def before_phase218(monkeypatch):
+  """Phase 218 (values.py PRESS_FLOOR_NM_BP / PRESS_FLOOR_V) held off for one test: the press floor's table as Phase 217
+  shipped it (0.012 from 500 Nm up, never 0). Asked for by the Phase 217 tests that pin that table on their own drives;
+  no assertion of a test that asks for it is changed. The table of this build is pinned in test_phase218.py."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_NM_BP", [400.0, 500.0])
+  monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_V", [0.032, 0.012])
