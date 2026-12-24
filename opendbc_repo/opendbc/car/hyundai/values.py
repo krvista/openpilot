@@ -1309,6 +1309,53 @@ class CarControllerParams:
   PULL_AWAY_CUT_BRIDGE_FRAMES = 20  # frames after the last hand frame (EPS flag, driver_pressed, raw >= FAST_RETURN_NM) a hand counts as there
   PULL_AWAY_CUT_FORCE_STEP_C = 2.0  # the way back: what the gain's rise may add a frame to gain x (0.1 deg steps the angle sent stands from the wheel)
   PULL_AWAY_CUT_GAIN_STEP  = 0.12   # the way back: the gain itself may rise by this a frame (MATCH_HANDOVER_RATE)
+  # Phase 217 (report §242; owner's decisions of 12-25: "like the factory LFA, do not take it all the way to 0; keep a
+  # similar level", and "check how low the factory fell at the minimum in each case and set the floor about there"):
+  # THE PRESS FLOOR - AN EXCEPTION TO RULE 1. Under a press the build sent gain 0 with the bus angle riding the wheel
+  # (or the wheel-outrun passive frame): a free wheel, and after a let-go in a bend the wheel could unwind through the
+  # request before the gain came back (f4 982.5 s, f7 710.7 s, f5 447.7 s). The factory LFA has no free-wheel phase.
+  # The last step on the message: within PRESS_FLOOR_ARM_FRAMES of a press frame (EPS flag, driver_pressed), a frame
+  # whose gain is below the floor goes out active with the floor gain and a bus angle that leans from the wheel toward
+  # the request - between each wheel angle and the request, never past either - by at most F / gain degrees and the
+  # lean limit over speed. The chain above runs as with the switch off; the press thresholds 350 / 280 / 5 and the
+  # flags are not read differently; the hands-on-detection value is not read.
+  # Levels: the factory LFA steering alone on the 4 capture drives (frames with the factory system active for 0.5 s
+  # either side, no blinker within 3 s, 30 km/h up; 9,063 press-flag frames, 71 press episodes). Lowest sustained gain
+  # (1st percentile of frames; the minimum in brackets) under the flag by raw torque: below 300 Nm 0.040 (0.032),
+  # 300-400 Nm 0.032 (0.024), 400-500 Nm 0.012 (0), 500-700 Nm 0 (36 % of frames at 0), from 700 Nm 0 (94 %); the
+  # lowest per-episode minimum of the 58 episodes that stay below 500 Nm is 0.024 (5th percentile 0.031). After the
+  # flag ends: 0-0.5 s 1st percentile 0.075, minimum 0.056 (per-episode minimum 0.057); 0.5-2 s 0.108 / 0.056
+  # (per-episode 0.104). Gain x |bus - wheel| at those low gains (frames at or below the 5th percentile): press below
+  # 500 Nm median 0.06, in a bend (wheel 5-20 deg) 0.15, near straight 0.38; after the release 0.32; all frames 0-0.5 s
+  # after a release median 0.72. |bus - wheel| under the flag: median 6.3 / 2.2 / 1.9 deg at 30-60 / 60-90 / 90+ km/h.
+  # Floor under a press-bound frame (flag, driver_pressed, raw >= RAW_PRESS_NM): 0.032 up to 400 Nm, 0.012 from 500 Nm
+  # (the factory is at 0 there; the owner's "never 0" keeps three steps of the gain's grid). After the press: 0.056,
+  # rising to 0.104 by 0.5 s; the context ends PRESS_FLOOR_ARM_FRAMES after the last press frame and the floor then
+  # goes down by PRESS_FLOOR_RISE a frame.
+  # Bounds on every press-bound frame (pinned in test_phase217.py): gain <= max(the build's, 0.032), gain x |bus -
+  # wheel| <= max(the build's, PRESS_FLOOR_F_PRESS) on both wheel angles, the bus never across a wheel from the request.
+  # Not: blinker / lane change and PRESS_FLOOR_BLINKER_FRAMES after, below PRESS_FLOOR_MIN_KPH, wheel beyond
+  # PRESS_FLOOR_MAX_WHEEL_DEG, rain (the rain rules allow no more authority than dry and limit every climb: the build's
+  # message there), every lat-inactive frame (parking, low-speed grip, scenario gate, reverse, camera fault, VM reject,
+  # grant wait, and the angle latch - its frame is a lat-inactive frame), a Phase 172 passive frame.
+  # Log: no bit of its own - gainStageSent above gainStageLast (nothing else raises the gain after the last steps).
+  # Kill: PRESS_FLOOR = False (= the message and controller state without this phase).
+  PRESS_FLOOR                  = True
+  PRESS_FLOOR_NM_BP            = [400.0, 500.0]   # raw |torque| of a press-bound frame
+  PRESS_FLOOR_V                = [0.032, 0.012]   # the floor there (factory: 1st percentile 300-400 Nm / 400-500 Nm)
+  PRESS_FLOOR_RELEASE_FRAMES_BP = [0, 50]         # frames since the last press frame
+  PRESS_FLOOR_RELEASE_V        = [0.056, 0.104]   # the floor there (factory: lowest 0-0.5 s / lowest per episode 0.5-2 s)
+  PRESS_FLOOR_RISE             = 0.012            # the floor's step a frame (factory: its rise after a release)
+  PRESS_FLOOR_F_PRESS          = 0.15             # gain x deg on a press-bound frame (factory at its low gains, in a bend)
+  PRESS_FLOOR_F_RELEASE        = 0.32             # ... the lean after the press (factory at its low gains after a release)
+  PRESS_FLOOR_F_HOLD           = 0.72             # ... a bus angle that stays while the wheel leaves it (factory median 0-0.5 s)
+  PRESS_FLOOR_LEAN_KPH_BP      = [60.0, 90.0]
+  PRESS_FLOOR_LEAN_DEG_V       = [5.0, 2.0]       # the lean's limit in degrees (factory |bus - wheel| median 6.3 / 2.2 / 1.9)
+  PRESS_FLOOR_ARM_FRAMES       = 200              # frames after the last press frame the floor is kept (2 s)
+  PRESS_FLOOR_APPROACH_C       = 30               # 0.1 deg steps: how far from its range the bus angle still travels toward it at gain 0
+  PRESS_FLOOR_BLINKER_FRAMES   = 300              # frames after a blinker / lane-change frame with no floor (3 s)
+  PRESS_FLOOR_MIN_KPH          = 30.0
+  PRESS_FLOOR_MAX_WHEEL_DEG    = 40.0
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0
   MDPS_ZERO_FAST_MAX_TQ = 120.0

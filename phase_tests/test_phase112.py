@@ -69,6 +69,7 @@ def test_shipped_values():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "EARLY_YIELD", False)
   monkeypatch.setattr(P, "LC_HOLD", False)

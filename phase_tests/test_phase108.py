@@ -139,6 +139,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -191,6 +192,7 @@ def test_blinker_unchanged():
   assert [(r['tx'], r['g']) for r in on] == [(r['tx'], r['g']) for r in off]
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
 def test_nothing_in_strict_frames(seed, monkeypatch):
   """Flag, driver_pressed, or |torque| >= FAST_RETURN_NM not falling: the message is HEAD's (gain and wire), so gain and

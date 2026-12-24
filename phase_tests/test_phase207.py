@@ -189,6 +189,7 @@ def test_the_lift_is_not_in_the_build():
   assert not [k for k in run(pulse("ap_after_left"))[-1]['state'] if k.startswith("acr_") and k != "acr_low"]
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_kill_is_the_build_before():
   assert _trace() == BASE_DIGEST

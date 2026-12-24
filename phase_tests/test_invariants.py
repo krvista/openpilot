@@ -474,6 +474,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("name", list(KILLS))
 def test_strict_frames_not_above_the_kill(base, shipped, name):

@@ -91,6 +91,7 @@ def test_cc2_1_vm_reject_passive_ends_after_slow_unwind(monkeypatch):
   ("regrab_4s_300_1s", lambda i: 300.0 if 543 <= i < 643 else 0.0),
   ("regrab_7s_300_1s", lambda i: 300.0 if 843 <= i < 943 else 0.0),
 ])
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("v_kph,wpk", [(100.0, 25.0), (80.0, 28.0), (120.0, 15.0)])
 def test_cc2_1_strict_frames_never_above_head(monkeypatch, name, tqf, v_kph, wpk):
@@ -106,6 +107,7 @@ def test_cc2_1_strict_frames_never_above_head(monkeypatch, name, tqf, v_kph, wpk
   assert out[-1][3]   # and op steers again at the end in every case
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_cc2_1_hand_kept_on_keeps_gain_zero():
   out, s = _vm_run(tqf=lambda i: 150.0)

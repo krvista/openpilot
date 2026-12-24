@@ -129,6 +129,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: its lift carries GC_LIFT too; test_phase213 runs these statements with it on)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", SEEDS)
@@ -237,6 +238,7 @@ def _sent_with_the_pull_away_cut(cc, m, tap, k):
   return pull, held
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_with_the_pull_away_cut_a_fall_to_the_gain_sent_has_a_bit(tap_pull, seed):
   """the drives of the test above with Phase 203 as shipped: the three places before the two last steps and their bits

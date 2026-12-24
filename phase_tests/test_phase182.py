@@ -208,6 +208,7 @@ def _trace():
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
@@ -246,6 +247,7 @@ def test_kill_never_writes_the_new_state():
 
 
 # ====================================================================== 3. the chain is the build's
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the controller's whole state against a build without the floor's registers)
 @pytest.mark.parametrize("i", range(len(_kill_scenarios())))
 def test_every_chain_state_is_the_builds_every_frame(i):
   """the switch on against the switch off on the same inputs: every plain attribute but Phase 182's own is equal in
@@ -305,6 +307,7 @@ HANDS = [(v, sign, hand, b) for v in (45.0, 70.0, 100.0) for sign in (1.0, -1.0)
          for b in (0.0, 0.6, -0.6)]
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("v_kph,sign,hand,b", HANDS[::3] + HANDS[1::7])
 def test_hand_arrivals_never_above_the_build(v_kph, sign, hand, b):
   sc = entry(v_kph, sign=sign, hand=(hand[0], hand[1], sign * hand[2], hand[3]), b=b)
@@ -313,6 +316,7 @@ def test_hand_arrivals_never_above_the_build(v_kph, sign, hand, b):
   assert n > 20 and same >= n - ONSET_FRAMES
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_strict_frames_are_mostly_the_builds_message():
   tot = same = lowered = 0
   for v_kph, sign, hand, b in HANDS:
@@ -324,6 +328,7 @@ def test_strict_frames_are_mostly_the_builds_message():
   assert tot > 12000 and same >= 0.88 * tot, (tot, same, lowered)   # measured 11,884 of 13,050 (91.1 %)
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("i", range(0, len(HANDS), 9))
 def test_no_push_back_against_a_hand(i):
   """on a hand frame the bus angle never moves away from the wheel (either frame) by more than the build's own bus

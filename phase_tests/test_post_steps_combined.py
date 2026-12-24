@@ -163,6 +163,7 @@ def _fuzz(seed, n=2500):
   return sc, wh
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", range(1, 13))
 def test_rule_1_with_all_three(seed):

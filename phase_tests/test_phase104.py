@@ -147,6 +147,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -162,6 +163,7 @@ def test_kill_switch_never_leads():
     assert not any(r['fr'] or r['hold'] for r in release_run(False, **kw))
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_strict_frames_never_more_authority(seed):
@@ -183,6 +185,7 @@ def test_strict_frames_never_more_authority(seed):
   assert [r[:3] for r in on[:first]] == [r[:3] for r in off[:first]]   # before the first lead: HEAD's output
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_regrab_cancels_in_the_same_frame():
   t_re = 0.25
   on = release_run(True, t_re=t_re); off = release_run(False, t_re=t_re)
@@ -199,6 +202,7 @@ def test_regrab_cancels_in_the_same_frame():
   assert all(abs(0.0 - y) >= abs(0.0 - x) - 1e-6 for x, y in zip(seg, seg[1:]))
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_fast_return_on_clean_let_go():
   on, off = release_run(True), release_run(False)
   k0 = int(2.06 / DT)

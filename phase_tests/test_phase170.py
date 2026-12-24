@@ -309,6 +309,7 @@ def test_identical_to_the_base_build(kill):
   assert digest(kill, (_lfa, _rain, _lc, _curve)) == BASE[kill]
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("kill", list(RAIN2_BASE))
 def test_rain_output_stage_identical_to_the_base_build(kill):

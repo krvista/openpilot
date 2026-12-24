@@ -190,6 +190,7 @@ def _loop(pnd, sc, min_drops):
   return kill, on
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("v_kph,wheel,cmd", [(100, 20.0, 10.0), (100, 20.0, 20.0), (100, 17.0, 17.0), (60, 45.0, 45.0)])
 def test_reproA_engage_with_the_wheel_outside(panda, v_kph, wheel, cmd):   # noqa: F811
   kill, on = _loop(panda, _engage_outside(v_kph, wheel, cmd), 1)
@@ -197,6 +198,7 @@ def test_reproA_engage_with_the_wheel_outside(panda, v_kph, wheel, cmd):   # noq
 
 @pytest.mark.parametrize("trig,wheel_out,v_kph,drops", [("rej", 27.0, 80.0, 200), ("blip", 27.0, 80.0, 4),
                                                         ("rej", 42.0, 60.0, 200), ("rej", 24.5, 80.0, 200)])
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_reproB_held_outside(panda, trig, wheel_out, v_kph, drops):   # noqa: F811
   # (the blip: lateral off for a frame; the kill drops 4 frames, then its own passive state takes over)
   sc = _held_outside(trig, wheel_out, v_kph, hold=400)
@@ -207,6 +209,7 @@ def test_reproB_held_outside(panda, trig, wheel_out, v_kph, drops):   # noqa: F8
   assert on["msg"][last + 1:] == kill["msg"][last + 1:] and on["msg"][nxt]["ADAS_ACIAnglTqRedcGainVal"] <= 0.04
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_reproB_in_rain(panda):   # noqa: F811
   # the Phase 151 rain output stage (slew, gain limit) between the governor and the bus: the same loop, the same fix
   sc = _held_outside("rej", hold=400)
@@ -215,6 +218,7 @@ def test_reproB_in_rain(panda):   # noqa: F811
   assert on["cc"].rain_active
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("b", [1.0, -0.6])
 def test_reproB_with_the_zero_offset_shift(panda, b):   # noqa: F811
   # STEERING_ANGLE_2 = SAS + b and the learned offset fed: the panda's reference and envelope are on the shifted angle
@@ -225,6 +229,7 @@ def test_reproB_with_the_zero_offset_shift(panda, b):   # noqa: F811
   assert shifted > 100   # (the bus carries the shift before the loop: the scenario reaches the shift)
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_a_press_during_the_loop(panda):   # noqa: F811
   # a press (EPS flag, driver_pressed) in the middle of the loop and a hand ramp at its end: strict frames in the loop
   # carry nothing (passive), and nothing changes outside it
@@ -235,6 +240,7 @@ def test_a_press_during_the_loop(panda):   # noqa: F811
   assert (on["strict"] & on["txl"]).sum() > 40
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("top,outside", [(500.0, False), (360.0, False), (500.0, True), (200.0, True)])
 def test_reproC_press_onset(panda, top, outside):   # noqa: F811
@@ -253,6 +259,7 @@ def test_reproC_press_onset(panda, top, outside):   # noqa: F811
     assert not diff and kill["ok"].all()
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("v_kph", [60.0, 80.0, 100.0, 120.0])
 def test_the_window_boundary(panda, v_kph):   # noqa: F811
   # the wheel held 0.1 deg apart around the governor's envelope plus the window (engaging there): the kill drops the
@@ -331,6 +338,7 @@ def _kill_digest(pnd):
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # Phase 204 (later): the count-form freeze cap, the last min on the message gain
@@ -342,6 +350,7 @@ def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noq
   assert _kill_digest(panda) == KILL_DIGEST
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # Phase 204 (later; its own kill test pins it against the build before it)

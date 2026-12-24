@@ -84,3 +84,20 @@ def before_phase215(monkeypatch):
   (test_phase215.py)."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "RAW_PRESS_NM", 120.0)
+
+
+@pytest.fixture
+def before_phase217(monkeypatch):
+  """Phase 217 (values.py PRESS_FLOOR) held off for one test. The owner's decision of 12-25 ("like the factory LFA, do
+  not take it all the way to 0; keep a similar level") is an explicit exception to rule 1: under a press, and for 2 s
+  after it, a frame that carried less than the floor goes out active with the floor gain (0.032 up to 400 Nm, 0.012
+  from 500 Nm; 0.056 rising to 0.104 after the press) and a bus angle that leans from the wheel toward the request.
+  Three kinds of tests ask for this fixture: (a) the tests that pin the replaced rule on their own drives - 'a strict
+  frame never carries more gain or gain x |bus - wheel| than the build before', 'gain 0 under a press', 'the bus angle
+  rides the wheel under a press', 'a wheel-outrun frame is passive'; (b) the digests of earlier builds over messages
+  or over every attribute of the controller (with the switch on it has the step's own pf_* registers); (c) tests that
+  read the message gain as the chain's own gain on frames after a press. No assertion of a test that asks for it is
+  changed; the bound that replaces the rule on press-bound frames is pinned with the switch on in test_phase217.py
+  (fuzzed drives, and a mirror over drives of the earlier rule-1 tests)."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR", False)

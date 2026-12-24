@@ -199,6 +199,7 @@ def test_kill_keeps_the_dry_clone():
   assert not (r.gf & (ccmod.GF_RAIN_SLEW | ccmod.GF_RAIN_GAIN))[:int(0.05 * 1500)].any()
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 def test_all_output_items_off_is_the_dry_path_exactly(monkeypatch):
   """post-filter with (A), (B) and the hold off = the dry path's messages in rain: the internal paths are dry"""
@@ -212,6 +213,7 @@ def test_all_output_items_off_is_the_dry_path_exactly(monkeypatch):
     assert (a.rw > 0.5).any()
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 def test_per_item_kills(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
@@ -231,6 +233,7 @@ def test_per_item_kills(monkeypatch):
 
 
 # ====================================================================== the normal path is dry; never above it
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the controller's whole state against a build without the floor's registers)
 @pytest.mark.parametrize("seed", [11, 12, 13, 14])
 def test_internal_state_is_dry(seed, monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): a dry-only step on the bus angle; the rain path never carries it
@@ -343,6 +346,7 @@ def test_hold_ratchet_no_gain_rise_during_a_rain_hold(v, gap):
   assert ([st['rpf_hcf_r'] for st in N.state[rel + w:]] == [None] * (len(N.state) - rel - w))
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [2, 3, 8, 22, 24])
 def test_hold_ratchet_fuzz_no_rise_in_any_rain_hold(seed):

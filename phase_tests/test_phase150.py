@@ -201,6 +201,7 @@ def test_angles_untouched_and_no_freeze_without_an_opposing_hold():
     assert [r[:4] for r in run(sc)] == [r[:4] for r in ref]
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(6))
 def test_fuzz_bounds_and_return(seed):

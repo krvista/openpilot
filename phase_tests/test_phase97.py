@@ -6,6 +6,7 @@ OFF by default (0.0 = bit-identical); the candidate value is 0.10."""
 import os
 
 import numpy as np
+import pytest
 
 from phase_tests.harness import Sim
 from opendbc.car.hyundai.values import CarControllerParams as P
@@ -74,6 +75,7 @@ def test_no_flag_is_identical_to_off():
     assert np.array_equal(run(CAND, seq, v), run(0.0, seq, v))
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_never_more_authority_and_reference_is_the_off_gain():
   """Random presses on a moving wheel: the gain is never above the off value, pressed or not; aci_gain_ref is the off
   car's gain frame by frame; the transmitted angle and active bit are unchanged."""

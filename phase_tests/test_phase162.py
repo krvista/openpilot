@@ -217,6 +217,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest is of a build whose 60 Nm hand frames carry the cut)
@@ -452,6 +453,7 @@ def test_straight_wander_is_identical(v_kph):
 
 
 # ====================================================================== 6. hands (strict frames)
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.parametrize("v_kph,b,c", [(80.0, 0.0, None), (100.0, 0.6, 0.6), (60.0, -0.4, -0.4)])
 def test_hand_arrivals_never_more_than_the_kill_run(v_kph, b, c):
   """a hand arrives at frames all along the corner ramp: raw torque 0 -> 130 / 250 / 400 Nm within one frame, or the EPS
@@ -540,6 +542,7 @@ def test_step_and_zero_offset_shift_together():
     assert (g < 0.46 and g * abs(bus - 11.3) <= 0.5 * abs(10.3 - 11.3) + 1e-9 and cc.cc_lag) if cut else (g == 0.46 and not cc.cc_lag)
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("group", range(8))
 def test_fuzz_strict_frames(group):

@@ -63,6 +63,7 @@ def test_driver_torque_of_one_sign_qualifies_after_80_ms(keep):
   assert first is not None and 6 <= first <= 9, first
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: a wheel-outrun frame is a passive frame)
 def test_pressed_flag_qualifies_at_once(keep):
   sim = in_curve(); dmax = _panda_delta(sim, V); w = -17.3; act = []
   for i in range(4):
@@ -72,6 +73,7 @@ def test_pressed_flag_qualifies_at_once(keep):
   assert act[1:] == [False, False, False], act                       # second fast sample, as before
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: a wheel-outrun frame is a passive frame)
 def test_yielded_authority_qualifies(keep):
   sim = in_curve()
   sim.cc.aci_gain_last = 0.3                                         # authority already given up (blinker, grip, ramp)

@@ -150,6 +150,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest is of a build whose 60 Nm hand frames carry the cut)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
@@ -281,6 +282,7 @@ def test_hand_frames_60_120_never_more_force_than_without(b, cmd, wheel, tq):
   assert all(k <= 404 for k in LAG)                                    # governor lag (gain cut): the first frames only
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: pins the 60 Nm rule on frames that are not strict)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])

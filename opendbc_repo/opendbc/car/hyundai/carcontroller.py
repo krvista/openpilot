@@ -247,6 +247,9 @@ _P214_LOG = frozenset(('hand_log',))
 # Phase 203: the pull-away cut's own state (values.py PULL_AWAY_CUT; the last step on the message gain, nothing reads it,
 # a clone never runs it). Not in __init__: the step sets it on its first frame, so with the kill the controller has none.
 _P203_PAC = frozenset(('pac_age', 'pac_hand', 'pac_cap', 'pac_cut'))
+# Phase 217: the press floor's own state (values.py PRESS_FLOOR; the last step on the message, nothing of the chain reads
+# it, a clone never runs it). Not in __init__: the step sets it on its first frame, so with the kill the controller has none.
+_P217_PF = frozenset(('pf_age', 'pf_blink', 'pf_last_c', 'pf_base_c', 'pf_gain', 'pf_hold', 'pf_cap', 'pf_on'))
 _P145_RAIN_W = frozenset(('rain_w', 'ant_rate_cap', 'climb_cap', 'mh_rate', 'climb_floor', 'fr_gain_rate'))
 # Phase 151 (values.py RAIN_POSTFILTER): the output stages only the controller runs (a Phase 145 clone is the path without
 # them - the normal path): the rain wire filter's chain of the angle really sent and the Phase 133 limit's own state. No
@@ -3039,6 +3042,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P203_PAC:   # Phase 203: the pull-away cut's own state (a clone never runs it)
         continue
+      if k in _P217_PF:    # Phase 217: the press floor's own state (a clone never runs it)
+        continue
       if k in _P207_LOG:   # Phase 207: log only (a clone never writes it)
         continue
       if k in _P213_ZCH:   # Phase 213: the hard-frames-only step's own state (a clone never runs it)
@@ -3275,6 +3280,171 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.pto_lag = gain < gain_tx - 1e-9
     self.pto_c, self.pto_bus_last_c = n_c - b_c, n_c
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
+
+  def _press_floor(self, CS, lat_on: bool, gain_tx, bus_tx: float, base_act: bool, gate: bool, blink: bool, grip: bool,
+                   hb: bool, hand: bool, tqa: float, req: float, wheel: float, s2, gov_can, meas: float, v_kph: float,
+                   wire_active):
+    """Phase 217 (values.py PRESS_FLOOR; owner's decision of 12-25, an exception to rule 1): a residual authority under a
+    press at the factory LFA's lowest sustained level - the last step on the message. (gain_tx, bus_tx, base_act) IS the
+    message of the build with the switch off (base_act False: the passive frame, gain 0 at STEERING_ANGLE_2); every
+    state of the chain above is untouched. Returns (gain, bus angle, the frame's active bit).
+
+    Context: a press frame (EPS flag, driver_pressed) now or within PRESS_FLOOR_ARM_FRAMES. Raw torque alone opens none.
+    Floor: on a press-bound frame (hb: the strict frame of Phase 215 - EPS flag, driver_pressed, raw |torque| from its
+    level - and the falling frames of a let-go from 120 Nm, which that predicate leaves out) PRESS_FLOOR_V over the raw
+    torque; on any other frame PRESS_FLOOR_RELEASE_V over the frames since the press; past the context 0. The floor the
+    step sends moves up by PRESS_FLOOR_RISE a frame at most (from the gain sent last, at most the highest floor) and,
+    off a press-bound frame, down by the same; onto a press-bound frame it drops at once. Where the build's own gain is
+    at or above it, the build's message goes out.
+    Bus angle of a floor frame: between each wheel angle (steeringAngleDeg, STEERING_ANGLE_2) and the request, both
+    frames - never across a wheel from the request, and past the request only while it travels back to it at the
+    window's rate (the request stepped, or the wheel ran past both). It goes, at the window's rate, to the point of that range nearest the request and no farther from
+    either wheel than L: press-bound frame L = min(PRESS_FLOOR_F_PRESS / floor, the lean limit over speed); other
+    frames the same with PRESS_FLOOR_F_RELEASE, except that a bus angle already nearer the request stays where it is (a
+    wheel that runs away from the request meets the angle it left; the bus does not chase it). The gain is lowered so
+    that gain x |bus - wheel| stays inside PRESS_FLOOR_F_PRESS on a press-bound frame, PRESS_FLOOR_F_HOLD on others.
+    The bus angle is inside the governor's window and envelope from the angle really sent last (pf_last_c). Where the
+    window does not reach that range but it is within PRESS_FLOOR_APPROACH_C steps, the bus angle goes toward it with
+    at most the build's gain and force (gain 0 where the build's frame is passive), and the floor starts when the angle
+    is there; farther off the build's message goes out.
+    Way back: while the angle sent last is not the one the chain believes (pf_base_c), an active frame of the build goes
+    out at the angle of the window nearest to the build's, the gain lowered by the force ratio on a hand frame (both
+    wheels, 0 across a wheel) and on other frames so that gain x |bus - wheel| is at most the larger of the build's and
+    PRESS_FLOOR_F_HOLD - and where that is below the floor while the angle stands between the wheels and the request,
+    the floor's gain (at most the build's) inside the frame's allowance; after a lowered frame it rises by the 37a cap a
+    frame. On a frame with no hand, inside the context, an angle sent
+    last that stands between the wheels and the request, nearer the request than the build's, waits there for the
+    build's angle (no step back toward the wheel); past the context it goes to the build's angle.
+    Not at all (the build's message, or the way back to it): blinker / lane-change hold / op lane change and
+    PRESS_FLOOR_BLINKER_FRAMES after, below PRESS_FLOOR_MIN_KPH, either wheel angle beyond PRESS_FLOOR_MAX_WHEEL_DEG,
+    rain, the factory-LFA follow band, a rejected echo, no STEERING_ANGLE_2, no governor, and every frame in which
+    lateral is not effective (parking, low-speed grip, scenario gate, reverse, camera faults, VM reject, grant wait,
+    the angle latch) or which Phase 172 sends passive. Lateral off clears the state. The Phase 145 clones do not run it."""
+    P = CarControllerParams
+    big = 10 ** 6
+    if not lat_on:
+      for k in _P217_PF:
+        self.__dict__.pop(k, None)
+      return gain_tx, bus_tx, wire_active
+    age = 0 if grip else min(getattr(self, 'pf_age', big) + 1, big)
+    bl = 0 if blink else min(getattr(self, 'pf_blink', big) + 1, big)
+    last_c, chain_c = getattr(self, 'pf_last_c', None), getattr(self, 'pf_base_c', None)
+    g_prev, hold, cap = getattr(self, 'pf_gain', 0.0), getattr(self, 'pf_hold', None), getattr(self, 'pf_cap', None)
+    m_c = int(round(meas * 10.0))
+    base_c = int(round(bus_tx * 10.0)) if (base_act and math.isfinite(bus_tx)) else m_c
+    g_b = float(gain_tx) if (base_act and gain_tx is not None) else 0.0
+    rej = bool(getattr(CS, "tx_rejected", False))
+    ref = None if rej else last_c
+    dev = ref is not None and chain_c is not None and ref != chain_c
+    s2_ok = s2 is not None and math.isfinite(s2) and math.isfinite(wheel)
+    out_g, out_c, out_act, on = gain_tx, None, base_act, False
+    self.pf_age, self.pf_blink, self.pf_hold, self.pf_cap = age, bl, None, None
+    win = None
+    if gov_can is not None and ref is not None:
+      d_c, a_c = gov_can[0], gov_can[1]
+      if base_act:
+        a_c = max(a_c, abs(base_c))
+      win = (max(ref - d_c, -a_c), min(ref + d_c, a_c))
+    rain = (bool(self.rain_active) or float(self.rain_w or 0.0) >= P.RAIN_CLIMB_MIN_W
+            or getattr(self, 'rain_lim_rate', None) is not None)
+    elig = bool(gate and win is not None and win[0] <= win[1] and s2_ok and bl > int(P.PRESS_FLOOR_BLINKER_FRAMES)
+                and v_kph >= P.PRESS_FLOOR_MIN_KPH and abs(wheel) <= P.PRESS_FLOOR_MAX_WHEEL_DEG
+                and abs(s2) <= P.PRESS_FLOOR_MAX_WHEEL_DEG and not rain and not bool(self.gw_band_prev)
+                and (gain_tx is not None or not base_act) and math.isfinite(req))
+    done, g_w = False, 0.0
+    r_c = i_lo = i_hi = None
+    if s2_ok and math.isfinite(req):
+      w_lo, w_hi = min(wheel, s2) * 10.0, max(wheel, s2) * 10.0
+      r_c = int(round(req * 10.0))
+      # between each wheel and the request (both frames; a sensor value within 1e-3 count of a count stands on it)
+      i_lo = max(min(math.ceil(w_lo - 1e-3), r_c), min(math.ceil(w_hi - 1e-3), r_c))
+      i_hi = min(max(math.floor(w_lo + 1e-3), r_c), max(math.floor(w_hi + 1e-3), r_c))
+    if elig:
+      top = max(max(P.PRESS_FLOOR_V), max(P.PRESS_FLOOR_RELEASE_V))
+      if age > int(P.PRESS_FLOOR_ARM_FRAMES):
+        f = 0.0
+      elif hb:
+        f = float(_interp(tqa, P.PRESS_FLOOR_NM_BP, P.PRESS_FLOOR_V))
+      else:
+        f = float(_interp(age, P.PRESS_FLOOR_RELEASE_FRAMES_BP, P.PRESS_FLOOR_RELEASE_V))
+      start = hold if hold is not None else min(g_prev, top)
+      if f >= start:
+        g_w = min(f, start + P.PRESS_FLOOR_RISE)
+      else:
+        g_w = f if hb else max(f, start - P.PRESS_FLOOR_RISE)
+      g_w = math.floor(g_w / 0.004 + 1e-6) * 0.004
+      # (a press-bound frame that follows a floor frame keeps the floor while the build's gain is within the press
+      # floor's own range: the build's gain flickers between 0 and about 0.03 under a press, the message does not)
+      if g_w > 0.0 and (g_w > g_b + 1e-9 or (hb and hold is not None and g_b <= max(P.PRESS_FLOOR_V) + 1e-9)):
+        lean = float(_interp(v_kph, P.PRESS_FLOOR_LEAN_KPH_BP, P.PRESS_FLOOR_LEAN_DEG_V))
+
+        def _set(f_max, deg):
+          L = min(f_max / g_w, deg) * 10.0
+          return max(i_lo, math.ceil(w_hi - L - 1e-6)), min(i_hi, math.floor(w_lo + L + 1e-6))
+        f_cap = P.PRESS_FLOOR_F_PRESS if hb else P.PRESS_FLOOR_F_HOLD
+        # where the bus may stand this frame: anywhere between the wheels and the request (the gain below keeps gain x
+        # |bus - wheel| inside the frame's allowance while the angle travels to its lean at the window's rate) - and
+        # between the request and the angle sent last where that stands past the request, on the request's side of both
+        # wheels (the request stepped, or the wheel ran past both: the angle travels back at the window's rate)
+        a_lo, a_hi = i_lo, i_hi
+        if i_lo <= i_hi and all(abs(ref - w10) <= 1e-3 or ((ref - w10) * (r_c - w10) > 0.0 and abs(r_c - w10) > 1e-3)
+                                for w10 in (w_lo, w_hi)):
+          if ref > i_hi and r_c == i_hi:
+            a_hi = ref
+          elif ref < i_lo and r_c == i_lo:
+            a_lo = ref
+        t_lo, t_hi = _set(P.PRESS_FLOOR_F_PRESS if hb else P.PRESS_FLOOR_F_RELEASE, lean)
+        if a_lo <= a_hi and i_lo <= i_hi:
+          want = int(_clip(r_c, t_lo, t_hi)) if t_lo <= t_hi else int(_clip(r_c, a_lo, a_hi))
+          if not hb and i_lo <= ref <= i_hi and abs(ref - r_c) <= abs(want - r_c):
+            want = ref                                                      # already nearer the request: it stays
+          n_c = int(_clip(want, win[0], win[1]))
+          if a_lo <= n_c <= a_hi:
+            gap = max(abs(n_c / 10.0 - wheel), abs(n_c / 10.0 - s2))
+            g = g_w if gap * g_w <= f_cap else math.floor(f_cap / gap / 0.004 + 1e-6) * 0.004
+            if g > 0.0:
+              out_g, out_c, out_act, on, done = g, n_c, True, True, True
+              self.pf_hold = g_w
+          elif min(abs(n_c - a_lo), abs(n_c - a_hi)) <= int(P.PRESS_FLOOR_APPROACH_C):
+            # the window does not reach that range this frame (above 72 km/h it is 0.1-0.2 deg a frame, and the build's
+            # angle rides one wheel angle, which may stand across the other from the request) but the range is within
+            # PRESS_FLOOR_APPROACH_C steps: the bus angle goes toward it, with no more gain and no more gain x |bus -
+            # wheel| than the build's frame (gain 0 where the build's frame is passive or rides the wheel) - the floor
+            # starts when the angle is there. Farther off (the wheel running fast) the build's message goes out.
+            g = self._cc_force_gain(g_b, bus_tx, n_c / 10.0, wheel, s2, s2_ok, True) if (base_act and g_b > 0.0) else 0.0
+            if cap is not None or hold is not None:
+              g = min(g, max(min(1.0, math.floor((g_prev + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004), 0.0))
+            out_g, out_c, out_act, done = g, n_c, True, True
+            self.pf_cap = g if g < g_b - 1e-6 else None
+    if not done and base_act and (dev or cap is not None or hold is not None) and win is not None and gain_tx is not None:
+      # the way back to the build's message from the angle really sent last
+      n_c = int(_clip(base_c, win[0], win[1])) if win[0] <= win[1] else base_c
+      if (not hand and elig and age <= int(P.PRESS_FLOOR_ARM_FRAMES) and r_c is not None and i_lo <= ref <= i_hi
+          and win[0] <= ref <= win[1] and abs(ref - r_c) < abs(base_c - r_c) and (base_c - ref) * (r_c - ref) <= 0):
+        n_c = ref    # no hand, the angle sent last between the wheels and the request and nearer it than the build's: it waits there
+      g = g_b
+      if n_c != base_c:
+        g = self._cc_force_gain(g_b, bus_tx, n_c / 10.0, wheel, s2, s2_ok, bool(hand or not s2_ok))
+        if elig and g_w > 0.0 and g < g_b and i_lo <= n_c <= i_hi:
+          # ... and not below the floor on the way: the floor's gain (at most the build's) where the angle stands
+          # between the wheels and the request, inside the frame's gain x |bus - wheel| allowance
+          gap = max(abs(n_c / 10.0 - wheel), abs(n_c / 10.0 - s2))
+          f_cap = P.PRESS_FLOOR_F_PRESS if hb else P.PRESS_FLOOR_F_HOLD
+          alt = min(g_b, g_w if (hb or hand) else g_b)
+          if gap * alt > f_cap:
+            alt = math.floor(f_cap / gap / 0.004 + 1e-6) * 0.004
+          if alt > g:
+            g, self.pf_hold = alt, g_w
+      if cap is not None or hold is not None:   # after a lowered frame or a floor frame: up by the 37a cap a frame
+        g = min(g, max(min(1.0, math.floor((g_prev + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004), 0.0))
+      self.pf_cap = g if g < g_b - 1e-6 else None
+      out_g, out_c = g, n_c
+    sent_c = out_c if out_c is not None else base_c
+    self.pf_last_c, self.pf_base_c, self.pf_on = sent_c, base_c, on
+    self.pf_gain = (float(out_g) if out_g is not None else 0.0) if out_act else 0.0
+    if out_c is None or (out_c == base_c and base_act):
+      return out_g, bus_tx, (True if out_act and not base_act else wire_active)
+    return out_g, out_c / 10.0, True
 
   def _pull_away_cut(self, gain_tx, bus_tx: float, b0: float, req: float, wheel: float, s2, anchored: bool, grip: bool,
                      hand: bool, active: bool, v_ego: float):
@@ -5597,6 +5767,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if (CarControllerParams.HOLD_CLIMB_COUNTS and self.hcc_cap is not None and self.p145_kind is None
         and gain_tx is not None and gain_tx > self.hcc_cap + 1e-9):
       gain_tx, self.hcc_bound = self.hcc_cap, True
+    # Phase 217 (values.py PRESS_FLOOR; owner's decision of 12-25, an exception to rule 1): the press floor, the last
+    # step on the message - after every step above, which all ran as with the switch off and none of which reads it.
+    # Within PRESS_FLOOR_ARM_FRAMES of a press, where the message above carries less than the floor (an active frame
+    # riding the wheel with gain near 0, or the wheel-outrun passive frame), the frame goes out active with the floor
+    # gain and a bus angle that leans from the wheel toward the request by a bounded amount. Not with a blinker / lane
+    # change, below PRESS_FLOOR_MIN_KPH, beyond PRESS_FLOOR_MAX_WHEEL_DEG, in rain, or in any lat-inactive frame.
+    if CarControllerParams.PRESS_FLOOR and self.p145_kind is None:
+      gain_tx, bus_tx, wire_active = self._press_floor(
+        CS, bool(CC.latActive), gain_tx, bus_tx, bool(wire_active and not self.txl_passive and lkas_alt_cam_msg is not None),
+        bool(ccnc_lka_alt and effective_lat_active and lkas_alt_cam_msg is not None and not self.txl_passive),
+        bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
+        fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa, op_curv_safe, steer_angle_safe, _mz_s2, _gov_can,
+        meas_angle_for_panda, v_ego_safe * CV.MS_TO_KPH, wire_active)
     if self.p145_kind is None:
       # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
       # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two

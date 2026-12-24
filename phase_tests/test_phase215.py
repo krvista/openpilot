@@ -129,6 +129,7 @@ def test_shipped_values():
   assert P.HOLD_CLIMB_NM == 150.0 and P.HOLD_CLIMB_RELEASE_NM == 120.0
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 def test_kill_is_the_build_before():
   with cfg(**KILL):
     assert t207._trace() == t207.BASE_DIGEST      # the three windows, single pulses and four fuzz drives
@@ -182,6 +183,7 @@ def test_at_and_above_the_level_the_cut_is_the_one_before(win, nm):
   assert on[AT]['g'] == 0.0 and on[AT]['caps'][i] is not None
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("win", t207.WINDOWS)
 def test_flag_legs_cut_as_before(win):
   i = t207.WINDOWS.index(win)
@@ -213,6 +215,7 @@ def test_fuzz_without_torque_between_the_levels_is_the_build_before(seed):
     assert a['caps'] == b['caps'], (seed, k)
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("seed", range(8))
 def test_fuzz_flag_frames_never_get_more(seed):
   sc = t207.fuzz(seed)

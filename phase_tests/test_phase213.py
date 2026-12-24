@@ -132,6 +132,7 @@ def test_constants():
   assert (P.POST_STEP_CUT_RISE, P.POST_STEP_CUT_QUIET_FRAMES) == (1.0, 3)
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: the digest covers every attribute of the controller; its log adds hand_log)
 def test_kill_is_the_build_before():
   assert _trace(**KILL) == BASE_DIGEST
@@ -270,6 +271,7 @@ def _drive(seed, c, v, n=2600):
   return dict(tq=tq, wheel=wheel, cmd=cmd, lat=lat, v=v, c=c)
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.parametrize("c", (-0.7, 0.7, -1.0))
 @pytest.mark.parametrize("seed,v", ((1, 60.0), (2, 100.0), (3, 110.0)))
 def test_strict_frames_never_above_the_kill_light_frames_never_below(c, seed, v):
@@ -298,6 +300,7 @@ def test_strict_frames_never_above_the_kill_light_frames_never_below(c, seed, v)
   assert {k: v for k, v in b[-1]['state'].items() if not k.startswith('mzc_hard')} == a[-1]['state']
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
 @pytest.mark.parametrize("db", [0, None])
 def test_rule_1_on_strict_frames_is_the_wire_without_the_shift(seed, db):
@@ -327,6 +330,7 @@ def test_rule_1_on_strict_frames_is_the_wire_without_the_shift(seed, db):
 OWN_LIFTS = []
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_gain_record_with_the_step_on(tap, seed):

@@ -499,6 +499,7 @@ def _state_diff(a, b, path=""):
   return out
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the controller's whole state against a build without the floor's registers)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 @pytest.mark.parametrize("seed", [0, 5])
 def test_every_other_state_is_the_one_of_the_switch_off(seed):

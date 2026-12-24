@@ -191,6 +191,7 @@ def test_regrab_is_passive_again_in_the_same_frame(t_re):
   assert not on[k_re]['early'] and on[k_re]['g'] == 0.0 and on[k_re]['latch']
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("seed", [2, 3, 13, 21])
 def test_strict_frames_open_loop(seed):
@@ -296,6 +297,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head():
   # the switch off leaves the latch, the wire, the gain and the flags bit for bit

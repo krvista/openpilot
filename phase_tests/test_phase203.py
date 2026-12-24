@@ -145,12 +145,13 @@ def test_the_step_is_the_last_thing_on_the_message_and_changes_the_gain_only():
   assert src.index("self._lane_avoid_bus(") < src.index("self._tx_envelope_passive(") < src.index("self._preturn_off_wire(") < at
   # the chain's own angle is read before the two angle steps
   assert src.index("_pac_b0 = bus_tx") < src.index("self._lane_avoid_bus(")
-  # between the step and the packer nothing sets the angle again, and the gain only once: Phase 204's cap (values.py
+  # between the step and the packer the angle and the gain are set by Phase 204's cap and by Phase 217's press floor
+  # (values.py PRESS_FLOOR, its own bounds in test_phase217.py) only: Phase 204's cap (values.py
   # HOLD_CLIMB_COUNTS, later in the same build), one more min on it - the gain goes down to that cap where it is above it,
   # so the message is at most what this step gave
   tail = src[at:src.index("create_steering_messages(", at)]
   sets = [m.group(0) for m in re.finditer(r"[^\n]*\b(gain_tx|bus_tx)\s*(,[^=\n]*)?=[^=][^\n]*", tail.split("\n", 3)[3])]
-  assert [x.strip() for x in sets] == ["gain_tx, self.hcc_bound = self.hcc_cap, True"]
+  assert [x.strip() for x in sets] == ["gain_tx, self.hcc_bound = self.hcc_cap, True", 'gain_tx, bus_tx, wire_active = self._press_floor(']
   assert re.search(r"and gain_tx is not None and gain_tx > self\.hcc_cap \+ 1e-9\):\n\s+gain_tx, self\.hcc_bound = self\.hcc_cap, True", tail)
   assert "apply_angle=bus_tx" in src[at:] and "effective_aci_gain=gain_tx" in src[at:]
 
@@ -1400,6 +1401,7 @@ def _sum(rows):
   return tot
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 @pytest.mark.parametrize("v_kph", [30.0, 50.0, 80.0, 110.0])
 def test_drives_with_hands_the_gain_is_only_lowered_and_everything_else_is_the_same(rec, v_kph):
@@ -1439,6 +1441,7 @@ def whole_share():
   P.POST_STEP_BEYOND_LIMIT, P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = saved
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 def test_drives_with_the_share_whole_on_the_bus(rec, whole_share):
   tot = _sum(_pair(seed, 3000, v) for seed, v in ((2081, 40.0), (2082, 60.0)))
@@ -1447,6 +1450,7 @@ def test_drives_with_the_share_whole_on_the_bus(rec, whole_share):
   assert tot["alone"] > 5 and tot["cut"] > 50
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 def test_drives_with_hands_in_rain_and_without_steering_angle_2(rec):
   tot = _sum(_pair(seed, 3000, v, rain=True) for seed, v in ((2051, 60.0), (2052, 100.0)))
@@ -1557,6 +1561,7 @@ def _after_the_flag(rows, req):
   return len(low), sum(1 for k, r in low if r[1] == 0.0), (low[-1][0] if low else -1), both, took, whole
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_a_freed_wheel_whose_column_torque_rings_loses_no_pull_toward_the_request(rec):
   # 100 km/h, the request +8 deg, the hand held the wheel at +18 and let go; the freed wheel runs at 0.15 deg a frame through
   # the request to +4 while the bus angle follows from behind, the raw torque rings at 200 Nm for 150 frames with no flag: a
@@ -1583,6 +1588,7 @@ def test_a_freed_wheel_whose_column_torque_rings_loses_no_pull_toward_the_reques
   assert 0 < n_low < 40 and took < 0.08 and whole > 1.0
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_a_let_go_of_a_wheel_held_tighter_than_the_request_with_quiet_torque_is_sent_as_it_is(rec):
   # 100 km/h, the request +8 deg, the hand held the wheel at +18 and let go, the torque quiet: 33 frames later the bus angle
   # trails a degree beyond the freed wheel, away from the request - past the bridge, where nothing is cut: not one frame
@@ -1653,6 +1659,7 @@ def _slow_reversal(v_kph, period, n_rev=120):
   return rows
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 def test_a_slow_reversal_with_a_hand_frame_now_and_then_gets_a_bounded_ripple_not_the_chains_gain_and_0_again(rec):
   # 120 km/h, a hand frame every 23 frames: past the 20 frames of the bridge the angle sent still stands 2 - 5 deg beyond
@@ -1708,6 +1715,7 @@ def _digest(on):
   return h.hexdigest()[:24], hm.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)

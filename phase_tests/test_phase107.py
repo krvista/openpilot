@@ -350,6 +350,7 @@ def add_run(add, n=500, shadow=True, wheel=None, t_end=200):
     P.ANT_GAIN_SHADOW, P.ANT_WIRE_SHADOW = keep
 
 
+@pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_no_gain_from_the_add_carries_into_a_press():
   head = add_run(0.0)
   for add in (1.0, -1.0):
