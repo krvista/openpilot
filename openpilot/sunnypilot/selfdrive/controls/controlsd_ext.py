@@ -14,6 +14,7 @@ from opendbc.car import structs
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.selfdrive.controls.lib.place_memory import PlaceMemory
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
@@ -51,6 +52,34 @@ GPS_FIX_SEEN_MIN_FRAMES = 1500             # 15 s at 100 Hz
 # radarState message instead of field by field on every 100 Hz frame (~20 us per frame on x86); the message is built from
 # the cached values, so carControlSP is the same bytes (test_phase146). Kill: LEAD_CACHE = False.
 LEAD_CACHE = True
+# Phase 212 (log only: nothing reads it): the place memory (selfdrive/controls/lib/place_memory.py). The car keeps a
+# table of the places it drove through hands-free and of the driver interventions that began there, and publishes in
+# carControlSP what that memory knows about the place 2.5 s ahead and whether it would act there (placeId / placeFlags /
+# placePasses / placeInterventions / placeBias / placeConfidence; the place is named by a serial number, never by a
+# position). It steers nothing: place_memory_step reads carState, the GPS fix, the model frame's cached lane lines,
+# controlsd's two curvatures and the pitch change already in the message, and writes only its own object (self._place), which no control law reads. The car's
+# hands-on-detection label is not read.
+# The table holds cell indices, i.e. where the car has driven. It is kept in the PlaceMemoryTable param on the device
+# (not logged, not backed up, not served by sunnylinkd): loaded once when controlsd starts, and written from
+# get_params_sp. That is the control process itself, between two control steps (after the step's carControl is sent):
+# the copy of the table (213 kB), its checksum and the hand-over to Params' queued writer take time there, so the save
+# never runs while lateral is on and the car moves. It runs only when the table has changed AND lateral is off or the
+# car stands (below PLACE_MEMORY_SAVE_STILL_MPS), at least PLACE_MEMORY_SAVE_MIN_S after the save before. There is no
+# save at shutdown: what was learned after the last such moment of a drive is lost.
+# A missing, short, foreign-version or damaged value starts an empty table; any error in loading, stepping or saving
+# is caught and leaves the fields 0. A fault is made visible: the first failure to read or to write the param (e.g. a
+# params library built before the key existed) logs one warning and sets bit 7 of placeConfidence
+# (PLACE_MEMORY_UNSAVED: the table is not persisted) from then on; faults of the step are counted (to 255) and the
+# first logs one warning. Nothing is logged per frame.
+# Kill: PLACE_MEMORY_LOG = False - no object, no table read or written, the fields are never set (the message of the build
+# before plus the one zero data word the schema adds). To forget what was learned: remove the PlaceMemoryTable param.
+PLACE_MEMORY_LOG = True
+PLACE_MEMORY_PARAM = "PlaceMemoryTable"
+PLACE_MEMORY_SAVE_MIN_S = 60.
+PLACE_MEMORY_SAVE_STILL_MPS = 0.5
+PLACE_MEMORY_UNSAVED = 0x80        # bit 7 of placeConfidence (its value is 0-100): the table is not persisted
+PLACE_MEMORY_PITCH_UNIT_DEG = 0.05   # controlsd PITCH_LOG_UNIT_DEG (the unit of pitchChange1s)
+PLACE_MEMORY_FIELDS = ('placeId', 'placeFlags', 'placePasses', 'placeInterventions', 'placeBias', 'placeConfidence')
 
 
 def gps_fix_guard_frames() -> int:
@@ -59,6 +88,109 @@ def gps_fix_guard_frames() -> int:
     return GPS_FIX_SEEN_MIN_FRAMES if not system_time_valid() else 0
   except Exception:  # cannot tell: keep the guard (it can only keep the latch signature on longer)
     return GPS_FIX_SEEN_MIN_FRAMES
+
+
+def place_memory_load(params):
+  """Phase 212: the place memory with the table of the param (an empty one when the param is missing or refused, or
+  cannot be read); None with the switch off."""
+  if not PLACE_MEMORY_LOG:
+    return None
+  try:
+    mem = PlaceMemory(params.get(PLACE_MEMORY_PARAM))
+  except Exception as e:  # an unknown key, an unreadable value: start empty, and say so (once: this runs once)
+    mem = PlaceMemory()
+    mem.unsaved = True
+    _place_warn(f"place memory: the table param cannot be read ({type(e).__name__}); starting empty, not persisted")
+  if mem.loaded < 0:
+    _place_warn("place memory: the stored table was refused (length, version or checksum); starting empty")
+  try:
+    cloudlog.info(f"place memory: {mem.loaded} records loaded")
+  except Exception:
+    pass
+  return mem
+
+
+def _place_warn(text: str) -> None:
+  try:
+    cloudlog.warning(text)
+  except Exception:
+    pass
+
+
+def _place_fault(self) -> None:
+  """Phase 212: a fault of the step - counted on the object (to 255), one warning for the first."""
+  try:
+    n = getattr(self, '_place_faults', 0)
+    self._place_faults = min(n + 1, 255)
+    if n == 0:
+      _place_warn("place memory: the step failed; its fields read 0 on such frames")
+  except Exception:
+    pass
+
+
+def place_memory_step(self, sm, pitch: int = 0) -> tuple:
+  """Phase 212 (log only): one control step of the place memory; the six values for carControlSP (all 0 with the
+  switch off or after an error). Reads carState, gpsLocationExternal when a new message arrived, the lane-change
+  state, the model frame's cached lines and the two curvatures; pitch = the pitch change the message carries
+  (pitchChange1s). Writes self._place only."""
+  if not PLACE_MEMORY_LOG:
+    return (0, 0, 0, 0, 0, 0)
+  try:
+    mem = getattr(self, '_place', None)
+    if mem is None:
+      mem = self._place = PlaceMemory()        # a stand-in for self that was not built by __init__: an empty table
+    if sm.updated['gpsLocationExternal']:
+      gps = sm['gpsLocationExternal']
+      mem.fix(gps.latitude, gps.longitude, bool(gps.hasFix))
+    cs = sm['carState']
+    mf = getattr(self, '_mf', None)
+    if mf is not mem.model or mf is None:      # the lane-change state is read once per model frame
+      mem.model = mf
+      lcs = sm['modelV2'].meta.laneChangeState
+      mem.lane_change = getattr(lcs, 'raw', lcs) != 0
+    out = mem.step(cs.vEgo, bool(getattr(self, '_lat_active_raw', False) and getattr(self, '_lat_speed_ok', False)),
+                   bool(cs.steeringPressed), cs.steeringTorque,
+                   bool(cs.leftBlinker or cs.rightBlinker or mem.lane_change),
+                   float(getattr(self, 'curvature', 0.0)), float(getattr(self, 'desired_curvature', 0.0)),
+                   PLACE_MEMORY_PITCH_UNIT_DEG * pitch, mf.bsm_lane if mf is not None else None)
+    if mem.errors and not mem.reported:        # the module caught a fault of its own: one warning
+      mem.reported = True
+      _place_warn("place memory: a step or a fix failed inside the module; its fields read 0 on such frames")
+    if mem.unsaved:
+      out = (out[0], out[1], out[2], out[3], out[4], out[5] | PLACE_MEMORY_UNSAVED)
+    return out
+  except Exception:
+    _place_fault(self)
+    return (0, 0, 0, 0, 0, 0)
+
+
+def place_memory_save(self, sm) -> bool:
+  """Phase 212: write the table to its param when it has changed, lateral is off or the car stands, and the save before
+  is PLACE_MEMORY_SAVE_MIN_S old (see PLACE_MEMORY_LOG). Called from get_params_sp: in the control process, between two
+  control steps - never with lateral on while the car moves. True = written."""
+  if not PLACE_MEMORY_LOG:
+    return False
+  try:
+    mem = getattr(self, '_place', None)
+    if mem is None or not mem.dirty or getattr(self, '_place_save_off', False):
+      return False
+    v = sm['carState'].vEgo
+    if getattr(self, '_lat_active_raw', False) and not (0.0 <= v < PLACE_MEMORY_SAVE_STILL_MPS):
+      return False                                    # lateral is on and the car moves: never here
+    now = time.monotonic()
+    if now - getattr(self, '_place_saved_t', 0.0) < PLACE_MEMORY_SAVE_MIN_S:
+      return False
+    self._place_saved_t = now
+    self.params.put(PLACE_MEMORY_PARAM, mem.dump())   # non-blocking; written atomically by Params
+    return True
+  except Exception as e:
+    try:
+      self._place_save_off = True                     # e.g. a params build without the key: stop trying, and say so once
+      self._place.unsaved = True
+      _place_warn(f"place memory: the table cannot be written ({type(e).__name__}); not persisted")
+    except Exception:
+      pass
+    return False
 
 
 def _fresh(sm, service: str) -> bool:
@@ -87,6 +219,9 @@ class ControlsExt(ModelStateBase):
     self._gps_frames = 0                   # Phase 142: controlsd frames since start (capped)
     self._gps_fix_guard = gps_fix_guard_frames()   # Phase 142: 1500 on a cold boot (clock invalid), else 0
     self.pm_services_ext = ['carControlSP']
+    if PLACE_MEMORY_LOG:   # Phase 212 (log only)
+      self._place = place_memory_load(params)
+      self._place_saved_t = time.monotonic()
 
   def initialize_lateral_control(self, lac, CI, dt):
     enforce_torque_control = self.params.get_bool("EnforceTorqueControl")
@@ -107,6 +242,9 @@ class ControlsExt(ModelStateBase):
 
       if self.CP.lateralTuning.which() == 'torque':
         self.lat_delay = get_lat_delay(self.params, sm["lateralDelay"].lateralDelay)
+
+      if PLACE_MEMORY_LOG:   # Phase 212 (log only): the table to its param, when it is time
+        place_memory_save(self, sm)
 
       self._param_update_time = time.monotonic()
 
@@ -294,6 +432,15 @@ class ControlsExt(ModelStateBase):
       CC_SP.pitchChange1s = max(-127, min(127, int(getattr(_lg, 'pitch', 0) or 0)))
     except (TypeError, ValueError, OverflowError):
       CC_SP.pitchChange1s = 0
+    # Phase 212 (log only): the place memory's shadow (PLACE_MEMORY_LOG above; with the switch off no field is set)
+    if PLACE_MEMORY_LOG:
+      place = place_memory_step(self, sm, CC_SP.pitchChange1s)
+      if place[0] or place[1] or place[5]:
+        try:
+          (CC_SP.placeId, CC_SP.placeFlags, CC_SP.placePasses, CC_SP.placeInterventions, CC_SP.placeBias,
+           CC_SP.placeConfidence) = place
+        except Exception:  # a value the field does not take: the rest stay 0
+          pass
 
     return CC_SP
 

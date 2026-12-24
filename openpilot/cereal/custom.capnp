@@ -459,6 +459,33 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # weight. A part of laneShareInnerDeg, not a third part of the sum. Limited to +-5 deg. 0 = none (default: old logs).
   # It lies in the word pitchChange1s opened: no byte more per message.
   laneShareWeakDeg @19 :Float32;
+  # i6n Phase 212 (log only: nothing reads them): the place memory's shadow (selfdrive/controls/lib/place_memory.py). The
+  # car keeps a table of the places it drove through hands-free (cells of 30 m by 8 directions of travel) and of the
+  # driver interventions that began there. While a place with an intervention is 2.5 s ahead (and until the car has
+  # passed it): placeId = that place's serial number in the table (an opaque counter, 1-65535; never a position),
+  # placePasses = torque-free passes there so far (255 = that or more), placeInterventions = the interventions there so
+  # far as two 4-bit counts (bits 4-7 the hand went to the left, bits 0-3 to the right; 15 = that or more),
+  # placeBias = the learned lateral move in 0.02 m (the median of how far the driver moved the car in the 1.5 s after
+  # the press, of the hand direction that leads; + = to the left, the sign of steeringAngleDeg), placeConfidence =
+  # 0-100 from the counts (n / (n + 2) times the share of the leading hand direction) in bits 0-6; bit 7 of
+  # placeConfidence = the table is not persisted (its param could not be read or written, e.g. a params library built
+  # before the key existed): set on every frame from the first failure on, with or without a place ahead.
+  # placeFlags: bit 0 the memory would act here under its rule (3 passes or more, 2 interventions or more in one hand
+  # direction, two thirds of all there, on half of the passes or more), bit 1 by the interventions, bit 2 by short
+  # margins (not used as shipped), bit 3 / 4 the place is a left / right bend, bit 5 the position is from a GPS fix,
+  # bit 6 it is the distance driven since the fix was lost (a tunnel; at most 120 s), bit 7 an intervention was written
+  # to the table on this frame. Bits 5-7 are set with or without a place ahead; everything else is 0 without one.
+  # All 0 = no memory (default: old logs, PLACE_MEMORY_LOG off). The table itself (which holds cell indices, i.e.
+  # positions) stays on the device in the PlaceMemoryTable param and is in no message.
+  # Cost on the wire: one data word. placeId and placeFlags lie in the word pitchChange1s opened (bytes 34-35 and 33);
+  # laneShareWeakDeg has the rest of that word, so the other four open a sixth data word (bytes 40-43): every
+  # CarControlSP message is 8 bytes longer than before these fields (96 -> 104 with empty leads), set or not.
+  placeId @20 :UInt16;
+  placeFlags @21 :UInt8;
+  placePasses @22 :UInt8;
+  placeInterventions @23 :UInt8;
+  placeBias @24 :Int8;
+  placeConfidence @25 :UInt8;
 
   struct Param {
     key @0 :Text;

@@ -107,6 +107,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"OnroadCycleRequested", {CLEAR_ON_MANAGER_START, BOOL}},
     {"OpenpilotEnabledToggle", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"PandaHeartbeatLost", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+    // i6n Phase 212 (log only): the place memory's table (selfdrive/controls/lib/place_memory.py), written by controlsd.
+    // It holds cell indices, i.e. where the car has driven: on the device only - DONT_LOG keeps it out of every route's
+    // initData params, and it is not BACKUP (sunnylink). Removing the param empties the memory.
+    {"PlaceMemoryTable", {PERSISTENT | DONT_LOG, BYTES}},
     {"PrimeType", {PERSISTENT, INT}},
     {"RecordAudio", {PERSISTENT | BACKUP, BOOL}},
     {"RecordFront", {PERSISTENT | BACKUP, BOOL}},

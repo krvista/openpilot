@@ -19,6 +19,11 @@ right), lg_pitch = CarControlSP.pitchChange1s, gst / gwy = the car controller's 
 replay_cc.py).
 Phase 210 (log only): sh_wk = sh_in times the weight fraction of the lower schedule (CarControlSP.laneShareWeakDeg); bus_on / bus / gain = the LKAS_ALT
 of the tick as replay_cc.lkas_alt decodes it (active, bus angle in deg, ACI gain; False / NaN / 0 without one).
+Phase 212 (log only): pm_id / pm_flags / pm_passes / pm_iv / pm_bias / pm_conf = the place memory's six carControlSP
+values as controlsd_ext.place_memory_step returns them (an empty table at the start, the archive's GPS position every
+10th tick as the fix; the lane lines it sees are the synthetic model's, i.e. the factory camera's; pm_conf is the raw
+field: bit 7 = the table is not persisted), dt_pm = the time of
+that step (ns). They are outside crc / ccrc / sth: the step runs after state_control and feeds nothing back.
 
   PYTHONPATH=.:opendbc_repo python tools/i6nv3_bench/replay_chain.py ROUTE.npz OUT.npz [--win a:b] [--no-carry]
                                                                     [--mdps-zero none|learn|DEG|FILE.npy]
@@ -89,6 +94,22 @@ def ccsp_log(s):
   return int(getattr(lg, "bits", 0) or 0) & 0xE000, pc
 
 
+_EXT = None   # controlsd_ext.place_memory_step, once imported (False = this tree has none)
+
+
+def ccsp_place(s, pitch=0):
+  """Phase 212 (log only): the place memory's six values of a Controls object, as controlsd_ext.state_control_ext
+  publishes them; zeros for a tree without it."""
+  global _EXT
+  if _EXT is None:
+    try:
+      from openpilot.sunnypilot.selfdrive.controls import controlsd_ext as ext
+      _EXT = getattr(ext, "place_memory_step", False)
+    except ImportError:
+      _EXT = False
+  return _EXT(s, s.sm, pitch) if _EXT else (0, 0, 0, 0, 0, 0)
+
+
 def run(route_npz, win=None, carry=True, mdps_zero="none"):
   e = rc.load_e184()
   R = rc.Route(route_npz)
@@ -115,7 +136,11 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
              lg_bits=np.zeros(L, np.uint16), lg_pitch=np.zeros(L, np.int8), gst=np.zeros(L, np.uint32),   # Phase 205 (log only)
              gwy=np.zeros(L, np.uint16),
              sh_wk=np.zeros(L, np.float32), bus_on=np.zeros(L, bool), bus=np.full(L, np.nan, np.float32),   # Phase 210 (log only)
-             gain=np.zeros(L, np.float32))
+             gain=np.zeros(L, np.float32),
+             pm_id=np.zeros(L, np.uint16), pm_flags=np.zeros(L, np.uint8), pm_passes=np.zeros(L, np.uint8),   # Phase 212 (log only)
+             pm_iv=np.zeros(L, np.uint8), pm_bias=np.zeros(L, np.int8), pm_conf=np.zeros(L, np.uint8), dt_pm=np.zeros(L, np.uint32))
+  gla, glo = (d["gps_lat"].astype(float), d["gps_lon"].astype(float)) if "gps_lat" in R.series and "gps_lon" in R.series else (None, None)
+  gps = s.sm["gpsLocationExternal"] = types.SimpleNamespace(latitude=0.0, longitude=0.0, hasFix=False)
   model, mi, hod = None, 0, -1
   for k in range(n0, n1):
     j = k - n0
@@ -167,6 +192,13 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
     out["sh_wh"][j], out["sh_in"][j], out["sh_why"][j] = ccsp_share(s)
     out["lg_bits"][j], out["lg_pitch"][j] = ccsp_log(s)
     out["sh_wk"][j] = ccsp_weak(s)
+    s.sm.updated["gpsLocationExternal"] = gla is not None and j % 10 == 0
+    if s.sm.updated["gpsLocationExternal"]:
+      gps.latitude, gps.longitude, gps.hasFix = float(gla[k]), float(glo[k]), bool(R.get("gps_fix", k, 1 if gla[k] != 0 else 0) == 1)
+    t = time.thread_time_ns()
+    pmv = ccsp_place(s, int(out["lg_pitch"][j]))
+    out["dt_pm"][j] = time.thread_time_ns() - t
+    out["pm_id"][j], out["pm_flags"][j], out["pm_passes"][j], out["pm_iv"][j], out["pm_bias"][j], out["pm_conf"][j] = pmv
     if carry:
       x.update(press_fade_deg=f4[0], corner_ahead=f4[1], corner_ahead_add_deg=f4[2], slip_hold_side=f4[3])
       x["lane_avoid_withheld_deg"] = wh   # Phase 183
@@ -206,7 +238,9 @@ def main():
   x = o["dt"] / 1000.0; la = o["lat"].astype(bool)
   print(f"{os.path.basename(a.route)}: {len(x)} ticks ({int(la.sum())} lateral), carry {not a.no_carry}, state_control mean "
         f"{x.mean():.1f} us p99 {np.percentile(x, 99):.1f}; fade != 0 {int((o['fade'] != 0).sum())}, corner != 0 "
-        f"{int((o['corner'] != 0).sum())}, add != 0 {int((o['add'] != 0).sum())}, slip != 0 {int((o['slip'] != 0).sum())}")
+        f"{int((o['corner'] != 0).sum())}, add != 0 {int((o['add'] != 0).sum())}, slip != 0 {int((o['slip'] != 0).sum())}; "
+        f"place memory step mean {o['dt_pm'].mean() / 1000.0:.2f} us p99 {np.percentile(o['dt_pm'], 99) / 1000.0:.2f} max "
+        f"{o['dt_pm'].max() / 1000.0:.1f}, with a position {int((o['pm_flags'] & 0x60 != 0).sum())}, a place ahead {int((o['pm_id'] != 0).sum())}")
 
 
 if __name__ == "__main__":

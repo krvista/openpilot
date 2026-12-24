@@ -62,12 +62,15 @@ BLOCKED_PARAMS = {
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
   "GnssLastFix",           # i6n Phase 142: device-written GNSS assist fix (a remote value would mislead the receiver)
+  "PlaceMemoryTable",      # i6n Phase 212: device-written place memory table
 }
 
 # i6n Phase 142: parameters that are never returned remotely (getParams / getParamsAllKeys). GnssLastFix holds the
 # owner's last GPS position for the boot-time GNSS assist; it stays on the device.
+# i6n Phase 212: PlaceMemoryTable holds the cells the car has driven through (positions); it stays on the device too.
 READ_BLOCKED_PARAMS = {
   "GnssLastFix",
+  "PlaceMemoryTable",
 }
 
 

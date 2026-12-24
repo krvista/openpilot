@@ -159,6 +159,12 @@ class CarControlSP:
   laneShareInnerFlags: int = auto_field()        # Phase 198 (log only): why the inner part is 0 or reduced (controlsd LIS_*)
   pitchChange1s: int = auto_field()              # Phase 205 (log only): the car's pitch now minus 1 s ago, 0.05 deg
   laneShareWeakDeg: float = auto_field()         # Phase 210 (log only): the inner part times the weight fraction of LANE_WEAK_PROB
+  placeId: int = auto_field()                    # Phase 212 (log only): the place memory's shadow - serial number of the place ahead
+  placeFlags: int = auto_field()                 # Phase 212 (log only): would-act / bend / position bits
+  placePasses: int = auto_field()                # Phase 212 (log only): torque-free passes there
+  placeInterventions: int = auto_field()         # Phase 212 (log only): interventions there (hand left << 4 | hand right)
+  placeBias: int = auto_field()                  # Phase 212 (log only): learned lateral move, 0.02 m, + = left
+  placeConfidence: int = auto_field()            # Phase 212 (log only): 0-100
 
   @auto_dataclass
   class Param:

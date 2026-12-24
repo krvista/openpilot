@@ -296,7 +296,7 @@ def test_v25_columns_through_the_extractor_and_the_sidecar():
   n = 600
   msgs, truth = _log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 26 and "v25 " in rx.__doc__.splitlines()[0]   # (Phase 210: v26)
+  assert int(r["version"]) == rx.VERSION == 27 and "v25 " in rx.__doc__.splitlines()[0]   # (Phase 210: v26; Phase 212: v27)
   t_first = msgs[0].logMonoTime * 1e-9                                             # the archive's clock starts at the first message
   T = r["T"] + t_first
   tm = np.array([x[0] for x in truth]); ii = np.array([x[1] for x in truth])

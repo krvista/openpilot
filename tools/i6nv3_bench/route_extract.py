@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -194,6 +194,15 @@ Saved (carState-rate grid, T relative to the first log message):
       message): the road time a row's k_plan is for = T - (plan_age_ms + frame_age_ms - plan_t_ms) / 1000.
   v26 (Phase 210): cc_share_weak = carControlSP.laneShareWeakDeg: cc_share_in times the fraction of its lane-line weight
     that the lower schedule gives on that frame (wheel deg, + = left; log only; a part of cc_share_in). Held like cc_avoid_wh; 0 in logs without the field.
+  v27 (Phase 212): the place memory's shadow (log-only fields of carControlSP; 0 in logs without them).
+    pm_id = placeId (the serial number of the place with an intervention ahead; an opaque counter, not a position; 0 =
+      none), pm_flags = placeFlags (bit 0 the memory would act, 1 by its interventions, 2 by short margins, 3 / 4 a
+      left / right bend, 5 the position is from a fix, 6 it is the distance since the fix was lost, 7 an intervention
+      was written to the table on this frame, 8 the table is not persisted on the device - a failed read or write of
+      its param; the log carries it as bit 7 of placeConfidence), pm_passes = placePasses, pm_iv_l / pm_iv_r = the two 4-bit counts of
+      placeInterventions (the hand went to the left / right), pm_bias = placeBias x 0.02 (m, + = to the left),
+      pm_conf = placeConfidence without its bit 7 (0-100). Held like cc_avoid_wh. tools/i6nv3_bench/place_memory_replay.py runs the same
+      memory over archives.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -207,7 +216,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 26
+VERSION = 27
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -385,6 +394,15 @@ def weak_field(x):
   return float(getattr(x, "laneShareWeakDeg", 0.0))
 
 
+def place_fields(x):
+  """v27: carControlSP (placeId, placeFlags with bit 7 of placeConfidence as its bit 8, placePasses, the two counts of
+  placeInterventions, placeBias in m, placeConfidence without its bit 7); a field the schema or the log lacks reads 0."""
+  iv = int(getattr(x, "placeInterventions", 0))
+  conf = int(getattr(x, "placeConfidence", 0))
+  return (int(getattr(x, "placeId", 0)), int(getattr(x, "placeFlags", 0)) | (conf >> 7) << 8, int(getattr(x, "placePasses", 0)), iv >> 4,
+          iv & 15, 0.02 * int(getattr(x, "placeBias", 0)), conf & 0x7F)
+
+
 def log_fields(x):
   """v24: carControlSP (bit 13 of laneShareInnerFlags, its bits 14-15 as 0 / 1 left / 2 right, pitchChange1s in deg); a
   field the schema or the log lacks reads 0."""
@@ -491,7 +509,7 @@ class Extractor:
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
                         *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),   # v18, v20, v23
-                        *log_fields(m.carControlSP), weak_field(m.carControlSP)))   # v24, v26
+                        *log_fields(m.carControlSP), weak_field(m.carControlSP), *place_fields(m.carControlSP)))   # v24, v26, v27
     elif w == "modelDataV2SP":   # v25
       self.mdsp.append((t, *plan_fields(m.modelDataV2SP), t))
     elif w == "selfdriveStateSP":
@@ -832,6 +850,11 @@ class Extractor:
       cc_lat_cap=res(self.ccsp, 11, kind="since") > 0.5, cc_lane_open=res(self.ccsp, 12, kind="since").astype(np.int64),
       cc_pitch_d1s=res(self.ccsp, 13, kind="since"),
       cc_share_weak=res(self.ccsp, 14, kind="since"),   # v26
+      # v27
+      pm_id=res(self.ccsp, 15, kind="since").astype(np.int64), pm_flags=res(self.ccsp, 16, kind="since").astype(np.int64),
+      pm_passes=res(self.ccsp, 17, kind="since").astype(np.int64), pm_iv_l=res(self.ccsp, 18, kind="since").astype(np.int64),
+      pm_iv_r=res(self.ccsp, 19, kind="since").astype(np.int64), pm_bias=res(self.ccsp, 20, kind="since"),
+      pm_conf=res(self.ccsp, 21, kind="since").astype(np.int64),
       # v25
       k_plan_b=res(self.mdsp, 1, kind="since"), k_plan=res(self.mdsp, 2, kind="since"), k_plan_a=res(self.mdsp, 3, kind="since"),
       plan_t_ms=res(self.mdsp, 4, kind="since").astype(np.int64),

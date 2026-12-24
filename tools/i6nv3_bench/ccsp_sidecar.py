@@ -4,7 +4,8 @@ cc_fade / cc_corner / cc_corner_add / cc_slip (carControlSP.pressFadeDeg / corne
 slipHoldSide; v20: cc_avoid_wh = laneAvoidWithheldDeg, 0 in logs without the field; v23: cc_share_wh / cc_share_in /
 cc_share_why = its parts and the inner share's reasons; v24: cc_lat_cap / cc_lane_open / cc_pitch_d1s = the request on
 the lateral-acceleration limit, the lane opening to a side and the 1 s pitch change; v25: k_plan_b / k_plan / k_plan_a /
-plan_t_ms / plan_age_ms = the plan's curvature around the action time, from modelDataV2SP, see route_extract.py) on the grid of
+plan_t_ms / plan_age_ms = the plan's curvature around the action time, from modelDataV2SP; v27: pm_id / pm_flags /
+pm_passes / pm_iv_l / pm_iv_r / pm_bias / pm_conf = the place memory's shadow, see route_extract.py) on the grid of
 an existing route
 npz, read from the route's rlogs - all of them or any subset of segments (a window), in any order. cc_ok marks the
 frames the given segments cover; the others read 0. The result is what replay_cc.py --feed takes.
@@ -21,7 +22,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from route_extract import ccsp_fields, log_fields, plan_fields, share_fields  # noqa: E402
+from route_extract import ccsp_fields, log_fields, place_fields, plan_fields, share_fields  # noqa: E402
 
 TOL_S = 1e-7        # log times are ns; grid and log agree to rounding
 GAP_S = 0.5         # segments whose log times are closer than this are contiguous (the hold carries across them)
@@ -29,6 +30,7 @@ FINGERPRINT = 200   # carState intervals used to find the place on the grid
 COLS = ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip", "cc_avoid_wh")
 SHARE_COLS = ("cc_share_wh", "cc_share_in", "cc_share_why")   # v23 (optional: 0 in logs without them)
 LOG_COLS = ("cc_lat_cap", "cc_lane_open", "cc_pitch_d1s")     # v24 (optional: 0 in logs without them)
+PLACE_COLS = ("pm_id", "pm_flags", "pm_passes", "pm_iv_l", "pm_iv_r", "pm_bias", "pm_conf")   # v27 (optional: 0 in logs without them)
 PLAN_COLS = ("k_plan_b", "k_plan", "k_plan_a", "plan_t_ms", "plan_age_ms")   # v25 (modelDataV2SP; 0 / age -1 without them)
 
 
@@ -50,7 +52,7 @@ def route_t0(T, cs_t, k=FINGERPRINT):
 
 def sidecar(T, segments):
   """T: the npz grid; segments: one iterable of log messages per rlog. Returns the dict of COLS + SHARE_COLS + LOG_COLS +
-  PLAN_COLS + cc_ok (len(T))."""
+  PLACE_COLS + PLAN_COLS + cc_ok (len(T))."""
   T = np.asarray(T, float)
   segs = []   # (first carState time, last carState time, carState times, carControlSP rows, modelDataV2SP rows)
   for msgs in segments:
@@ -61,7 +63,7 @@ def sidecar(T, segments):
         cs.append(m.logMonoTime * 1e-9)
       elif w == "carControlSP":
         rows.append((m.logMonoTime * 1e-9, *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),
-                     *log_fields(m.carControlSP)))
+                     *log_fields(m.carControlSP), *place_fields(m.carControlSP)))
       elif w == "modelDataV2SP":   # v25
         plan.append((m.logMonoTime * 1e-9, *plan_fields(m.modelDataV2SP)))
     if cs:
@@ -76,8 +78,8 @@ def sidecar(T, segments):
     j = np.clip(np.searchsorted(T, rel - TOL_S), 0, len(T) - 1)
     if np.abs(T[j] - rel).max() > TOL_S:
       raise ValueError("a segment does not lie on the npz grid (logs of another route?)")
-  A = np.array(sorted(r for s in segs for r in s[3]), float).reshape(-1, 1 + len(COLS) + len(SHARE_COLS) + len(LOG_COLS))
-  out = {k: np.zeros(len(T)) for k in COLS + SHARE_COLS + LOG_COLS}
+  A = np.array(sorted(r for s in segs for r in s[3]), float).reshape(-1, 1 + len(COLS) + len(SHARE_COLS) + len(LOG_COLS) + len(PLACE_COLS))
+  out = {k: np.zeros(len(T)) for k in COLS + SHARE_COLS + LOG_COLS + PLACE_COLS}
   ok = np.zeros(len(T), bool)
   if len(A):
     i = np.searchsorted(A[:, 0] - t0, T, side="right") - 1   # the last carControlSP at or before the frame (as v18)
@@ -91,7 +93,7 @@ def sidecar(T, segments):
       m = (T >= lo - t0 - TOL_S) & (T <= hi - t0 + TOL_S)
       ok[m] = (i[m] >= 0) & (A[np.clip(i[m], 0, len(A) - 1), 0] >= lo)   # held from inside the run, not across a gap
     ii = np.clip(i, 0, len(A) - 1)
-    for c, k in enumerate(COLS + SHARE_COLS + LOG_COLS):
+    for c, k in enumerate(COLS + SHARE_COLS + LOG_COLS + PLACE_COLS):
       out[k] = np.where(ok, A[ii, c + 1], 0.0)
   P = np.array(sorted(r for s in segs for r in s[4]), float).reshape(-1, len(PLAN_COLS))   # v25: held from inside its segment
   for k in PLAN_COLS:
@@ -107,7 +109,7 @@ def sidecar(T, segments):
       out[k] = np.where(held, P[ii, c + 1], 0.0)
     out["plan_age_ms"] = np.where(held, (T - (P[ii, 0] - t0)) * 1e3, -1.0)
   out["plan_t_ms"] = out["plan_t_ms"].astype(np.int64)
-  for k in ("cc_slip", "cc_share_why", "cc_lane_open"):
+  for k in ("cc_slip", "cc_share_why", "cc_lane_open", "pm_id", "pm_flags", "pm_passes", "pm_iv_l", "pm_iv_r", "pm_conf"):
     out[k] = out[k].astype(np.int64)
   out["cc_lat_cap"] = out["cc_lat_cap"] > 0.5
   out["cc_ok"] = ok
