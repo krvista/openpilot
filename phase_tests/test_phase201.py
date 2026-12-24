@@ -967,6 +967,7 @@ def _digest(on):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase202", "before_phase204")   # (Phase 204, later: the count-form freeze cap held off)

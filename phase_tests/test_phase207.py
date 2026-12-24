@@ -189,6 +189,7 @@ def test_the_lift_is_not_in_the_build():
   assert not [k for k in run(pulse("ap_after_left"))[-1]['state'] if k.startswith("acr_") and k != "acr_low"]
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_kill_is_the_build_before():
   assert _trace() == BASE_DIGEST
 
@@ -200,6 +201,7 @@ def test_kill_keeps_no_state():
   assert "acr_low" in run(pulse("ap_after_left"))[-1]['state']
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("win,cap", tuple(zip(WINDOWS, CAPS)))
 def test_single_pulse_the_bit_names_the_cut_and_its_climb(win, cap, probe):
   on = run(pulse(win))
@@ -239,6 +241,7 @@ def test_the_bit_is_set_exactly_when_a_cap_holds_the_gain_down(seed, probe):
   assert set(sa) - set(sb) == {"acr_low"} and not set(sb) - set(sa)
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_the_bit_is_off_with_lateral_off_and_in_a_window_without_a_cut(probe):
   sc = pulse("ap_after_left", tq=-100.0)      # 100 Nm: not a strict frame, the window is open and nothing is cut
   r = run(sc)
@@ -283,6 +286,7 @@ def test_nothing_reads_the_bit(monkeypatch):
   assert [(x['sf'], x['caps'], x['mzf'] & ~ccmod.MZF_AFTER) for x in st] == [(x['sf'], x['caps'], x['mzf'] & ~ccmod.MZF_AFTER) for x in on]
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_real_corner_release_then_a_pulse():
   # through the Phase 121 latch itself: a corner held by the driver, a clean let-go ends the latch early and opens the
   # aftermath window; a one-frame 140 Nm pulse inside it, more than a second after the hand left

@@ -161,6 +161,7 @@ def lc_gap_hand_after(i):
   return x
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("ey", [False, True])
 @pytest.mark.parametrize("scen", SCEN + (lc_gap_hand_after,))
 def test_wire_unchanged_and_strict_frames(scen, ey):
@@ -178,6 +179,7 @@ def test_wire_unchanged_and_strict_frames(scen, ey):
   assert strict >= 180
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_strict_frames_with_the_floor_on(monkeypatch):
   """(Phase 167) The second half of the statement above decides nothing with the shipped floor of 0. With the floor on
   (LC_HOLD_FLOOR_FRAC = 0.10, not shipped) strict frames above HEAD exist, and every one of them is inside the hold with
@@ -218,6 +220,7 @@ def test_quick_return_with_no_press():
   assert np.diff([r['g'] for r in on[610:800]]).max() <= max(P.ACIGAIN_RATE_UP_CAP_V) + 0.004 + 1e-9
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 def test_hand_still_on_keeps_head():
   on, off = run(lc_hand_on), run(lc_hand_on, on=False)
   for a, b in zip(on[610:700], off[610:700], strict=False):

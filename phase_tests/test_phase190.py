@@ -260,6 +260,7 @@ def _digest(seeds, gentle=False):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201")
@@ -360,6 +361,7 @@ def test_play_needs_the_bus_of_last_frame(play):
 NOPLAY_DIGEST = "1c28b346150c0073cea3fcd7"
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase201", "_before_phase202")

@@ -221,7 +221,8 @@ def test_hand_predicate_of_the_tick_at_its_six_sites():
                                                                         '_rpf_hand')}
   nm = '_tqa >= CarControllerParams.FAST_RETURN_NM'
   assert defs['_hand_any'] == f'fr_grip or {nm}'
-  assert defs['_hand_strict'] == f'fr_grip or ({nm} and (not self.fr_falling))'      # a falling hand is not a strict hand
+  # (Phase 215: the raw-torque leg of the strict hand reads its own level, values.py RAW_PRESS_NM; kill 120.0 = FAST_RETURN_NM)
+  assert defs['_hand_strict'] == 'fr_grip or (_tqa >= CarControllerParams.RAW_PRESS_NM and (not self.fr_falling))'   # a falling hand is not a strict hand
   assert defs['_vmr_open'] == 'bool(self.vmr_after_armed or self.vmr_head_stuck or self.vmr_after_left > 0)'
   sites = [n for n in assigns if isinstance(n.value, ast.Call) and getattr(n.value.func, 'id', None) == '_after_cap_step']
   got = []

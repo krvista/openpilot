@@ -128,6 +128,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase203")
 def test_dry_bit_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -135,6 +136,7 @@ def test_dry_bit_identical_to_head(monkeypatch):
   assert digest(False) == HEAD_DIGEST_DRY
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head_in_rain(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -168,6 +170,7 @@ def test_kill_switch_rates(monkeypatch):
   assert (cc.climb_cap, cc.fr_gain_rate, cc.mh_rate) == (0.04, 0.02, 0.12)
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.parametrize("postfilter", [True, False])
 @pytest.mark.parametrize("scen", SCEN, ids=lambda f: f.__name__)
 def test_rain_rise_within_the_rain_cap(scen, postfilter, monkeypatch):

@@ -778,6 +778,25 @@ class CarControllerParams:
   LC_HOLD_TURN_DEG          = 30.0
   LC_HOLD_TURN_FRAMES       = 300             # 3 s
   LC_HOLD_TURN_STRICT_NM    = 120.0           # strict frame: raw |torque| at/above this, not falling (Phase 104 fr_falling)
+  # Phase 215 (report §240; owner's decision of 12-24: "raise the reference point from 120 - the factory LFA holds at a
+  # higher level"): THE RAW-TORQUE LEG OF THE STRICT FRAME STARTS AT RAW_PRESS_NM. A strict frame (the driver is
+  # pressing) is the EPS press flag, driver_pressed, or raw |torque| at or above a level with no flag and not falling.
+  # That level was 120 Nm (FAST_RETURN_NM / LC_HOLD_TURN_STRICT_NM); it is RAW_PRESS_NM in the two places where the
+  # strict frame lowers the gain: the three aftermath caps of Phase 121 / 140 / 124 (gain 0 on a strict frame for 3 s
+  # after a latch ended; also the Phase 140 hand frame and the curve hand of the accel yield, which read the same
+  # predicate) and the lane-change hold's strict cap (Phase 114). The two flag legs and their thresholds are not
+  # touched; the let-go detector of the fast return, the message steps (zero offset, catch-up, lane share, pre-turn,
+  # pull-away), the Phase 145 guard and the hold-climb freeze keep 120 / 115 Nm. No new controller state.
+  # Level: the factory LFA steering alone (the 4 capture drives, 1.3 h above 30 km/h with no flag and no blinker; no
+  # factory drive newer than these is in the archive) keeps a settled gain of 0.61 / 0.53 / 0.44 / 0.37 / 0.35 / 0.30
+  # at a 1 s mean raw torque of 100-120 / -140 / -160 / -180 / -200 / -220 Nm and starts its drops at a median 141 Nm
+  # (quartiles 96 / 206). 4 drives replayed (0.85 h, 660,090 frames): light hand (60-119 Nm, no flag) mean gain 0.581
+  # -> 0.587 / 0.594 / 0.600 / 0.605 / 0.607 at 140 / 160 / 180 / 200 / 220; flag and driver_pressed frames with more
+  # gain or more gain x |bus - wheel| 0 up to 200 (4 at 220); the bus angle never differs and the gain is never lower;
+  # first flag frame to half gain unchanged. Of 253 manoeuvres the first raw-only strict frame moves > 0.1 s later in
+  # 27 / 33 / 49 at 160 / 180 / 200. 180: above the factory's median onset, below its upper quartile.
+  # Kill: RAW_PRESS_NM = 120.0 (the build before exactly: every message and state output of the 4 drives).
+  RAW_PRESS_NM              = 180.0           # strict frame: raw |torque| at/above this with no flag, not falling
   # Phase 122 (report §149, t169; owner request, c4-c9 / t168 lanechange): THE LANE-CHANGE HOLD LETS GO QUICKLY.
   # (B) When the Phase 112 hold ends at blinker off, the cap rises linearly from the hold gain to 1.0 in LC_HOLD_RETURN_S
   # (0 -> 1 in 0.8 s, never above the 37a rise cap), not at 0.25 / s; strict frames keep the Phase 112 cap, so a hand
@@ -2312,6 +2331,8 @@ assert CarControllerParams.CMD_CATCHUP_HARD_NM < CarControllerParams.FAST_RETURN
 assert CarControllerParams.CMD_CATCHUP_SOFT_NM <= CarControllerParams.CMD_CATCHUP_HARD_NM
 assert (CarControllerParams.MDPS_ZERO_COMP_HAND_NM <= CarControllerParams.MDPS_ZERO_CUT_HARD_NM
         <= CarControllerParams.CMD_CATCHUP_HARD_NM)   # Phase 213: every strict frame is a hard frame
+# Phase 215: the raw-torque leg of the strict frame is never below the let-go level and stays below the EPS flag's release level
+assert CarControllerParams.FAST_RETURN_NM <= CarControllerParams.RAW_PRESS_NM < CarControllerParams.FAST_RETURN_TOP_NM
 # Phase 183: every strict hand frame is a hard frame of the avoidance add (the add comes off / the force cap applies)
 assert CarControllerParams.LANE_AVOID_OFF_WIRE_HARD_NM < CarControllerParams.FAST_RETURN_NM
 assert CarControllerParams.LANE_AVOID_OFF_WIRE_LIGHT_NM <= CarControllerParams.LANE_AVOID_OFF_WIRE_SOFT_NM <= CarControllerParams.LANE_AVOID_OFF_WIRE_HARD_NM

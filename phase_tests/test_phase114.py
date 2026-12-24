@@ -151,6 +151,7 @@ def test_lane_change_arms_as_before():
   assert max(r['g'] for r in on[360:610]) <= 0.02                     # held ~0 through the blinker
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("scen", SCEN)
 def test_never_above_head_while_pressed(scen):
   on, off = run(scen, gate=True), run(scen, gate=False)

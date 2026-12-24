@@ -302,6 +302,7 @@ def test_remaining_kills_and_values():
   assert P.RAIN_POSTFILTER is True and P.LFA_HOLD_OFF_CONFIRM_FRAMES == 30
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 @pytest.mark.parametrize("kill", [k for k in (None, *KILLS) if k in BASE])
 def test_identical_to_the_base_build(kill):

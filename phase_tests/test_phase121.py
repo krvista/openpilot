@@ -191,6 +191,7 @@ def test_regrab_is_passive_again_in_the_same_frame(t_re):
   assert not on[k_re]['early'] and on[k_re]['g'] == 0.0 and on[k_re]['latch']
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("seed", [2, 3, 13, 21])
 def test_strict_frames_open_loop(seed):
   """Open-loop drive (the same inputs on / off): sharp corners held and let go, re-grabs, junction speeds, torque noise.
@@ -252,6 +253,7 @@ def test_speed_floor_holds_every_frame():
         assert not a['act'] and a['g'] == 0.0
 
 
+@pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.parametrize("t_re", [0.7, 1.2, 2.5])
 def test_aftermath_regrab_after_the_latch_ended(t_re):
   # a re-grab after the latch's own 50-frame exit, inside the aftermath window: gain 0 in the hand frames (never above

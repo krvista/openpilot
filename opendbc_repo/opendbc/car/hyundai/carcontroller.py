@@ -1888,7 +1888,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.lc_letgo = self.lc_letgo + 1 if a < P.LC_HOLD_LETGO_NM else 0
       letgo = self.lc_letgo >= P.LC_HOLD_LETGO_FRAMES
       st = (self.lc_cap, self.lc_on, self.lc_fast, self.lc_pending, self.lc_push_age, self.lc_frames)
-      strict = press or (a >= P.LC_HOLD_TURN_STRICT_NM and not bool(getattr(self, 'fr_falling', False)))
+      strict = press or (a >= max(P.LC_HOLD_TURN_STRICT_NM, P.RAW_PRESS_NM) and not bool(getattr(self, 'fr_falling', False)))   # (Phase 215)
       # Phase 122: floor / quick return / gap debounce on the gated machine (values.py LC_HOLD_FLOOR_FRAC ...; all three
       # 0 = Phase 114). Phase 170 removed the switches LC_HOLD_TURN_GATE and LC_HOLD_TIMEOUT_RAMP and the Phase 112
       # path without the gate and without Phase 122 (the ungated machine lc_sh still runs as the strict-frame cap).
@@ -3580,7 +3580,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Phase 165: the strict hand predicate of this tick, typed out once (EPS flag, driver_pressed, or raw |torque| >=
     # FAST_RETURN_NM - _hand_strict: and not falling). fr_grip, _tqa and fr_falling are final from here on. Locals only.
     _hand_any = fr_grip or _tqa >= CarControllerParams.FAST_RETURN_NM
-    _hand_strict = fr_grip or (_tqa >= CarControllerParams.FAST_RETURN_NM and not self.fr_falling)
+    # Phase 215 (values.py RAW_PRESS_NM): the raw-torque leg of _hand_strict starts at RAW_PRESS_NM (the flag legs and
+    # _hand_any, the let-go detector and the message steps keep FAST_RETURN_NM)
+    _hand_strict = fr_grip or (_tqa >= CarControllerParams.RAW_PRESS_NM and not self.fr_falling)
     fr_clean = (CarControllerParams.FAST_RETURN and solo and not fr_grip and not blinker_on
                 and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling))
     # Phase 145: a pre-138 clone runs the pre-138 rule (arming while lateral is off too)

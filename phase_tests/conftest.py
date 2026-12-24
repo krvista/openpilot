@@ -73,3 +73,14 @@ def before_phase214(monkeypatch):
   confidence's registers and record); no message and no other attribute differs (test_phase214.py)."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "HAND_CONF_LOG", False)
+
+
+@pytest.fixture
+def before_phase215(monkeypatch):
+  """Phase 215 (values.py RAW_PRESS_NM) held off for one test: the tests whose rig holds a raw torque of 120 Nm up to
+  that level with no press flag (a 130 / 150 Nm hand, a 140 Nm pulse) and asserts the rule of the builds before - such a
+  frame is a strict frame: gain 0 in the three aftermath windows, the lane-change hold's strict cap. With the level as
+  shipped these frames are not strict frames; the flag frames and the frames at or above the level are, as before
+  (test_phase215.py)."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "RAW_PRESS_NM", 120.0)
