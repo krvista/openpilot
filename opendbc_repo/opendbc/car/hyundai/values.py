@@ -1039,6 +1039,39 @@ class CarControllerParams:
   # and goes (raw torque around 60 Nm, a re-grab a few frames after a spike) then keeps the base's climb, instead of a
   # message gain that flips between the base's and the full gain; 3 frames = the gateway's delay to the MDPS (0xCB).
   POST_STEP_CUT_QUIET_FRAMES = 3
+  # Phase 213 (report 238): the zero-offset shift's gain cut reaches the message only through hard frames. The shift's
+  # hand test (raw |torque| >= MDPS_ZERO_COMP_HAND_NM for MDPS_ZERO_COMP_HAND_DEBOUNCE frames, no press flag needed) is
+  # met by a road ripple with nobody on the wheel as much as by a light hand; with a learned offset of several 0.1 deg
+  # the shift it does not allow cannot leave the bus in one frame (the panda window is one 0.1 step a frame from
+  # 91 km/h), so the message gain went to 0 and climbed back at 0.04 a frame - steering force lost with no press flag
+  # (road, one drive with an offset of -0.67 deg: 15 such cuts with a quiet torque record around them, 4 to 0.000, at
+  # 50-102 km/h; the capacitive hands label, read for this count only, is off for the whole second around 11 of them,
+  # all at 50-76 km/h, 2 to 0.000 - the two at 101-102 km/h had a hand on the wheel or brushing it).
+  # carcontroller._zero_cut_hard_only, right after the Phase 184 lift and with its contract: the shift, the catch-up
+  # step and both climb-backs run exactly as before (their state is unchanged in every frame, the bus angle too); a hard
+  # frame - EPS flag, driver_pressed, raw |torque| >= MDPS_ZERO_CUT_HARD_NM, no STEERING_ANGLE_2 - sends the message of
+  # the build with the switch off, as does a frame on which the catch-up step lowered the gain itself, a hold-freeze
+  # frame and a rain frame; every other frame sends the gain the message would have if only those frames had lowered
+  # it (the controller's gain, or the 0.04 / frame climb from the gain of the last such frame). MDPS_ZERO_CUT_HARD_NM is
+  # not above CMD_CATCHUP_HARD_NM (the catch-up step's own hard line), so below FAST_RETURN_NM: every strict frame is a
+  # hard frame. What it costs: a real hand of 60 to under MDPS_ZERO_CUT_HARD_NM with no press flag that the shift moves
+  # the bus against meets the full gain while the window takes the shift off (at most |shift| / window frames: 7 frames
+  # for 0.7 deg from 91 km/h, the excess falling 0.1 deg a frame) where it met a gain near 0 for those frames and a
+  # 0.04 / frame climb after them. That is the Phase 155 review rule for every frame from 60 Nm (force never above the
+  # wire without the shift) given up below MDPS_ZERO_CUT_HARD_NM on frames with no press flag while the shift leaves.
+  # ON by the owner's decision of 12-24 ("with a light hand resting on the wheel the car should hold more, not less";
+  # "switch 213 on and ship it"): that decision replaced the Phase 155 rule below MDPS_ZERO_CUT_HARD_NM for frames
+  # with no press flag; rule 1 on strict frames (EPS flag, driver_pressed, raw torque >= FAST_RETURN_NM) is unchanged -
+  # every one of them sends the message of the build with the switch off. The older tests that pin the replaced rule
+  # on frames that are not strict, or a digest of a build that kept it, hold the switch off with the fixture
+  # _before_phase213 (phase_tests/conftest.py); phase_tests/test_phase213.py pins the rule as shipped. What the owner
+  # was told: with the hands label as the judge (evaluation only) the hands-off benefit is small - one drive with a
+  # large offset, 11 cuts with nobody on the wheel, all at 50-76 km/h, of which the step removes 4 and shortens the
+  # rest (72 rows to 41); none at 90 km/h and above - and 34 of the 88 rows it changes there had a light hand on the
+  # wheel, which now meets the full gain. A single raw sample of MDPS_ZERO_CUT_HARD_NM or more still lowers the gain.
+  # Kill: False = the build before exactly (the step is not called, no state is made).
+  MDPS_ZERO_CUT_HARD_ONLY = True
+  MDPS_ZERO_CUT_HARD_NM = 115.0
   # Phase 207 (report 233, log only): carStateSP.mdpsZeroFlags bit 5 = one of the three aftermath caps (Phase 121
   # ANGLE_PASSIVE_EARLY_AFTER_FRAMES, Phase 140 VM_REJECT_AFTER_FRAMES, Phase 124 LOW_SPEED_GRIP_AFTER_FRAMES) holds the
   # message gain below the gain that entered them this frame: the cut to 0 on a strict hand frame inside the 3 s window
@@ -2235,6 +2268,8 @@ class CarControllerParams:
 # and the soft range starts at or below the hard one
 assert CarControllerParams.CMD_CATCHUP_HARD_NM < CarControllerParams.FAST_RETURN_NM
 assert CarControllerParams.CMD_CATCHUP_SOFT_NM <= CarControllerParams.CMD_CATCHUP_HARD_NM
+assert (CarControllerParams.MDPS_ZERO_COMP_HAND_NM <= CarControllerParams.MDPS_ZERO_CUT_HARD_NM
+        <= CarControllerParams.CMD_CATCHUP_HARD_NM)   # Phase 213: every strict frame is a hard frame
 # Phase 183: every strict hand frame is a hard frame of the avoidance add (the add comes off / the force cap applies)
 assert CarControllerParams.LANE_AVOID_OFF_WIRE_HARD_NM < CarControllerParams.FAST_RETURN_NM
 assert CarControllerParams.LANE_AVOID_OFF_WIRE_LIGHT_NM <= CarControllerParams.LANE_AVOID_OFF_WIRE_SOFT_NM <= CarControllerParams.LANE_AVOID_OFF_WIRE_HARD_NM

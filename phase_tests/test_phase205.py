@@ -129,6 +129,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: its lift carries GC_LIFT too; test_phase213 runs these statements with it on)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, seed):

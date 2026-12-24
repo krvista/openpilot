@@ -766,6 +766,7 @@ def test_the_lead_shrinks_with_the_window_and_comes_back_one_step_after_the_fram
   assert [r[4] for r in rows] == [r[4] for r in off] == [r[4] for r in low] and off[-1][6] >= 2
 
 
+@pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the set of attributes is that build's; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_the_state_after_a_passive_frame_a_rejected_echo_and_with_no_governor(limit):
@@ -965,6 +966,7 @@ def _digest(on):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("_before_phase202", "before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 @pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)

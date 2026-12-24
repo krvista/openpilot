@@ -320,11 +320,16 @@ def test_composes_as_the_final_min():
   # Phase 184 (later): the climb-back lift after the post-steps is the fifth; its target is _cc_gain, the gain stored
   # right after the freeze, so it never lifts the message above what the freeze let through (and it is refused while
   # the freeze holds: hcf_on)
-  assert s[i_hold:i_send].count("gain_tx =") == 5 and "gain_tx = _g_norm" in s[i_hold:i_store]
+  # Phase 213 (later): the hard-frames-only step right after that lift is the sixth; its ceiling is _cc_gain as well
+  # and it passes the message on as it is while the freeze holds (hcf_on)
+  assert s[i_hold:i_send].count("gain_tx =") == 6 and "gain_tx = _g_norm" in s[i_hold:i_store]
   i_pcr = s.index("gain_tx = self._post_cut_rise(gain_tx, _cc_gain,")
   assert i_store < s.index("_cc_gain, _cc_resync = gain_tx, self.mzc_resync") < i_pcr < i_send
   pcr = s[s.index("def _post_cut_rise("):s.index("def _gw_relayed(")]
   assert "'hcf_on'" in pcr
+  i_zch = s.index("gain_tx = self._zero_cut_hard_only(gain_tx, _cc_gain,")
+  assert i_pcr < i_zch < i_send
+  assert "'hcf_on'" in s[s.index("def _zero_cut_hard_only("):s.index("def _post_cut_up(")]
   assert "gain_tx = self._rain_hold_ratchet(gain_tx," in s[i_hold:i_store]
   i_lift = s.index("gain_tx = self._ay_lift(")
   assert s.index("self.mzc_gain_sent = gain_tx") < i_lift < i_send

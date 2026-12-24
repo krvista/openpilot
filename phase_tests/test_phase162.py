@@ -219,6 +219,7 @@ def _before_phase203():
 
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
+@pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest is of a build whose 60 Nm hand frames carry the cut)
 @pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_kill_is_the_build_before(monkeypatch):
   monkeypatch.setattr(P, "ACCEL_YIELD_CURVE_KEEP", False)   # Phase 176 (later in the same build; its state ay_* left out)

@@ -71,6 +71,7 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0   # press thresholds unchanged
 
 
+@pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest is of a build whose 60 Nm hand frames carry the cut)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 def test_kill_digest(monkeypatch):
@@ -150,6 +151,7 @@ def test_eps_press_instant(tqv):
       assert new[k][2] * abs(new[k][1] - W) <= ref[k][2] * abs(ref[k][1] - W) + 1e-6, (k, W)
 
 
+@pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: pins the 60 Nm rule on frames that are not strict)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
 def test_fuzz_strict_and_counted_hand_frames(seed):

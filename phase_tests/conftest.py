@@ -45,3 +45,22 @@ def before_phase207(monkeypatch):
   message differs (test_phase207.py)."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "AFTERMATH_CUT_LOG", False)
+
+
+@pytest.fixture
+def _before_phase213(monkeypatch):
+  """Phase 213 (values.py MDPS_ZERO_CUT_HARD_ONLY) held off for one test. Three kinds of tests ask for it: (a) the
+  tests that pin the Phase 155 review rule 'every frame from a raw torque of 60 Nm, strict or not, never meets more
+  gain x |bus - wheel| than the wire without the zero-offset shift' on frames that are not strict; (b) the digests of
+  builds that kept that rule, and the digests and sets over every attribute of the controller (with the switch on it
+  has the step's own mzc_hard_lim and mzc_hard_lift; in most of those drives the step never changes a message); (c)
+  the one test that pins the lift bit of the gain record to the Phase 184 lift alone (test_phase213.py runs its
+  statements with the step on). The owner's decision of 12-24 replaced the Phase 155 rule below
+  MDPS_ZERO_CUT_HARD_NM (115 Nm) on frames with no press flag: with a light hand on the wheel the car is to hold
+  more, not less, so the shift's gain cut no longer reaches the message there (the message gain is the controller's
+  own while the panda window takes the shift off the bus, at most |shift| / 0.1 deg frames). Rule 1 on strict frames
+  (EPS flag, driver_pressed, raw torque >= FAST_RETURN_NM) is not replaced: every one of them sends the message of the
+  build with the switch off, and that is pinned with the switch on in test_phase213.py (the strict frames of the same
+  fuzzed drives included). No assertion of a test that asks for this fixture is changed."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "MDPS_ZERO_CUT_HARD_ONLY", False)

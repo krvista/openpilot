@@ -238,6 +238,9 @@ _P205_LOG = frozenset(('gain_log',))
 # Phase 207 (log only, values.py AFTERMATH_CUT_LOG): an aftermath cap holds the gain down this frame (nothing reads it,
 # a clone never writes it). Not in __init__: the control step sets it, so with the kill the controller has none.
 _P207_LOG = frozenset(('acr_low',))
+# Phase 213: the hard-frames-only step's own state (values.py MDPS_ZERO_CUT_HARD_ONLY; after the Phase 184 lift, a clone
+# never runs it). Not in __init__: only the step writes them, so with the kill the controller has none.
+_P213_ZCH = frozenset(('mzc_hard_lim', 'mzc_hard_lift'))
 # Phase 203: the pull-away cut's own state (values.py PULL_AWAY_CUT; the last step on the message gain, nothing reads it,
 # a clone never runs it). Not in __init__: the step sets it on its first frame, so with the kill the controller has none.
 _P203_PAC = frozenset(('pac_age', 'pac_hand', 'pac_cap', 'pac_cut'))
@@ -296,7 +299,7 @@ GC_P107        = 1 << 4   # the Phase 107 / 120 force ratio on the wire shift, o
 GC_ZERO        = 1 << 5   # the zero-offset step's cut or its climb back (mzc_gain_cap)
 GC_CATCHUP     = 1 << 6   # the trend catch-up step's cut or its climb back (cc_lag)
 GC_FR_AFTER    = 1 << 7   # the aftermath of a fast-return lead that ended early (fr_after: its gain ramp)
-GC_LIFT        = 1 << 8   # the Phase 184 lift raised the message gain this frame (pcr_lifted)
+GC_LIFT        = 1 << 8   # the Phase 184 lift raised the message gain this frame (pcr_lifted), or Phase 213's (mzc_hard_lift)
 GC_LAST_LOW    = 1 << 9   # the last step holds the gain down this frame: a cut (one of bits 0-2) or its climb back (none of them)
 # ... and the hand-back states that carStateSP.steerFlags / steerGuardFlags do not carry (those have: wheel-outrun passive
 # SF_WHEEL_OUTRUN, the request anchored on the wheel SF_HEAVY_GRIP_ANCHOR and its hold SF_ANCHOR_HOLD, the freeze lowering
@@ -2575,6 +2578,44 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.pcr_last = g
     return g
 
+  def _zero_cut_hard_only(self, gain_tx, g_free, active: bool, grip: bool, tqa: float, s2_ok: bool):
+    """Phase 213 (values.py MDPS_ZERO_CUT_HARD_ONLY): the gain cut of the zero-offset shift reaches the message only
+    through hard frames. The shift, the catch-up step, both climb-backs and the Phase 184 lift ran exactly as with the
+    switch off (their state is that build's in every frame); gain_tx is that build's message gain of this frame, g_free
+    the gain the two steps received (the controller's gain). A hard frame - EPS flag, driver_pressed, raw |torque| >=
+    MDPS_ZERO_CUT_HARD_NM (not above CMD_CATCHUP_HARD_NM, so below FAST_RETURN_NM: every strict frame is one), no
+    STEERING_ANGLE_2 - carries gain_tx unchanged, and so does a frame on which the catch-up step lowered the gain
+    itself (cc_lag), a hold-freeze frame and a rain frame. Every other frame carries the gain the message would have
+    if only those frames had lowered it: g_free, or after such a frame the climb from its gain at the 37a rise cap
+    (mzc_hard_lim, this step's own record; the same rate as the two climb-backs, so after a cut on a hard frame the
+    message climbs exactly as with the switch off) - never below gain_tx, never above g_free. So a raw torque of 60 to
+    MDPS_ZERO_CUT_HARD_NM with no press flag - a road ripple as much as a light hand; the shift's hand test cannot
+    tell them apart - no longer takes the gain to 0 while the panda window takes the shift off the bus (one 0.1 step
+    a frame from 91 km/h): the shift still leaves the bus as fast as the window allows, the gain stays. The bus angle
+    is never touched. Writes nothing the chain reads and nothing of another step (mzc_hard_lim; mzc_hard_lift: it
+    lifted this frame - telemetry only: the Phase 205 record then carries GC_LIFT, a lift after the two post-steps).
+    The Phase 145 clones do not run it. Returns the message gain."""
+    P = CarControllerParams
+    if self.p145_kind is not None:
+      return gain_tx
+    self.mzc_hard_lift = False
+    if gain_tx is None or g_free is None or not active:
+      self.mzc_hard_lim = None
+      return gain_tx
+    hard = bool(grip) or not tqa < P.MDPS_ZERO_CUT_HARD_NM or not s2_ok
+    rain = (bool(self.rain_active) or float(self.rain_w or 0.0) >= P.RAIN_CLIMB_MIN_W
+            or getattr(self, 'rain_lim_rate', None) is not None)
+    g = gain_tx
+    if not (hard or self.cc_lag or rain or bool(getattr(self, 'hcf_on', False))) and g_free > gain_tx + 1e-9:
+      lim = getattr(self, 'mzc_hard_lim', None)
+      t = g_free
+      if lim is not None:
+        t = min(g_free, min(1.0, math.floor((lim + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004))
+      if t > gain_tx + 1e-9:
+        g, self.mzc_hard_lift = t, True   # (the Phase 205 record reads it: GC_LIFT, a lift after the two post-steps)
+    self.mzc_hard_lim = g if g < g_free - 1e-6 else None
+    return g
+
   def _post_cut_up(self) -> float:
     """Phase 184 for the two post-steps after it, the avoidance add's (la_gain_cap, Phase 183) and the pre-turn removal's
     (pto_gain_cap, Phase 182): how much their climb-back after a gain cut may rise this frame - POST_STEP_CUT_RISE on the
@@ -2944,6 +2985,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if k in _P203_PAC:   # Phase 203: the pull-away cut's own state (a clone never runs it)
         continue
       if k in _P207_LOG:   # Phase 207: log only (a clone never writes it)
+        continue
+      if k in _P213_ZCH:   # Phase 213: the hard-frames-only step's own state (a clone never runs it)
         continue
       if k in _P204_HCC:   # Phase 204: the count-form freeze instance (a clone never runs the freeze)
         continue
@@ -5440,6 +5483,14 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if CarControllerParams.POST_STEP_CUT_RISE > 0.0:
       gain_tx = self._post_cut_rise(gain_tx, _cc_gain, bool(ccnc_lka_alt and wire_active and effective_lat_active), fr_grip,
                                     _tqa, _mz_s2 is not None and math.isfinite(_mz_s2) and math.isfinite(steer_angle_safe))
+    # Phase 213 (values.py MDPS_ZERO_CUT_HARD_ONLY): the zero-offset step's gain cut only through hard frames - after
+    # the Phase 184 lift, the same place and the same contract (it reads the chain and writes nothing the chain reads),
+    # so every hard frame (every strict frame) sends the message of the build with the switch off.
+    if CarControllerParams.MDPS_ZERO_CUT_HARD_ONLY:
+      gain_tx = self._zero_cut_hard_only(gain_tx, _cc_gain, bool(ccnc_lka_alt and wire_active and effective_lat_active),
+                                         fr_grip, _tqa,
+                                         _mz_s2 is not None and math.isfinite(_mz_s2)
+                                         and math.isfinite(steer_angle_safe))
     # Phase 183 (values.py LANE_AVOID_RELEASE_OFF_WIRE): the avoidance release's withheld share on the bus angle - after the
     # lift (its record above stays the build's) and before Phase 172's step. A hand takes the add off; where the panda
     # window cannot take it off in that frame, the last step below lowers the gain by the force ratio.
@@ -5517,7 +5568,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         _lg |= GC_CATCHUP
       if self.fr_after:
         _lg |= GC_FR_AFTER
-      if self.pcr_lifted:
+      if self.pcr_lifted or getattr(self, 'mzc_hard_lift', False):   # (Phase 213: its lift is a lift too)
         _lg |= GC_LIFT
       if self.hcf_on:
         _lg |= HB_FREEZE_ON
