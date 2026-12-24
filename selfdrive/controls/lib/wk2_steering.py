@@ -120,21 +120,42 @@ class SteeringReserve:
     self.frames = 0
     self.cooldown = 0
     self.direction = 0
+    self.preview = False
+    self.preview_cooldown = 0
+    self.clear_frames = 0
+    self.severe_frames = 0
 
-  def update(self, active: bool, applied: float, desired: float, actual: float) -> bool:
+  def update(self, active: bool, applied: float, desired: float, actual: float, *, preview_allowed: bool = False) -> bool:
     self.cooldown = max(0, self.cooldown - 1)
     # Positive steering torque corresponds to negative controlsState curvature.
     # Compare response in the requested turn direction. Opposite curvature
     # is not evidence that the car is following the turn. Do not combine
     # unrelated halves of an S turn into one sustained event.
     direction = 1 if desired > 0. else -1
+    shortfall = abs(desired) - direction * actual
     low = (active and all(map(math.isfinite, (applied, desired, actual))) and abs(applied) >= 0.95
-           and applied * desired < 0 and abs(desired) > 1.0 and abs(desired) - direction * actual > 0.2)
+           and applied * desired < 0 and abs(desired) > 1.0 and shortfall > 0.2)
     if self.direction != direction:
-      self.frames = 0
+      self.frames = self.clear_frames = self.severe_frames = 0
+      self.preview = False
     self.direction = direction
     self.frames = self.frames + 1 if low else 0
-    if self.frames == round(0.4 / DT_CTRL) and not self.cooldown:
+
+    # Only fill the quiet interval before the regular warning. A short-lived
+    # preview must never start or extend the regular warning's cooldown.
+    self.preview_cooldown = max(0, self.preview_cooldown - 1)
+    severe = low and abs(applied) >= 0.99 and abs(desired) > 1.5 and shortfall > 0.5
+    self.clear_frames = self.clear_frames + 1 if low and preview_allowed and abs(applied) <= 1. else 0
+    self.severe_frames = self.severe_frames + 1 if severe else 0
+    normal_frames = round(0.4 / DT_CTRL)
+    if not self.clear_frames or self.frames >= normal_frames or self.cooldown:
+      self.preview = False
+    elif (self.frames == round(0.25 / DT_CTRL) and self.clear_frames == self.frames and
+          self.severe_frames >= round(0.15 / DT_CTRL) and not self.preview_cooldown):
+      self.preview = True
+      self.preview_cooldown = round(10. / DT_CTRL)
+
+    if self.frames == normal_frames and not self.cooldown:
       self.cooldown = round(10. / DT_CTRL)
       return True
     return False

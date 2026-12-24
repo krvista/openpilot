@@ -271,3 +271,54 @@ def test_invalid_selected_request_disables_lateral_before_clipping():
       sm.valid['lateralManeuverPlan'] = plan is maneuver
     plan.desiredCurvature = -0.01
     assert valid_steering_target(sm)
+
+
+def test_reserve_preview_preserves_regular_warning_and_cooldown():
+  for sign in (-1, 1):
+    guard = SteeringReserve()
+    regular, preview = [], []
+    for i in range(1100):
+      # A second turn during cooldown cannot start another preview.
+      active = i < 60 or 100 <= i < 150 or i >= 1040
+      if guard.update(active, -sign, sign * 2., sign, preview_allowed=True):
+        regular.append(i)
+      if guard.preview:
+        preview.append(i)
+    assert regular == [39, 1079]
+    assert preview == [*range(24, 39), *range(1064, 1079)]
+
+
+def test_reserve_preview_requires_one_clear_sustained_turn():
+  for break_at, changed in [
+    (0, (True, -1., 2., 1., False)),  # driver input even at the beginning of the window
+    (10, (True, -1.01, 2., 1., True)),  # impossible normalized torque
+    (10, (True, -.98, 2., 1., True)),  # only 14 severe samples remain
+    (10, (True, -1., 1.5, .5, True)),
+    (10, (True, -1., 2., 1.5, True)),
+    (24, (True, -1., 2., 1., False)),
+  ]:
+    guard = SteeringReserve()
+    for i in range(40):
+      active, applied, desired, actual, clear = changed if i == break_at else (True, -1., 2., 1., True)
+      assert guard.update(active, applied, desired, actual, preview_allowed=clear) == (i == 39)
+      assert not guard.preview
+
+  guard = SteeringReserve()
+  for i in range(25):
+    assert not guard.update(True, -1. if i >= 10 else -.96, 2., 1., preview_allowed=True)
+  assert guard.preview
+
+
+def test_reserve_preview_interruptions_never_suppress_normal_warning():
+  for args in [(False, -1., 2., 1., True), (True, -1., 2., float('nan'), True),
+               (True, 1., -2., -1., True), (True, -1., 2., 1., False), (True, -1., 2., 2., True)]:
+    guard = SteeringReserve()
+    for _ in range(25):
+      assert not guard.update(True, -1., 2., 1., preview_allowed=True)
+    assert guard.preview
+    assert not guard.update(*args[:4], preview_allowed=args[4])
+    assert not guard.preview
+    assert not guard.update(False, 0., 0., 0.)
+    for i in range(40):
+      assert guard.update(True, -1., 2., 1., preview_allowed=True) == (i == 39)
+      assert not guard.preview

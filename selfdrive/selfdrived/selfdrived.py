@@ -6,6 +6,7 @@ import threading
 import cereal.messaging as messaging
 
 from cereal import car, log, custom
+from opendbc.car.chrysler.values import STEER_THRESHOLD as CHRYSLER_STEER_THRESHOLD
 from msgq.visionipc import VisionIpcClient, VisionStreamType
 
 
@@ -32,6 +33,7 @@ from openpilot.sunnypilot.selfdrive.car.cruise_helpers import CruiseHelper
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EmptyAlert
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -638,11 +640,21 @@ class SelfdriveD(CruiseHelper):
       applied = self.sm['carOutput'].actuatorsOutput.torque
       desired = self.sm['modelV2'].action.desiredCurvature * CS.vEgo ** 2
       actual = self.sm['controlsState'].curvature * CS.vEgo ** 2
-      if self.steering_reserve.update(active, applied, desired, actual):
+      # Column torque can cross the WK2 threshold before the debounced pressed flag.
+      preview_allowed = (not CS.steeringPressed and abs(CS.steeringTorque) <= CHRYSLER_STEER_THRESHOLD and
+                         not (CS.leftBlinker or CS.rightBlinker or CS.steerFaultTemporary or CS.steerFaultPermanent))
+      if self.steering_reserve.update(active, applied, desired, actual, preview_allowed=preview_allowed):
         alerts.append(wk2_reserve_alert())
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+    # Never enqueue the preview. Every existing alert, including a quiet one,
+    # takes precedence, and the normal alert still gets its full duration.
+    if self.steering_reserve is not None and self.steering_reserve.preview:
+      if self.AM.current_alert is EmptyAlert:
+        self.AM.current_alert = wk2_reserve_alert()
+      else:
+        self.steering_reserve.preview = False  # no brief reappearance after an interruption
 
   def publish_selfdriveState(self, CS):
     # selfdriveState
