@@ -658,6 +658,23 @@ struct CarStateSP @0xb86e6369214c01c8 {
   gainStageLast @29 :UInt8;
   gainStageSent @30 :UInt8;
   gainCauseFlags @31 :UInt16;
+  # i6n Phase 214 (log only: nothing reads them; values.py HAND_CONF_LOG), mirrored by card.py from the previous control
+  # step. handConfidence: a hand confidence with memory x 255 - it rises at once with torque evidence on a strict frame
+  # (EPS press flag, driver_pressed, raw |torque| >= 120 Nm; band 120-220 Nm on the 3-frame low-pass of the raw torque),
+  # falls by 0.01 a frame after a long hand and by 0.12 after a short pulse or once the low-pass has been below 40 Nm for
+  # 12 frames. handShadowGain: min(gainStageSent, 1 - confidence) / 0.004 (0-250), the gain one authority law driven by
+  # the confidence would send - never above gainStageSent and equal to it with no strict frame in the last 100 frames
+  # (a light resting hand is not lowered). handTorqueEma: |the low-pass| / 4 Nm (255 = 1020 Nm or more).
+  # handHoldGain / 0.004: the second shadow, "hold more under a light hand" - gainStageSent on a strict frame; within
+  # 100 frames of one max(gainStageSent, min(level x (1 - confidence), its last value + 0.04)), level = the largest gain
+  # sent in the last 2.5-3 s; then back to gainStageSent by 0.04 a frame (0 on a frame that does not send). Never below
+  # gainStageSent.
+  # 0 in all four = switched off, and old logs. Cost on the wire: none in size - the four bytes lie in spare bytes of
+  # the struct's nine data words (the message stays 88 bytes); what a compressed log pays for four changing bytes.
+  handConfidence @32 :UInt8;
+  handShadowGain @33 :UInt8;
+  handTorqueEma @34 :UInt8;
+  handHoldGain @35 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

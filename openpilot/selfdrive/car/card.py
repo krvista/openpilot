@@ -319,6 +319,12 @@ class Car:
     CS_SP.gainStageOwn, CS_SP.gainStageShift = _gs & 0xFF, (_gs >> 8) & 0xFF
     CS_SP.gainStageLast, CS_SP.gainStageSent = (_gs >> 16) & 0xFF, (_gs >> 24) & 0xFF
     CS_SP.gainCauseFlags = int(_gl[1] or 0) & 0xFFFF
+    # i6n Phase 214 (log only): the hand confidence with memory, the gain its law would send, the torque low-pass behind
+    # it and the gain a light hand would keep (carcontroller _hand_conf_step; 0 with HAND_CONF_LOG off)
+    _hl = getattr(self.CI.CC, 'hand_log', None)
+    _hl = int(_hl[6] or 0) if _hl else 0
+    CS_SP.handConfidence, CS_SP.handShadowGain = _hl & 0xFF, (_hl >> 8) & 0xFF
+    CS_SP.handTorqueEma, CS_SP.handHoldGain = (_hl >> 16) & 0xFF, (_hl >> 24) & 0xFF
     # i6n Phase 145: the clone guard (GF_* bits: bound / pre-138 clone / dry clone / clone failed), telemetry only
     CS_SP.steerGuardFlags = int(getattr(self.CI.CC, 'guard_flags', 0)) & 0xFF
     # i6n Phase 151: the wiper lever position for selfdrived's heavy-rain notice (display only); -1 = not known

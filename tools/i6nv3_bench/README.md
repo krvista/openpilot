@@ -190,12 +190,18 @@ PYTHONPATH=. python3 tools/i6nv3_bench/place_memory_replay.py DRIVE1.npz DRIVE2.
 
 `first_drive_checks.py p206`(Phase 206)은 진입 타이밍 표를 낸다 — 코너 진입에서 핸들이 제때 도는가. v25 열이 있어야 하고, 없는 보관본에는 계획이 기록되지 않았다고만 낸다. 손 없는 코너 진입은 기록된 계획 곡률(`k_plan`, 모델 프레임 사이는 직선으로 이음)의 크기가 2초 동안 1/800 m 아래에 있다가 넘는 곳(30 km/h 이상)이고, 고속 묶음은 1/2000 m·70 km/h 이상이다. 조향이 켜져 송신 중이고, 진입 1.5초 전부터 2초 뒤까지 누름 깃발·60 이상의 토크(5행 최솟값)·깜빡이·차선 변경이 없으며, 곡률이 그 수준의 4/3 까지 이어져야 한다. 속도대 30–50 / 50–70 / 70–90 / 90+ km/h 마다 (1) 계획·요청·버스 각·핸들(STEERING_ANGLE_2, SAS)·차의 곡률(요레이트 ÷ 속도)이 각자의 돌아 들어가는 폭(진입 2–1초 전 수준에서 진입 뒤 4초 안의 자기 꼭대기까지)의 25 / 50 / 75 % 에 닿는 시각의 중앙값, (2) 같은 도로 시각에서 차의 곡률이 계획의 곡률보다 늦는 시간(ms; 중앙값 [사분위] n; + = 차가 늦음, − = 계획보다 먼저 돎) — 요청 시점의 값과 그 0.1 초 앞·뒤의 값으로 세 번 읽는다, (3) 진입 0.5 / 1.0 초 뒤 바깥쪽 치우침(모델 차선, 진입 2–1초 전 대비, cm). 카메라 프레임 나이는 `frame_age_ms` 의 중앙값(5–250 ms 안일 때)을 쓰고 아니면 modeld 가 가정하는 50 ms 를 쓰며 표 머리에 어느 쪽인지 적는다. numpy 만 쓰고 기록 하나에 몇 초다.
 
+route_extract v28(Phase 214)은 손 확신도 그림자의 열 넷을 더한다(carStateSP, 기록만; 필드가 없는 로그와 `HAND_CONF_LOG` 를 끈 빌드는 0): `sp_hand_conf`(handConfidence / 255 — 기억을 가진 손 확신도 0–1; 엄격 프레임의 토크만 올린다), `sp_hand_shadow`(handShadowGain × 0.004 — 확신도 하나로 모는 권한 법칙이 보냈을 이득 = min(보낸 이득, 1 − 확신도); 보낸 이득보다 클 수 없다), `sp_hand_ema`(handTorqueEma × 4 — 원시 토크 3 프레임 저역 통과의 크기, Nm, 1020 에서 멈춤), `sp_hand_hold`(handHoldGain × 0.004 — 둘째 그림자 '가볍게 얹은 손에서는 더 버팀': 엄격 프레임에서는 보낸 이득, 엄격 프레임 뒤 100 프레임 안에서는 보낸 이득 이상, 그 뒤 0.04 씩 보낸 이득으로). `sp_gain_sent` 와 같은 메시지에서 오므로 같은 행끼리 견준다(행 k 는 k − 2 번째 단계 뒤의 상태).
+
+`first_drive_checks.py p214`(Phase 214)는 그 그림자의 표를 낸다. 값은 보관본의 v28 열, 전체 주행의 재생(`replay_cc.py --full`, `--replay`), 또는 필드가 없는 빌드의 보관본이면 같은 법칙을 기록된 토크·누름·이득 단계로 여기서 계산한 것(`hand_conf_law`)에서 온다 — 표 머리에 어느 쪽인지 적힌다. **차의 손 감지(HOD) 값은 이 표에서 행을 고르는 데에만 쓰고, 차의 법칙은 그 값을 읽지 않는다.** (1) 확신도와 손 감지 값: 속도대별 행 수, AUC, 손 있음 / 없음 행 가운데 확신도가 0 보다 큰 몫과 0.5 이상인 몫, 잣대로 '지금 엄격 프레임' 의 같은 몫. (2) 운전자 조작(누름 행과 앞뒤 0.5 초): 0.25 이상의 이득 뒤집힘 수, 누름 사이 행에서 손에 맞서는 이득(행 수와 이득 × |버스 − 핸들|), 첫 엄격 행에서 이득이 반이 되기까지의 행 수 — 보낸 이득과 그림자(뒤집힘과 맞서는 이득은 버팀 이득도). (3) 놓은 뒤: 자리 잡은 이득의 반까지의 행 수(둘 다)와 그림자가 보낸 이득과 다시 같아지기까지. (4) 가볍게 얹은 손(손 있음, 누름 없음, 20 행 평균 토크 60–119): 보낸 이득·그림자·제어기 자체 이득·버팀 이득의 평균 — 최근 100 행에 엄격 행이 없는 행(여기서는 그림자가 **만든 방식대로** 보낸 이득과 같고, 다르면 표가 오류로 멈춘다)과 전체 —, 그리고 오늘 그 행들의 이득을 누르는 것: 속도대별 손 없는 수준, 사슬 단계별 낙폭, 그 행에 선 법칙 표시. (5) 손 없음: 확신도가 0 을 떠난 횟수와 그림자가 보낸 이득보다 0.05 이상 낮은 횟수.
+
 ```sh
 python3 tools/i6nv3_bench/takeover_ledger.py DRIVE1.npz DRIVE2.npz
 python3 tools/i6nv3_bench/lane_opening_scan.py DRIVE1.npz DRIVE2.npz
 python3 tools/i6nv3_bench/lane_opening_scan.py --gates DRIVE1.npz DRIVE2.npz
 python3 tools/i6nv3_bench/first_drive_checks.py p205 NEW.npz --place MORNING.npz 960 --place EVENING.npz 1002
 python3 tools/i6nv3_bench/first_drive_checks.py p206 NEW.npz
+python3 tools/i6nv3_bench/first_drive_checks.py p214 NEW.npz
+python3 tools/i6nv3_bench/first_drive_checks.py p214 OLD.npz --replay REPLAY_OF_OLD.npz
 ```
 
 세 도구가 옛 기록으로 낸 첫 값과 그 한계(장부의 건수는 정의에 달린 값, 차로 열림 316 곳은 영상으로 보지 않음, 직선 정숙 표는 추정 방법에 18–34 % 좌우됨)는 보고서 §230-4 에 있다.

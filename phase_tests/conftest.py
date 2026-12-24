@@ -64,3 +64,12 @@ def _before_phase213(monkeypatch):
   fuzzed drives included). No assertion of a test that asks for this fixture is changed."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "MDPS_ZERO_CUT_HARD_ONLY", False)
+
+
+@pytest.fixture
+def before_phase214(monkeypatch):
+  """Phase 214 (values.py HAND_CONF_LOG, log only) held off for one test: the tests that pin a digest of an earlier
+  build over every attribute of the controller. With the switch on the controller has the attribute hand_log (the hand
+  confidence's registers and record); no message and no other attribute differs (test_phase214.py)."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "HAND_CONF_LOG", False)

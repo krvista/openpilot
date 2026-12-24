@@ -1079,6 +1079,48 @@ class CarControllerParams:
   # stage with no cause bit (road f5, 684.05 s: one frame of -140 Nm with nobody on the wheel). Changes no message.
   # Kill: False = the flags and the controller state of the build before.
   AFTERMATH_CUT_LOG = True
+  # Phase 214 (report 239, log only): a hand confidence with memory and the gain one authority law driven by it would
+  # send, recorded next to the gain really sent (carStateSP.handConfidence / handShadowGain / handTorqueEma /
+  # handHoldGain; carcontroller _hand_conf_step). No message and no other controller state changes. Per 10 ms frame:
+  #   ema += (raw column torque - ema) / HAND_CONF_EMA_FRAMES
+  #   evidence = clip((|ema| - HAND_CONF_LO_NM) / (HAND_CONF_HI_NM - HAND_CONF_LO_NM), 0, 1) on a strict frame (EPS press
+  #              flag, driver_pressed, raw |torque| >= FAST_RETURN_NM), 0 on every other frame: torque below the strict
+  #              threshold never raises the confidence (owner, 12-24: a light resting hand is to hold more, not less)
+  #   memory  += evidence - memory / HAND_CONF_MEM_TAU             (how long a hand has been there)
+  #   decay    = HAND_CONF_DECAY_FAST + (HAND_CONF_DECAY_SLOW - HAND_CONF_DECAY_FAST) x min(1, memory / HAND_CONF_MEM_FULL),
+  #              and HAND_CONF_DECAY_FAST once |ema| has been below HAND_CONF_QUIET_NM for HAND_CONF_QUIET_FRAMES frames
+  #   confidence = max(evidence, confidence - decay)               (up at once; down slowly after a long hand, fast
+  #                                                                 after a short pulse)
+  #   shadow gain = min(the gain sent, 1 - confidence)             (never above the gain sent: rule 1 holds by itself)
+  # The confidence is 0, and the shadow gain is the gain sent, on every frame with no strict frame in the last
+  # 1 / HAND_CONF_DECAY_SLOW = 100 frames.
+  # handHoldGain, the second shadow ("hold more under a light hand"). What holds the gain of a light resting hand
+  # (60-119 Nm, no press) down today is not a law acting on that torque: 96 % of those rows stand within a second of
+  # a strict frame, and the gain is on its climb back from that frame's cut (report 239). So: on a strict frame the gain
+  # sent (rule 1 holds by itself); on a sending frame within HAND_CONF_HOLD_AFTER_FRAMES of one,
+  # max(gain sent, min(level x (1 - confidence), last hold gain + HAND_CONF_HOLD_RISE)), level = the largest gain sent
+  # in the last HAND_CONF_HOLD_BLOCKS blocks of HAND_CONF_HOLD_BLOCK_FRAMES frames (2.5-3 s; the car's own recent
+  # level); after that back to the gain sent by HAND_CONF_HOLD_RISE a frame (0 and a fresh level on a frame that does
+  # not send). After a strict
+  # frame the gain comes back at once toward the recent level unless the confidence says a firm hand was just there.
+  # What it costs (gain against the hand between strict frames, reversals) is read in the same table.
+  # Constants from the offline study (six drives through replay_cc.py; the band moved from 100-200 to 120-220 Nm and
+  # the evidence tied to strict frames for the owner's decision).
+  # Kill: False = no state (the controller has no hand_log), the four fields read 0.
+  HAND_CONF_LOG = True
+  HAND_CONF_EMA_FRAMES = 3.0           # low-pass of the raw torque (a third of the new sample a frame)
+  HAND_CONF_LO_NM = 120.0              # the band's start = the strict threshold (FAST_RETURN_NM)
+  HAND_CONF_HI_NM = 220.0              # full confidence
+  HAND_CONF_DECAY_FAST = 0.12          # per frame after a short pulse (9 frames from 1 to 0)
+  HAND_CONF_DECAY_SLOW = 0.01          # per frame after a long hand (1 s from 1 to 0)
+  HAND_CONF_MEM_TAU = 100.0            # frames: the memory's leak
+  HAND_CONF_MEM_FULL = 30.0            # memory at which the decay is the slow one (0.3 s of full evidence)
+  HAND_CONF_QUIET_NM = 40.0            # |ema| below it ...
+  HAND_CONF_QUIET_FRAMES = 12          # ... for this many frames: the fast decay whatever the memory
+  HAND_CONF_HOLD_BLOCK_FRAMES = 50     # handHoldGain: the level is the largest gain sent over ...
+  HAND_CONF_HOLD_BLOCKS = 6            # ... this many blocks of that many frames (the current one included)
+  HAND_CONF_HOLD_RISE = 0.04           # ... and it rises by this much a frame at most
+  HAND_CONF_HOLD_AFTER_FRAMES = 100    # ... on the frames within this many of a strict frame (the confidence's memory)
   # Phase 201 (reports 224 / 226): the avoidance add (Phase 183 / 189: the lane share on the bus) leads the wheel by no
   # more than a hand frame can take back. On a hand frame (every strict frame) the two angle steps bring the angle sent
   # into the range between the build's angle and the wheel at once, inside the panda window from the angle sent last (the

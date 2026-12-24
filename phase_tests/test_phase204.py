@@ -499,6 +499,7 @@ def _state_diff(a, b, path=""):
   return out
 
 
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 @pytest.mark.parametrize("seed", [0, 5])
 def test_every_other_state_is_the_one_of_the_switch_off(seed):
   """two controllers side by side on the same inputs, one with the switch off: after every frame all of the controller's

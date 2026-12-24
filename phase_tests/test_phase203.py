@@ -1400,6 +1400,7 @@ def _sum(rows):
   return tot
 
 
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 @pytest.mark.parametrize("v_kph", [30.0, 50.0, 80.0, 110.0])
 def test_drives_with_hands_the_gain_is_only_lowered_and_everything_else_is_the_same(rec, v_kph):
   tot = _sum(_pair(seed, 3000, v_kph) for seed in (2031, 2032))
@@ -1438,6 +1439,7 @@ def whole_share():
   P.POST_STEP_BEYOND_LIMIT, P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = saved
 
 
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 def test_drives_with_the_share_whole_on_the_bus(rec, whole_share):
   tot = _sum(_pair(seed, 3000, v) for seed, v in ((2081, 40.0), (2082, 60.0)))
   # armed frames with the angle sent a degree or more beyond the wheel (the request across it, or anchored) and the chain's
@@ -1445,6 +1447,7 @@ def test_drives_with_the_share_whole_on_the_bus(rec, whole_share):
   assert tot["alone"] > 5 and tot["cut"] > 50
 
 
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 def test_drives_with_hands_in_rain_and_without_steering_angle_2(rec):
   tot = _sum(_pair(seed, 3000, v, rain=True) for seed, v in ((2051, 60.0), (2052, 100.0)))
   # rain from the first frame on: armed frames of the two tests with a hand were there, and not one frame of the two
@@ -1650,6 +1653,7 @@ def _slow_reversal(v_kph, period, n_rev=120):
   return rows
 
 
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 def test_a_slow_reversal_with_a_hand_frame_now_and_then_gets_a_bounded_ripple_not_the_chains_gain_and_0_again(rec):
   # 120 km/h, a hand frame every 23 frames: past the 20 frames of the bridge the angle sent still stands 2 - 5 deg beyond
   # the wheel, away from the request, and the chain's gain is 0.38 - 0.52. In one frame that would be 0.8 and 2.4 gain x

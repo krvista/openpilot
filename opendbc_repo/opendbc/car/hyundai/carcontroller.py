@@ -241,6 +241,9 @@ _P207_LOG = frozenset(('acr_low',))
 # Phase 213: the hard-frames-only step's own state (values.py MDPS_ZERO_CUT_HARD_ONLY; after the Phase 184 lift, a clone
 # never runs it). Not in __init__: only the step writes them, so with the kill the controller has none.
 _P213_ZCH = frozenset(('mzc_hard_lim', 'mzc_hard_lift'))
+# Phase 214 (log only, values.py HAND_CONF_LOG): the hand confidence's own registers and its packed record (nothing reads
+# them, a clone never writes them). Not in __init__: the control step sets it, so with the kill the controller has none.
+_P214_LOG = frozenset(('hand_log',))
 # Phase 203: the pull-away cut's own state (values.py PULL_AWAY_CUT; the last step on the message gain, nothing reads it,
 # a clone never runs it). Not in __init__: the step sets it on its first frame, so with the kill the controller has none.
 _P203_PAC = frozenset(('pac_age', 'pac_hand', 'pac_cap', 'pac_cut'))
@@ -665,6 +668,58 @@ def _after_cap_step(gain_tx, cap, open_, strict_hand):
       cap = None if not open_ else cap
     gain_tx = min(gain_tx, cap) if cap is not None else gain_tx
   return gain_tx, cap
+
+
+def _hand_conf_step(st, tq, strict, gain_sent, sending):
+  """Phase 214 (log only, values.py HAND_CONF_LOG): one frame of the hand confidence with memory and of the two gains a
+  law driven by it would send. st = [torque low-pass, confidence, memory, quiet frames, hold gain, frame count, record,
+  frames since a strict frame, HAND_CONF_HOLD_BLOCKS block maxima of the gain sent] (changed in place); tq = raw column
+  torque; strict = EPS press flag, driver_pressed or raw |torque| >= FAST_RETURN_NM; gain_sent = the gain in the
+  message; sending = the message is active. The record (one int, read by card.py): confidence x 255, the shadow gain /
+  0.004, |low-pass| / 4 Nm (255 = 1020 Nm or more), the hold gain / 0.004 - one byte each from the lowest.
+  Shadow gain = min(gain sent, 1 - confidence): never above the gain sent, and equal to it whenever the confidence is
+  0, i.e. with no strict frame in the last 1 / HAND_CONF_DECAY_SLOW frames.
+  Hold gain = the gain sent on a strict frame; within HAND_CONF_HOLD_AFTER_FRAMES of one max(gain sent, min(level x
+  (1 - confidence), last hold gain + HAND_CONF_HOLD_RISE)) with level = the largest gain sent in the last blocks; after
+  that back to the gain sent by HAND_CONF_HOLD_RISE a frame (0 on a frame that does not send).
+  Reads no controller state, sends nothing."""
+  P = CarControllerParams
+  ema = st[0] + (tq - st[0]) / P.HAND_CONF_EMA_FRAMES
+  if -1e-9 < ema < 1e-9:
+    ema = 0.0            # (no tail of tiny floats: a long quiet time leaves exactly the fresh state)
+  m = abs(ema)
+  ev = min(max((m - P.HAND_CONF_LO_NM) / (P.HAND_CONF_HI_NM - P.HAND_CONF_LO_NM), 0.0), 1.0) if strict else 0.0
+  mem = st[2] + ev - st[2] / P.HAND_CONF_MEM_TAU
+  if mem < 1e-9:
+    mem = 0.0
+  quiet = min(st[3] + 1, int(P.HAND_CONF_QUIET_FRAMES)) if m < P.HAND_CONF_QUIET_NM else 0
+  dec = P.HAND_CONF_DECAY_FAST + (P.HAND_CONF_DECAY_SLOW - P.HAND_CONF_DECAY_FAST) * min(1.0, mem / P.HAND_CONF_MEM_FULL)
+  if quiet >= P.HAND_CONF_QUIET_FRAMES:
+    dec = P.HAND_CONF_DECAY_FAST
+  conf = max(ev, st[1] - dec)
+  sent = gain_sent if (sending and gain_sent is not None and gain_sent == gain_sent) else 0.0
+  sent = max(0, min(int(math.floor(sent / 0.004 + 0.5)), 250)) * 0.004   # (on the grid of the Phase 205 stage byte)
+  shadow = min(sent, 1.0 - conf)
+  nb = int(P.HAND_CONF_HOLD_BLOCKS)
+  since = 0 if strict else min(st[7] + 1, int(P.HAND_CONF_HOLD_AFTER_FRAMES) + 1)
+  if not sending:
+    hold, cnt = 0.0, 0
+    st[8:] = [0.0] * nb
+  else:
+    cnt = st[5] + 1 if st[5] + 1 < nb * P.HAND_CONF_HOLD_BLOCK_FRAMES else 0
+    i = 8 + cnt // P.HAND_CONF_HOLD_BLOCK_FRAMES
+    st[i] = sent if cnt % P.HAND_CONF_HOLD_BLOCK_FRAMES == 0 else max(st[i], sent)
+    if since == 0:
+      hold = sent
+    elif since <= P.HAND_CONF_HOLD_AFTER_FRAMES:
+      hold = max(sent, min(max(st[8:]) * (1.0 - conf), st[4] + P.HAND_CONF_HOLD_RISE))
+    else:
+      hold = max(sent, st[4] - P.HAND_CONF_HOLD_RISE)
+  st[0], st[1], st[2], st[3], st[4], st[5], st[7] = ema, conf, mem, quiet, hold, cnt, since
+  st[6] = (max(0, min(int(math.floor(conf * 255.0 + 0.5)), 255))
+           | max(0, min(int(math.floor(shadow / 0.004 + 0.5)), 250)) << 8
+           | max(0, min(int(math.floor(m / 4.0 + 0.5)), 255)) << 16
+           | max(0, min(int(math.floor(hold / 0.004 + 0.5)), 250)) << 24)
 
 
 def process_hud_alert(enabled, fingerprint, hud_control):
@@ -2987,6 +3042,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if k in _P207_LOG:   # Phase 207: log only (a clone never writes it)
         continue
       if k in _P213_ZCH:   # Phase 213: the hard-frames-only step's own state (a clone never runs it)
+        continue
+      if k in _P214_LOG:   # Phase 214: log only (a clone never writes it)
         continue
       if k in _P204_HCC:   # Phase 204: the count-form freeze instance (a clone never runs the freeze)
         continue
@@ -5576,6 +5633,16 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         _lg |= GC_ENVELOPE
       if self.hcc_bound:
         _lg |= GC_HOLD_COUNTS
+      # Phase 214 (log only, values.py HAND_CONF_LOG; card.py -> carStateSP.handConfidence / handShadowGain / handTorqueEma
+      # / handHoldGain): the hand confidence with memory and the two gains its law would send, next to the gain sent
+      # (_lg_sent).
+      # Nothing reads hand_log and no message changes. Kill: False (the attribute is never set).
+      if CarControllerParams.HAND_CONF_LOG:
+        if getattr(self, 'hand_log', None) is None:
+          self.hand_log = ([0.0, 0.0, 0.0, 0, 0.0, 0, 0, int(CarControllerParams.HAND_CONF_HOLD_AFTER_FRAMES) + 1]
+                           + [0.0] * int(CarControllerParams.HAND_CONF_HOLD_BLOCKS))
+        _hand_conf_step(self.hand_log, steer_torque_safe, _hand_any, _lg_sent,
+                        bool(lkas_alt_cam_msg is not None and wire_active and not self.txl_passive))
       self.gain_log[1] = _lg
     if self.p145_kind is not None and ccnc_lka_alt:
       # Phase 145 clone: its messages are discarded (_p145_run), only its state is read, so it does not pack LKAS_ALT.

@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -203,6 +203,15 @@ Saved (carState-rate grid, T relative to the first log message):
       placeInterventions (the hand went to the left / right), pm_bias = placeBias x 0.02 (m, + = to the left),
       pm_conf = placeConfidence without its bit 7 (0-100). Held like cc_avoid_wh. tools/i6nv3_bench/place_memory_replay.py runs the same
       memory over archives.
+  v28 (Phase 214): the hand confidence's shadow (log-only fields of carStateSP; 0 in logs without them and with the
+    switch HAND_CONF_LOG off).
+    sp_hand_conf = handConfidence / 255 (0-1: a hand confidence with memory, raised only by torque on strict frames),
+      sp_hand_shadow = handShadowGain x 0.004 (min(sp_gain_sent, 1 - confidence): the gain one authority law driven by
+      the confidence would send; never above sp_gain_sent), sp_hand_ema = handTorqueEma x 4 (|3-frame low-pass of the
+      raw torque|, Nm, 1020 = that or more), sp_hand_hold = handHoldGain x 0.004 (the second shadow, a light
+      hand keeps the recent level: sp_gain_sent on a strict frame, at least sp_gain_sent in the 100 frames after one, then back to it). As sp_gain_sent, row k holds the
+      controller's state after the step of row k - 2, so the four are compared with sp_gain_sent / sp_gain_own on the
+      same row. The table: first_drive_checks.py p214.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -216,7 +225,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 27
+VERSION = 28
 LOG_DIR = "/home/user/drivelog/drivelog"
 NO_CAR_SAFETY = ("silent", "noOutput")   # pandas in these modes say nothing about the car (as the MADS mismatch check)
 
@@ -417,6 +426,13 @@ def plan_fields(x):
           int(getattr(x, "planActionTimeMs", 0)))
 
 
+def hand_fields(x):
+  """v28: carStateSP (handConfidence as 0-1, handShadowGain and handHoldGain as gains, handTorqueEma in Nm); a field the
+  schema or the log lacks reads 0."""
+  return (int(getattr(x, "handConfidence", 0)) / 255.0, 0.004 * int(getattr(x, "handShadowGain", 0)),
+          4.0 * int(getattr(x, "handTorqueEma", 0)), 0.004 * int(getattr(x, "handHoldGain", 0)))
+
+
 def gain_fields(x):
   """v24: carStateSP (gainStageOwn / Shift / Last / Sent as gains, gainCauseFlags); a field the schema or the log lacks
   reads 0."""
@@ -505,7 +521,7 @@ class Extractor:
                       getattr(m.carStateSP, "steerGuardFlags", 0), getattr(m.carStateSP, "handFlags", 0),   # v19
                       getattr(m.carStateSP, "laneShareBusDeg", 0.0), getattr(m.carStateSP, "preturnOffBusDeg", 0.0),
                       getattr(m.carStateSP, "laneShareBusFlags", 0),   # v23
-                      *gain_fields(m.carStateSP)))   # v24
+                      *gain_fields(m.carStateSP), *hand_fields(m.carStateSP)))   # v24, v28
     elif w == "carControlSP":
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
                         *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),   # v18, v20, v23
@@ -850,6 +866,9 @@ class Extractor:
       cc_lat_cap=res(self.ccsp, 11, kind="since") > 0.5, cc_lane_open=res(self.ccsp, 12, kind="since").astype(np.int64),
       cc_pitch_d1s=res(self.ccsp, 13, kind="since"),
       cc_share_weak=res(self.ccsp, 14, kind="since"),   # v26
+      # v28
+      sp_hand_conf=res(sp, 25, kind="since"), sp_hand_shadow=res(sp, 26, kind="since"), sp_hand_ema=res(sp, 27, kind="since"),
+      sp_hand_hold=res(sp, 28, kind="since"),
       # v27
       pm_id=res(self.ccsp, 15, kind="since").astype(np.int64), pm_flags=res(self.ccsp, 16, kind="since").astype(np.int64),
       pm_passes=res(self.ccsp, 17, kind="since").astype(np.int64), pm_iv_l=res(self.ccsp, 18, kind="since").astype(np.int64),

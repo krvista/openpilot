@@ -132,6 +132,7 @@ def test_constants():
   assert (P.POST_STEP_CUT_RISE, P.POST_STEP_CUT_QUIET_FRAMES) == (1.0, 3)
 
 
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: the digest covers every attribute of the controller; its log adds hand_log)
 def test_kill_is_the_build_before():
   assert _trace(**KILL) == BASE_DIGEST
   assert _trace(MDPS_ZERO_CUT_HARD_ONLY=P.MDPS_ZERO_CUT_HARD_ONLY) != BASE_DIGEST   # as shipped: the step acts

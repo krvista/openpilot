@@ -768,6 +768,7 @@ def test_the_lead_shrinks_with_the_window_and_comes_back_one_step_after_the_fram
 
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the set of attributes is that build's; the step adds two)
 @pytest.mark.usefixtures("_before_phase203")
+@pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log attribute hand_log held off)
 @pytest.mark.usefixtures("before_phase207")   # (Phase 207, later: its log bit in mdps_zero_flags and the attribute behind it held off)
 def test_the_state_after_a_passive_frame_a_rejected_echo_and_with_no_governor(limit):
   A = _lead(_d(60.0))

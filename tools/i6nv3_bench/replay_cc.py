@@ -16,7 +16,8 @@ steps, cut = one of these two steps holds the message gain down, lift = the Phas
 the LSB_* bits, why the avoidance add on the bus is not the one requested; Phase 205: gst = the message gain at four
 places of the chain, one byte each from the lowest (entering the post-steps, after the zero-offset and catch-up steps,
 entering the two last steps, sent; gain / 0.004), gwy = the GC_* / HB_* bits, as card.py copies them to carStateSP;
-gain_stages() splits gst). The summary
+gain_stages() splits gst; Phase 214: hlg = the hand confidence's record, one byte each from the lowest - confidence x 255,
+the shadow gain / 0.004, |torque low-pass| / 4, the hold gain / 0.004 -, as card.py copies it; hand_stages() splits it). The summary
 also gives the mean |bus angle - logged wire| per 60 s segment on frames active in both: how close the replay is to what
 the car sent (not a pass / fail number: the tree replayed is not the build that drove). Phase 178: with an archive of
 route_extract v19 the reference is the 0x110 each step really sent (tx_step_angle / tx_step_gain / tx_step_active), not the
@@ -112,6 +113,12 @@ def gain_stages(gst):
   """Phase 205: the four gains (own, shift, last, sent) of a gst array, each as a float array of its shape."""
   g = np.asarray(gst, np.uint32)
   return tuple(((g >> (8 * i)) & 0xFF) * 0.004 for i in range(4))
+
+
+def hand_stages(hlg):
+  """Phase 214: (confidence 0-1, shadow gain, |torque low-pass| in Nm, hold gain) of an hlg array, float arrays of its shape."""
+  h = np.asarray(hlg, np.uint32)
+  return (h & 0xFF) / 255.0, ((h >> 8) & 0xFF) * 0.004, ((h >> 16) & 0xFF) * 4.0, ((h >> 24) & 0xFF) * 0.004
 
 
 def state_hash(cc):
@@ -357,7 +364,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
          ("tx", np.float32), ("rw", np.float32), ("sf", np.int64), ("gf", np.int16), ("hf", np.int8), ("gw", np.int16),
          ("lpr", np.int16), ("lpi", np.int8), ("dp", np.int8), ("ff", np.int8), ("hon", np.int8), ("mk", np.int16),
          ("mf", np.int16), ("la", np.int16), ("pt", np.int16), ("cut", np.int8), ("lift", np.int8), ("lw", np.int16),
-         ("gst", np.uint32), ("gwy", np.uint16))}
+         ("gst", np.uint32), ("gwy", np.uint16), ("hlg", np.uint32))}
   led = [new_ledger() for _ in cfgs]
   werr = [{} for _ in cfgs]   # per 60 s segment of the drive: [sum |bus angle - logged wire|, frames], both active
   wex = np.zeros((m, 3), np.int64)   # frames (both active) with the bus angle / the gain on the logged step
@@ -420,6 +427,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
             A["lift"][i, j] = getattr(cc, "pcr_lifted", False)
             A["lw"][i, j] = getattr(cc, "la_why", 0)   # Phase 198 (log only; 0 in a tree without it)
             A["gst"][i, j], A["gwy"][i, j] = getattr(cc, "gain_log", (0, 0))   # Phase 205 (log only; 0 in a tree without it)
+            A["hlg"][i, j] = (getattr(cc, "hand_log", None) or (0,) * 7)[6]   # Phase 214 (log only; 0 in a tree without it or with its kill)
           if act and logged_wire is not None and logged_act[k] == 2:
             w = werr[i].setdefault(int(T[k] // 60), [0.0, 0])
             w[0] += abs(bus - float(logged_wire[k])); w[1] += 1

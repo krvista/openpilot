@@ -112,6 +112,25 @@ car-side steps) and the Phase 205 tables. Post-drive only, on route_extract arch
         turn, inner margin by both systems, press, torque, lowest gain, largest request - SAS, pitch change). The place
         exists only in the archives given at run time.
       The hands-on label (hod) is printed in columns and read by no selection.
+  p214 <archives> [--replay REPLAY.npz ...]
+      Phase 214 (log only): the hand confidence with memory (carStateSP.handConfidence) and the gain one authority law
+      driven by it would send (handShadowGain = min(gain sent, 1 - confidence)) against the gain sent. The rows come
+      from the v28 columns of the archive, from a replay of the whole drive (replay_cc.py --full, a tree with Phase 214)
+      or, for an archive of a build without the fields, from the same law computed here on the logged torque, press
+      marks and gain stages (hand_conf_law; the head line says which). The hands-on label (hod) selects rows in this
+      table only - the car's law never reads it.
+      1 the confidence against the label by speed: rows, AUC, the share of label-on / label-off rows with a confidence
+        above 0 and at 0.5 or more, and of strict rows (EPS flag, driver_pressed, raw torque 120 or more) as the yardstick;
+      2 driver manoeuvres (press rows and the half second around them): gain reversals of 0.25 or more, the gain against
+        the hand on the rows between the presses (rows and gain x |bus - wheel|) - sent, shadow and hold -, rows from
+        the first strict row to half the gain - sent and shadow;
+      3 after a let-go: rows to half the settled gain, sent and shadow, and until the shadow is the gain sent again;
+      4 a light resting hand (label on, no press, 20-row mean torque 60-119): mean gain sent, shadow, the controller's
+        own gain and the hold gain (handHoldGain), for the rows with no strict row in the last 100 - there the shadow
+        is the gain sent by construction, and the table stops with an error if it is not - and for all of them; then
+        what holds the gain of these rows down today, by speed: the hands-off level of the band, the fall per stage of
+        the chain and the laws marked on those rows;
+      5 hands off: how often the confidence leaves 0 and the shadow stands 0.05 or more under the gain sent.
   p206 <archives>
       Phase 206: entry timing - does the wheel turn on time at a corner entry? Needs the v25 columns (the plan's
       curvature around the action time, logged by modeld from Phase 206 on); an older archive prints that the plan is
@@ -2556,6 +2575,305 @@ P205_COLS = ('T', 'v', 'tq_s', 'pressed', 'hand_flags', 'lat', 'lb', 'rb', 'lcs'
              'sp_gain_own', 'sp_gain_shift', 'sp_gain_last', 'sp_gain_sent', 'sp_gain_why', 'cc_pitch_d1s')
 
 
+# Phase 214 (log only): the hand confidence with memory and its shadow gain. The constants of the car's law (values.py
+# HAND_CONF_*; phase_tests/test_phase214.py holds the two equal): low-pass frames, band, the two decays, the memory's leak
+# and full level, the quiet level and frames, the hold gain's block length, block count, rise and frames after a strict frame.
+HAND_CONF = dict(ema=3.0, lo=120.0, hi=220.0, fast=0.12, slow=0.01, tau=100.0, full=30.0, quiet_nm=40.0, quiet=12, block=50, blocks=6, rise=0.04, after=100)
+P214_STRICT_NM = 120.0                      # raw |torque| of a strict frame (values.py FAST_RETURN_NM)
+P214_BANDS = ((0.0, 30.0), (30.0, 60.0), (60.0, 90.0), (90.0, 999.0))   # km/h
+P214_LIGHT_NM = (60.0, 120.0)               # a light hand: the 20-row mean |torque| in this band, no press
+P214_MEMORY = 100                           # rows after a strict frame in which the confidence can be above 0 (1 / slow)
+P214_REV, P214_TEETH = 0.25, 0.05           # a gain reversal's swing; 'gain against the hand' above this
+P214_COLS = P205_COLS + ('sp_hand_conf', 'sp_hand_shadow', 'sp_hand_ema', 'sp_hand_hold')
+
+
+def hand_conf_law(tq, strict, sent, sending, K=None):
+  """The car's law (carcontroller _hand_conf_step) over arrays, one row = one control step: raw torque, the strict
+  mark (EPS press flag, driver_pressed, raw |torque| >= 120), the gain sent and whether the message is active. Returns
+  the four bytes the car logs: confidence x 255, shadow gain / 0.004, |low-pass| / 4, hold gain / 0.004."""
+  K = K or HAND_CONF
+  n = len(tq)
+  out = np.zeros((4, n), np.uint8)
+  ema, conf, mem, quiet, hold, cnt, since = 0.0, 0.0, 0.0, 0, 0.0, 0, K['after'] + 1
+  blk = [0.0] * K['blocks']
+  for i in range(n):
+    ema = ema + (float(tq[i]) - ema) / K['ema']
+    if -1e-9 < ema < 1e-9:
+      ema = 0.0
+    m = abs(ema)
+    ev = min(max((m - K['lo']) / (K['hi'] - K['lo']), 0.0), 1.0) if strict[i] else 0.0
+    mem = mem + ev - mem / K['tau']
+    if mem < 1e-9:
+      mem = 0.0
+    quiet = min(quiet + 1, K['quiet']) if m < K['quiet_nm'] else 0
+    dec = K['fast'] + (K['slow'] - K['fast']) * min(1.0, mem / K['full'])
+    if quiet >= K['quiet']:
+      dec = K['fast']
+    conf = max(ev, conf - dec)
+    s = float(sent[i]) if sending[i] else 0.0
+    s = s if s == s else 0.0
+    s = max(0, min(int(math.floor(s / 0.004 + 0.5)), 250)) * 0.004
+    since = 0 if strict[i] else min(since + 1, K['after'] + 1)
+    if not sending[i]:
+      hold, cnt, blk = 0.0, 0, [0.0] * K['blocks']
+    else:
+      cnt = cnt + 1 if cnt + 1 < K['blocks'] * K['block'] else 0
+      j = cnt // K['block']
+      blk[j] = s if cnt % K['block'] == 0 else max(blk[j], s)
+      if since == 0:
+        hold = s
+      elif since <= K['after']:
+        hold = max(s, min(max(blk) * (1.0 - conf), hold + K['rise']))
+      else:
+        hold = max(s, hold - K['rise'])
+    out[0, i] = max(0, min(int(math.floor(conf * 255.0 + 0.5)), 255))
+    out[1, i] = max(0, min(int(math.floor(min(s, 1.0 - conf) / 0.004 + 0.5)), 250))
+    out[2, i] = max(0, min(int(math.floor(m / 4.0 + 0.5)), 255))
+    out[3, i] = max(0, min(int(math.floor(hold / 0.004 + 0.5)), 250))
+  return out
+
+
+def _gain_reversals(g, amp=P214_REV):
+  """Direction reversals of a gain trace with a swing of amp or more (zig-zag count)."""
+  n, ext, d = 0, float(g[0]), 0
+  for x in g[1:]:
+    x = float(x)
+    if d == 0:
+      if x - ext >= amp:
+        d, ext = 1, x
+      elif ext - x >= amp:
+        d, ext = -1, x
+    elif d == 1:
+      if x > ext:
+        ext = x
+      elif ext - x >= amp:
+        d, ext, n = -1, x, n + 1
+    else:
+      if x < ext:
+        ext = x
+      elif x - ext >= amp:
+        d, ext, n = 1, x, n + 1
+  return n
+
+
+def _auc(score, label):
+  """Area under the ROC curve of score against a boolean label (ties share their rank); nan without both classes."""
+  label = np.asarray(label, bool)
+  n1, n0 = int(label.sum()), int((~label).sum())
+  if not n1 or not n0:
+    return float('nan')
+  _, inv, cnt = np.unique(score, return_inverse=True, return_counts=True)
+  rank = (np.cumsum(cnt) - (cnt - 1) / 2.0)[inv]
+  return float((rank[label].sum() - n1 * (n1 + 1) / 2.0) / (n1 * n0))
+
+
+def _trail(m, k):
+  """m now or on one of the k rows before."""
+  return np.convolve(np.asarray(m, float), np.r_[np.zeros(k), np.ones(k + 1)], 'same') > 0
+
+
+def _box(m, k):
+  return np.convolve(np.asarray(m, float), np.ones(2 * k + 1), 'same') >= 2 * k + 1
+
+
+def _ma(x, k):
+  return np.convolve(x, np.ones(k) / k, 'same')
+
+
+def p214_signals(d, res=None):
+  """The rows of the p214 table. With a replay (replay_cc.py --full of the whole drive, its first configuration) the
+  car's own record of every step; else the logged v28 columns on the rows of their steps; else (an archive of a build
+  without them) the same law computed here from the logged torque, press marks and gain stages. src says which."""
+  P = _p205(d)
+  n, tq, eps = P['n'], P['tq'], P['eps']
+  why = _lagged(d, 'sp_gain_why')
+  if res is not None:
+    rc = _replay_cc()
+    if len(res['idx']) != n or 'hlg' not in res:
+      raise SystemExit('p214: the replay must cover the whole drive and come from a tree with Phase 214 (--full)')
+    act, dp, bus = np.asarray(res['act'][0]) > 0, np.asarray(res['dp'][0]) > 0, np.asarray(res['sw'][0], float)
+    own, shift, last, sent = (np.where(act | (k < 3), g, 0.0) for k, g in enumerate(rc.gain_stages(res['gst'][0])))
+    hb = np.asarray(res['hlg'][0], np.uint32)
+    hb = np.stack([hb & 0xFF, (hb >> 8) & 0xFF, (hb >> 16) & 0xFF, (hb >> 24) & 0xFF]).astype(np.uint8)
+    why, src = np.asarray(res['gwy'][0], np.int64), 'replay'
+    press = eps | dp
+  else:
+    act, bus, press = P['act'], P['bus'], P['press']
+    own, shift, last, sent = (_lagged_f(d, c) for _, c, _ in GAIN_STAGES)
+    if not (sent > 0).any():
+      sent = np.where(act, np.nan_to_num(P['gain']), 0.0)
+      own = shift = last = sent
+    hb = np.stack([np.rint(_lagged_f(d, 'sp_hand_conf') * 255.0), np.rint(_lagged_f(d, 'sp_hand_shadow') / 0.004),
+                   np.rint(_lagged_f(d, 'sp_hand_ema') / 4.0), np.rint(_lagged_f(d, 'sp_hand_hold') / 0.004)]).astype(np.uint8)
+    src = 'logged'
+    if not hb.any():
+      hb, src = hand_conf_law(tq, press | (np.abs(tq) >= P214_STRICT_NM), sent, act), 'computed'
+  strict = press | (np.abs(tq) >= P214_STRICT_NM)
+  sb = np.clip(np.floor(np.nan_to_num(sent) / 0.004 + 0.5), 0, 250).astype(np.uint8)
+  return dict(P, src=src, act=act, bus=bus, press=press, strict=strict, own=own, shift=shift, last=last, sent=sent, sent_b=sb,
+              why=why, conf=hb[0] / 255.0, conf_b=hb[0], shadow=hb[1] * 0.004, shadow_b=hb[1], ema=hb[2] * 4.0,
+              hold=hb[3] * 0.004, hold_b=hb[3])
+
+
+def _q(x, q):
+  return float(np.percentile(x, q)) if len(x) else float('nan')
+
+
+def p214_drive(d, res=None):
+  """The Phase 214 table of one drive (see the module text). The hands-on label (hod) is read here only: it selects
+  the rows of the offline table, the car's law never sees it. Raises AssertionError where the shadow gain of a light
+  resting hand with no strict frame in the memory differs from the gain sent, or where it is above the gain sent."""
+  S = p214_signals(d, res)
+  n, v, tq, act, press, strict = S['n'], S['v'], np.abs(S['tq']), S['act'], S['press'], S['strict']
+  sent, shadow, conf, hod = S['sent_b'] * 0.004, S['shadow'], S['conf'], S['hod']
+  lat, busy = S['lat'], S['busy']
+  F = np.abs(np.nan_to_num(S['bus'] - S['sas']))
+  out = dict(src=S['src'], rows=n, active_h=float(act.sum()) / 360000.0, has_hod=bool(S['has_hod']))
+  if int((S['shadow_b'] > S['sent_b']).sum()):
+    raise AssertionError('p214: the shadow gain is above the gain sent on %d rows' % int((S['shadow_b'] > S['sent_b']).sum()))
+  # 1 the confidence against the label, by speed
+  roc = []
+  for lo, hi in P214_BANDS:
+    m = act & lat & (hod >= 0) & (v >= lo) & (v < hi)
+    on = hod[m] > 0
+    c, st = conf[m], strict[m]
+    roc.append(dict(band=(lo, hi), on=int(on.sum()), off=int((~on).sum()), auc=_auc(S['conf_b'][m], on),
+                    tpr0=float((c[on] > 0).mean()) if on.any() else float('nan'), fpr0=float((c[~on] > 0).mean()) if (~on).any() else float('nan'),
+                    tpr5=float((c[on] >= 0.5).mean()) if on.any() else float('nan'), fpr5=float((c[~on] >= 0.5).mean()) if (~on).any() else float('nan'),
+                    tprs=float(st[on].mean()) if on.any() else float('nan'), fprs=float(st[~on].mean()) if (~on).any() else float('nan')))
+  out['roc'] = roc
+  # 2 driver manoeuvres: press rows and the half second around them
+  man = dict(n=0, rev=[0, 0, 0], teeth=[0, 0, 0], force=[0.0, 0.0, 0.0], half=[[], []])
+  for a, b in _runs(np.convolve(press, np.ones(101), 'same') > 0):
+    if press[a:b].sum() < 50 or not act[a:b].all() or v[a] < 15.0:
+      continue
+    man['n'] += 1
+    o = a + int(np.argmax(press[a:b]))
+    s0 = max(o - 100, 0)
+    s0 = s0 + int(np.argmax(strict[s0:o + 1]))
+    for k, g in enumerate((sent, shadow, S['hold'])):
+      man['rev'][k] += _gain_reversals(g[a:b])
+      mm = (g[a:b] > P214_TEETH) & ~press[a:b]
+      man['teeth'][k] += int(mm.sum())
+      man['force'][k] += float((g[a:b] * F[a:b])[mm].sum() * 0.01)
+      lvl = float(sent[max(s0 - 30, 0):s0 + 1].max())
+      if k < 2 and lvl >= 0.3:
+        kk = np.flatnonzero(g[s0:b] <= 0.5 * lvl)
+        man['half'][k].append(int(kk[0]) if len(kk) else b - s0)
+  out['man'] = man
+  # 3 after a let-go
+  rel = dict(half=[[], []], equal=[])
+  for i in (np.flatnonzero(press[:-1] & ~press[1:]) + 1).tolist():
+    if i > n - 250 or i < 50 or press[i:i + 200].any() or not act[i - 20:i + 200].all() or busy[i - 50:i + 200].any() or v[i] < 30.0:
+      continue
+    if not (hod[i:i + 100] == 0).any() or tq[i + 20:i + 100].mean() >= 60.0:
+      continue
+    lvl = float(np.median(sent[i + 150:i + 200]))
+    if lvl < 0.6:
+      continue
+    for k, g in enumerate((sent, shadow)):
+      kk = np.flatnonzero(g[i:i + 200] >= 0.5 * lvl)
+      rel['half'][k].append(int(kk[0]) if len(kk) else 200)
+    eq = S['shadow_b'][i:i + 220] == S['sent_b'][i:i + 220]
+    kk = [j for j in range(200) if eq[j:j + 20].all()]
+    rel['equal'].append(kk[0] if kk else 200)
+  out['rel'] = rel
+  # 4 a light resting hand
+  tq20 = _ma(tq, 20)
+  light = _box(hod > 0, 50) & ~press & act & (tq20 >= P214_LIGHT_NM[0]) & (tq20 < P214_LIGHT_NM[1]) & (v > 30.0)
+  mem = P214_MEMORY + (0 if S['src'] != 'logged' else FLAG_LAG + 2)
+  clear = light & ~_trail(strict, mem)
+  bad = int((S['shadow_b'][clear] != S['sent_b'][clear]).sum())
+  if bad or int((S['conf_b'][clear] > 0).sum()):
+    raise AssertionError('p214: a light resting hand with no strict frame in the memory: shadow != sent on %d rows, confidence > 0 on %d'
+                         % (bad, int((S['conf_b'][clear] > 0).sum())))
+  hrs = max(out['active_h'], 1e-9)
+  lh = {}
+  for nm, m in (('clear', clear), ('all', light)):
+    lh[nm] = dict(rows=int(m.sum()), s_h=float(m.sum()) / 100.0 / hrs, sent=float(sent[m].mean()) if m.any() else float('nan'),
+                  shadow=float(shadow[m].mean()) if m.any() else float('nan'), hold=float(S['hold'][m].mean()) if m.any() else float('nan'),
+                  own=float(S['own'][m].mean()) if m.any() else float('nan'), differ=int((S['shadow_b'][m] != S['sent_b'][m]).sum()))
+  out['light'] = lh
+  # ... and what holds its gain down today, by speed: against the hands-off level of the band (the median gain sent on
+  # label-0 rows with the 50-row mean torque under 60 and no press), the fall per stage and the laws marked
+  free = lat & ~press & (_ma(tq, 50) < 60.0) & _box(hod == 0, 100) & act
+  recent = _trail(strict, P214_MEMORY)
+  cause = []
+  for lo, hi in P214_BANDS[1:]:
+    b = (v >= lo) & (v < hi)
+    m, f = light & b, free & b
+    if not m.any():
+      cause.append(dict(band=(lo, hi), rows=0))
+      continue
+    ref = float(np.median(sent[f])) if f.any() else float('nan')
+    w = S['why'][m]
+    cause.append(dict(band=(lo, hi), rows=int(m.sum()), s_h=float(m.sum()) / 100.0 / hrs, ref=ref, sent=float(sent[m].mean()),
+                      d_own=float((ref - S['own'][m]).mean()), d_shift=float((S['own'][m] - S['shift'][m]).mean()),
+                      d_last=float((S['shift'][m] - S['last'][m]).mean()), d_sent=float((S['last'][m] - sent[m]).mean()),
+                      zero=float((w >> 5 & 1).mean()), catch=float((w >> 6 & 1).mean()), p107=float((w >> 4 & 1).mean()),
+                      last=float((w >> 9 & 1).mean()), freeze=float((w >> 10 & 1).mean()), counts=float((w >> 15 & 1).mean()),
+                      recent=float(recent[m].mean()), own_low=float((S['own'][m] < ref - 0.05).mean()) if f.any() else float('nan')))
+  out['cause'] = cause
+  # 5 hands-off pulses
+  low = free & (v > 30.0)
+  ep_c = [(a, b) for a, b in _runs(low & (conf > 0))]
+  ep_g = [(a, b) for a, b in _runs(low & (shadow < sent - 0.05))]
+  out['off'] = dict(h=float(low.sum()) / 360000.0, conf_ep=len(ep_c), conf_rows=int((low & (conf > 0)).sum()), low_ep=len(ep_g),
+                    low_rows=int((low & (shadow < sent - 0.05)).sum()),
+                    deepest=float((sent - shadow)[low].max()) if low.any() else 0.0,
+                    hold_rows=int((low & (S['hold'] > sent + 0.05)).sum()))
+  return out
+
+
+def print_p214(name, s):
+  f = lambda x, p=2: '-' if x != x else ('%.' + str(p) + 'f') % x  # noqa: E731
+  print(f"=== {name}: Phase 214, hand confidence with memory and its shadow gain ({s['src']}; {s['rows']} rows, {s['active_h']:.2f} h sending)")
+  if not s['has_hod']:
+    print('  the archive has no hands-on label: tables 1, 3, 4 and 5 select nothing')
+  print('  1 confidence against the hands-on label (label: offline only)   km/h | rows on / off | AUC | conf > 0: on / off % | conf >= 0.5: on / off % | strict now: on / off %')
+  for r in s['roc']:
+    print(f"      {r['band'][0]:3.0f}-{r['band'][1]:3.0f} | {r['on']:7d} / {r['off']:7d} | {f(r['auc'], 3)} | {f(100 * r['tpr0'], 1)} / {f(100 * r['fpr0'], 2)} | "
+          f"{f(100 * r['tpr5'], 1)} / {f(100 * r['fpr5'], 2)} | {f(100 * r['tprs'], 1)} / {f(100 * r['fprs'], 2)}")
+  m = s['man']
+  print(f"  2 driver manoeuvres (press rows +- 0.5 s, 50 press rows or more, sending, from 15 km/h): {m['n']}")
+  print(f"      gain reversals of {P214_REV} or more: sent {m['rev'][0]}, shadow {m['rev'][1]}, hold {m['rev'][2]}")
+  print(f"      gain above {P214_TEETH} on rows without a press: sent {m['teeth'][0]} rows, {m['force'][0]:.1f} deg*s of gain x |bus - wheel|; shadow {m['teeth'][1]} rows, {m['force'][1]:.1f} deg*s; "
+        f"hold {m['teeth'][2]} rows, {m['force'][2]:.1f} deg*s")
+  print(f"      rows from the first strict row to half the gain before it (median / P90): sent {f(_q(m['half'][0], 50), 0)} / {f(_q(m['half'][0], 90), 0)}, "
+        f"shadow {f(_q(m['half'][1], 50), 0)} / {f(_q(m['half'][1], 90), 0)} (n {len(m['half'][0])})")
+  r = s['rel']
+  print(f"  3 after a let-go (press ends, 2 s without one, label 0 within 1 s, torque under 60): {len(r['equal'])}")
+  print(f"      rows to half the settled gain (median / P90): sent {f(_q(r['half'][0], 50), 0)} / {f(_q(r['half'][0], 90), 0)}, shadow {f(_q(r['half'][1], 50), 0)} / {f(_q(r['half'][1], 90), 0)}; "
+        f"rows until the shadow is the gain sent: {f(_q(r['equal'], 50), 0)} / {f(_q(r['equal'], 90), 0)}")
+  print(f"  4 a light resting hand (label on +- 0.5 s, no press, 20-row mean torque {P214_LIGHT_NM[0]:.0f}-{P214_LIGHT_NM[1]:.0f}, over 30 km/h)")
+  for nm, txt in (('clear', f'no strict row in the last {P214_MEMORY}'), ('all', 'all of them')):
+    x = s['light'][nm]
+    print(f"      {txt}: {x['rows']} rows ({x['s_h']:.0f} s/h); mean gain sent {f(x['sent'], 3)}, shadow {f(x['shadow'], 3)}, own {f(x['own'], 3)}, hold {f(x['hold'], 3)}; "
+          f"rows with shadow != sent {x['differ']}" + (' (equal by construction: checked)' if nm == 'clear' else ''))
+  print('    what holds it down today   km/h | s/h | hands-off level | gain sent | fall: own law / zero-offset + catch-up / to the last steps / last steps + cuts | '
+        'rows %: own gain 0.05 under the level, zero-offset mark, catch-up mark, Phase 107 ratio, last step, freeze on, count freeze, a strict row in the last 1 s')
+  for c in s['cause']:
+    if not c['rows']:
+      print(f"      {c['band'][0]:3.0f}-{c['band'][1]:3.0f} | none")
+      continue
+    print(f"      {c['band'][0]:3.0f}-{c['band'][1]:3.0f} | {c['s_h']:5.0f} | {f(c['ref'], 3)} | {f(c['sent'], 3)} | {f(c['d_own'], 3)} / {f(c['d_shift'], 3)} / {f(c['d_last'], 3)} / {f(c['d_sent'], 3)} | "
+          f"{f(100 * c['own_low'], 0)}, {100 * c['zero']:.0f}, {100 * c['catch']:.0f}, {100 * c['p107']:.0f}, {100 * c['last']:.0f}, {100 * c['freeze']:.0f}, {100 * c['counts']:.0f}, {100 * c['recent']:.0f}")
+  o = s['off']
+  h = max(o['h'], 1e-9)
+  print(f"  5 hands off (label 0 +- 1 s, no press, 50-row mean torque under 60, over 30 km/h): {o['h']:.2f} h; confidence above 0: {o['conf_ep']} runs "
+        f"({o['conf_ep'] / h:.1f} / h, {o['conf_rows']} rows); shadow 0.05 or more under the gain sent: {o['low_ep']} runs ({o['low_ep'] / h:.1f} / h, {o['low_rows']} rows), deepest {o['deepest']:.2f}; "
+        f"hold 0.05 or more above it: {o['hold_rows']} rows")
+  return s
+
+
+def p214(archives, replay=None, name=os.path.basename):
+  out = {}
+  for i, p in enumerate(archives):
+    res = _load(replay[i]) if replay else None
+    out[name(p)] = print_p214(name(p), p214_drive(_load_cols(p, P214_COLS), res))
+  return out
+
+
 P206_COLS = P205_COLS + ('yaw', 'k_plan_b', 'k_plan', 'k_plan_a', 'plan_t_ms', 'plan_age_ms', 'frame_age_ms')
 
 
@@ -2600,8 +2918,15 @@ def main(argv=None):
   s7.add_argument('--place-half-s', type=float, default=PLACE_HALF_S, help='the pass is read this long before and after that time')
   s8 = sub.add_parser('p206', help='Phase 206 entry timing: the car against the logged plan at corner entries, by speed band')
   s8.add_argument('archives', nargs='+')
+  s9 = sub.add_parser('p214', help='Phase 214: the hand confidence with memory and its shadow gain against the gain sent')
+  s9.add_argument('archives', nargs='+')
+  s9.add_argument('--replay', nargs='*', default=None, help='replay_cc.py --full outputs of the whole drives (one per archive): the table reads the replayed record')
   a = ap.parse_args(argv)
   name = lambda p: os.path.basename(p)[:14]  # noqa: E731
+  if a.cmd == 'p214':
+    if a.replay is not None and len(a.replay) != len(a.archives):
+      ap.error('--replay needs one output per archive')
+    return p214(a.archives, a.replay, name)
   if a.cmd == 'p206':
     return p206(a.archives, name)
   if a.cmd == 'p205':
