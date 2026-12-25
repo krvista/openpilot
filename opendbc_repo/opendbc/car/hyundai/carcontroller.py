@@ -3453,6 +3453,16 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         g = min(g, max(min(1.0, math.floor((g_prev + P.ACIGAIN_RATE_UP_CAP_V[0]) / 0.004 + 1e-6) * 0.004), 0.0))
       self.pf_cap = g if g < g_b - 1e-6 else None
       out_g, out_c = g, n_c
+    # Ease a rising press floor only beyond the 0.5 degree steering-error band in both frames.
+    # Leave first contact unchanged. Always advance at least one count, and use the eased level for the next rise and the return cap.
+    if (on and hb and grip and tqa >= P.DRIVER_PRESSED_RAW_NM
+        and len(self.fr_tq_raw) == self.fr_tq_raw.maxlen and tqa >= self.fr_tq_raw[-2]
+        and tqa >= self.fr_tq_raw[0] + 10.0
+        and hold is not None and g_prev > 0.0 and out_g > g_prev + 0.004 + 1e-6 and out_g == self.pf_hold
+        and CS.out.steeringTorque * (wheel - out_c / 10.0) > tqa * (0.5 + 1e-6)
+        and CS.out.steeringTorque * (s2 - out_c / 10.0) > tqa * (0.5 + 1e-6)):
+      out_g = round(out_g - 0.004, 3)
+      self.pf_hold = out_g
     sent_c = out_c if out_c is not None else base_c
     self.pf_last_c, self.pf_base_c, self.pf_on = sent_c, base_c, on
     self.pf_gain = (float(out_g) if out_g is not None else 0.0) if out_act else 0.0
