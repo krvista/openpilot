@@ -51,7 +51,8 @@ def simulate(case):
   values = []
   reference = None
   for enabled, inject in ([(False, False)] if not curve else []) + [(False, True), (True, True)]:
-    with patch.object(cd, 'LANE_OPENING_DAMP', enabled), patch.object(cd, 'CURVE_CONFIRMED_TIMING', enabled):
+    with patch.object(cd, 'LANE_OPENING_DAMP', enabled), patch.object(cd, 'CURVE_CONFIRMED_TIMING', enabled), \
+         patch.object(cd, 'CURVE_PROGRESSIVE_ENTRY', False):
       x = rs.simulate(scenario, rs.params(**cal.PRESETS['CAL_G097' if holdout else 'CAL_G1']), controller=factory,
                       ens=ensemble, seed=seed, noise=seed != 0)
     error = x['e'][450:]

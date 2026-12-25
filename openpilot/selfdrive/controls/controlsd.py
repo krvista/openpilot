@@ -496,6 +496,24 @@ def _opening_side(state, mf, usable):
   return side
 
 
+# Phase 240. Modify only the confirmed part of an existing entry, never the firmness signal.
+CURVE_PROGRESSIVE_ENTRY = False
+
+
+def _progressive_entry(shape, v, kp, peak):
+  """Trim early lead for gradual bends. Measure the largest half-second change over the whole plan."""
+  speed = v * 3.6
+  if not (60. / 3.6 < v < 90. / 3.6 and 0. < shape < 1. and peak >= .001):
+    return shape
+  span = 10  # 0.5 s on _ANT_TAU
+  change = float(np.max(np.abs(kp[span:] - kp[:-span])))
+  if not change < .38 * peak:
+    return shape
+  speed_weight = min((speed - 60.) / 15., (90. - speed) / 15.)
+  gradual = min((.38 - change / peak) / .13, 1.)
+  return shape * (1. - .6 * speed_weight * gradual * (1. - shape))
+
+
 def _confirmed_shape(mf, v, kp, sign, peak):
   """Refine a rising plan only on a near straight with a matching lane bend ahead."""
   if not (mf.lane_min_p >= 0.8 and peak >= .001 and abs(kp[0]) < .0004):
@@ -514,7 +532,9 @@ def _confirmed_shape(mf, v, kp, sign, peak):
       or sign * far_fit[2] <= ANT_START_MIN_K or sign * (far_fit[2] - near_fit[2]) <= ANT_START_MIN_K):
     return None
   entry = _curve_entry(kp, refine=True)
-  return entry[2] if entry is not None else None
+  if entry is None:
+    return None
+  return _progressive_entry(entry[2], v, kp, peak) if CURVE_PROGRESSIVE_ENTRY else entry[2]
 
 
 def _curve_entry(kp, refine=False):

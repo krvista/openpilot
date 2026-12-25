@@ -1,5 +1,5 @@
 """Phase 228/229 versus Phase 227, same v29 NPZ and single segment rlog.
-Use --phase233 for Phase 233 versus Phase 230.
+Use --phase233 for Phase 233 versus Phase 230 or --phase240 for Phase 240 versus Phase 233.
 Screen uses necessary geometry conditions only. Run without --screen for the paired controllers.
 """
 import argparse
@@ -44,7 +44,7 @@ def screen(cd, models, t, speeds):
   return dict(opening=opening, corner=corner)
 
 
-def compare(archive, rlog, screen_only=False, phase233=False):
+def compare(archive, rlog, screen_only=False, phase233=False, phase240=False):
   models = samples(rlog)
   _, cd, _ = chain.rc.load_e184().mk_controls()
   with np.load(archive) as d:
@@ -63,12 +63,14 @@ def compare(archive, rlog, screen_only=False, phase233=False):
     recorded = ((hod >= 1) & (hod <= 4)) | (flags != 0) | (np.r_[flags[2:], 0, 0][:len(flags)] != 0)
     wheel = np.stack([d['ang'], d['mdps_ang2_hold']])[:, start:]
   win = f"{start}:{len(t)}"
-  base = {"LANE_TAPER_DAMP": False}
-  if not phase233:
+  base = {"CURVE_PROGRESSIVE_ENTRY": False}
+  if not phase240:
+    base["LANE_TAPER_DAMP"] = False
+  if not (phase233 or phase240):
     base.update(LANE_OPENING_DAMP=False, CURVE_CONFIRMED_TIMING=False)
   with patch.multiple(cd, **base):
     a = chain.run(archive, win=win, models=models)
-  with patch.object(cd, 'LANE_TAPER_DAMP', phase233):
+  with patch.multiple(cd, LANE_TAPER_DAMP=phase233 or phase240, CURVE_PROGRESSIVE_ENTRY=phase240):
     b = chain.run(archive, win=win, models=models)
   hand |= a['driver_pressed'] | b['driver_pressed']
   delta = abs(a['bus'] - b['bus'])
@@ -97,5 +99,6 @@ if __name__ == '__main__':
   group = parser.add_mutually_exclusive_group()
   group.add_argument('--screen', action='store_true')
   group.add_argument('--phase233', action='store_true')
+  group.add_argument('--phase240', action='store_true')
   args = parser.parse_args()
-  print(json.dumps(compare(args.archive, args.rlog, args.screen, args.phase233)))
+  print(json.dumps(compare(args.archive, args.rlog, args.screen, args.phase233, args.phase240)))
