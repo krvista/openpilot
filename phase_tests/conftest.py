@@ -148,3 +148,5 @@ def before_phase223(monkeypatch):
   from openpilot.selfdrive.controls import controlsd as cd
   monkeypatch.setattr(cd, "LANE_CHECK_INTERIOR", False)
   monkeypatch.setattr(cd, "CURVE_ONSET_INTERP", False)
+  monkeypatch.setattr(cd, "LANE_OPENING_DAMP", False)
+  monkeypatch.setattr(cd, "CURVE_CONFIRMED_TIMING", False)

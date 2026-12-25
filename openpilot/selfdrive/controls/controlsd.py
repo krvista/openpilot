@@ -439,7 +439,72 @@ _ANT_AFTER = _ANT_TAU + 0.05
 _ANT_DT = 0.05 + np.minimum(_ANT_TAU, 0.05)
 
 
-def _curve_entry(kp):
+# Phases 228–229. Keep the learning, corner firmness and driver takeover paths unchanged.
+LANE_OPENING_DAMP = True
+CURVE_CONFIRMED_TIMING = True
+
+
+def _update_preview_quiet(state, cs, torque, hand):
+  quiet = not hand and getattr(cs, "canValid", False) and abs(torque) < LANE_CENTER_I_HAND_NM
+  limit = int(ANT_PRESS_HOLDOFF_S / DT_CTRL)
+  state._preview_quiet = min(getattr(state, "_preview_quiet", 0) + 1, limit) if quiet else 0
+
+
+def _quiet_preview(state, cs, v):
+  if getattr(state, "_preview_quiet", 0) < int(ANT_PRESS_HOLDOFF_S / DT_CTRL):
+    return False
+  return (12.5 <= v < 100.0 / 3.6 and getattr(state, "_hand_quiet", 0) >= int(ANT_PRESS_HOLDOFF_S / DT_CTRL)
+          and getattr(cs, "canValid", False) and not cs.steeringPressed
+          and abs(float(getattr(cs, "steeringTorque", math.inf))) < LANE_CENTER_I_HAND_NM
+          and not getattr(state, "_rain_w_lane", 0.0))
+
+
+def _opening_side(state, mf, usable):
+  """Compare consecutive 20 Hz samples only. Sign is positive for a right edge moving out."""
+  if not usable:
+    state._opening_prev = None
+    return 0
+  prev = getattr(state, "_opening_prev", None)
+  if prev is not None and prev[0] is mf:
+    return prev[3]
+  stamp = getattr(mf.ref, "timestampEof", 0)
+  edges = mf.bsm_lane
+  if not stamp or edges is None or not 2.5 <= edges[1] - edges[0] <= 4.6:
+    state._opening_prev = None
+    return 0
+  center, width = (edges[0] + edges[1]) * 0.5, edges[1] - edges[0]
+  side = 0
+  if (prev is not None and 25_000_000 <= stamp - prev[4] <= 75_000_000
+      and 0.5 < mf.lane_min_p < 0.8 and abs(center) < 0.30):
+    dc, dw = center - prev[1], width - prev[2]
+    if dw >= 0.20 and abs(dc) >= 0.10 and abs(abs(dc) - 0.5 * dw) <= 0.05:
+      side = 1 if dc > 0. else -1
+  state._opening_prev = (mf, center, width, side, stamp)
+  return side
+
+
+def _confirmed_shape(mf, v, kp, sign, peak):
+  """Refine a rising plan only on a near straight with a matching lane bend ahead."""
+  if not (mf.lane_min_p >= 0.8 and peak >= .001 and abs(kp[0]) < .0004):
+    return None
+  dist = v * LANE_CENTER_T_S
+  pv = mf.lane_preview(dist)
+  if pv is None:
+    return None
+  center, far, plan, width, end = pv
+  if not (abs(center) < .3 and 2.5 <= width <= 4.6 and 2.5 <= end <= 4.6 and abs(width - end) < .2
+          and abs(plan - far) < .45 and mf.width_consistent(dist)):
+    return None
+  near_fit = mf.lane_fit(max(15., v))
+  far_fit = mf.lane_fit(dist)
+  if (near_fit is None or far_fit is None or abs(near_fit[2]) >= .0005
+      or sign * far_fit[2] <= ANT_START_MIN_K or sign * (far_fit[2] - near_fit[2]) <= ANT_START_MIN_K):
+    return None
+  entry = _curve_entry(kp, refine=True)
+  return entry[2] if entry is not None else None
+
+
+def _curve_entry(kp, refine=False):
   """Peak and onset depend only on the current plan. Keep the action fade and speed weighting at 100 Hz."""
   j = int(np.argmax(np.abs(kp)))
   peak = float(kp[j])
@@ -449,13 +514,18 @@ def _curve_entry(kp):
   if wk <= 0.0 or abs(peak) <= start:
     return None
   threshold = start + max(ANT_START_FRAC * (abs(peak) - start), ANT_START_MIN_K)
-  if CURVE_ONSET_INTERP and threshold > abs(peak):
+  if (CURVE_ONSET_INTERP or refine) and threshold > abs(peak):
     return None  # argmax of an all-false mask is zero, not a curve at the car
   i = int(np.argmax(kp[:j + 1] * sign >= threshold))
   t = float(_ANT_TAU[i])
-  if CURVE_ONSET_INTERP and i > 0:
+  if (CURVE_ONSET_INTERP or refine) and i > 0:
     lo, hi = float(kp[i - 1]) * sign, float(kp[i]) * sign
     t = float(_ANT_TAU[i - 1]) + (t - float(_ANT_TAU[i - 1])) * (threshold - lo) / (hi - lo)
+    if refine:
+      # Wait for a full 50 ms of planned curvature above threshold. Only trim an existing lead.
+      if i >= j or kp[i + 1] * sign < threshold:
+        return None
+      t += float(_ANT_TAU[1])
   x = _clip((ANT_ENTRY_T_S[0] - t) / (ANT_ENTRY_T_S[0] - ANT_ENTRY_T_S[1]), 0.0, 1.0)
   return sign, abs(peak), x * x * (3.0 - 2.0 * x) * wk
 # Phase 79 (report 110): the offset part is trimmed before its first drive. A closed-loop simulation fitted to both solo
@@ -1259,6 +1329,9 @@ class Controls(ControlsExt):
     os_gate = getattr(self, "lane_oneside", None) if (LANE_ONESIDE_GATE and LANE_ONESIDE_LOG) else None   # Phase 130
     os_g = os_gate.weight if os_gate is not None else 1.0                    # (1.0 as shipped: the gate is off)
     frozen = frozen or (os_gate is not None and os_gate.latched)             # the model's lines are the wrong ones
+    opening = 0
+    if LANE_OPENING_DAMP:
+      opening = _opening_side(self, mf, usable_ctx and _quiet_preview(self, CS, v) and abs(k_action) < .001)
     if usable_ctx and LANE_CENTER_WEIGHT > 0.0 and math.isfinite(v):
       dist = float(_clip(v * LANE_CENTER_T_S, LANE_CENTER_L_M[0], LANE_CENTER_L_M[1]))
       pv = mf.lane_preview(dist)
@@ -1309,6 +1382,10 @@ class Controls(ControlsExt):
       usual = None; wa = 1.0
     self._lc_usual, self._lc_wa, self._lc_avoid_gap, self._lc_usual_n = usual, wa, gap, n_us
     integ = _update_lane_integrals(self, integ, frozen, w_i, k_action, e0, seen, wa_i)
+    if opening * (raw + raw_e + raw_f) > 0.0:
+      raw *= .5
+      raw_e *= .5
+      raw_f *= .5
     primary, pe, pf = _lane_filters(self, raw, raw_e, raw_f)
     filters_ok = math.isfinite(primary) and math.isfinite(pe) and math.isfinite(pf)
     if not filters_ok:
@@ -1533,7 +1610,13 @@ class Controls(ControlsExt):
         y = _clip((k_action * sg / peak - ANT_ENTRY_FADE[0]) / (ANT_ENTRY_FADE[1] - ANT_ENTRY_FADE[0]), 0.0, 1.0)
         firm_t = shape * w * (1.0 - y * y * (3.0 - 2.0 * y))
         kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(v, 1.0), 0.0)))
-        raw = sg * min(firm_t * ANT_ENTRY_GAIN * peak, ANT_ENTRY_CAP_DEG * kpd)
+        lead = firm_t
+        if (CURVE_CONFIRMED_TIMING and not CURVE_ONSET_INTERP and 0.0 < firm_t and 0.0 < shape < 1.0
+            and abs(k_action) < .0004 and _quiet_preview(self, CS, v)):
+          refined = _confirmed_shape(mf, v, kp, sg, peak)
+          if refined is not None:
+            lead = min(firm_t, refined * w * (1.0 - y * y * (3.0 - 2.0 * y)))
+        raw = sg * min(lead * ANT_ENTRY_GAIN * peak, ANT_ENTRY_CAP_DEG * kpd)
       if ANT_UNWIND and w > 0.0 and abs(k_action) > 0.0:                         # 107b
         sg = 1.0 if k_action > 0.0 else -1.0
         wk = float(_interp(abs(k_action), ANT_EXIT_K, [0.0, 1.0]))
@@ -1772,6 +1855,8 @@ class Controls(ControlsExt):
     self._hand_quiet = 0 if hand_now else min(getattr(self, "_hand_quiet", 10 ** 6) + 1, 10 ** 6)
     self._learn_frozen = LEARN_FREEZE_HANDS and self._hand_quiet < int(round(LEARN_FREEZE_QUIET_S / DT_CTRL))
     _tq_cs = float(getattr(CS, "steeringTorque", 0.0))   # Phase 155 review r1: the hand reference (no HOD)
+    if LANE_OPENING_DAMP or CURVE_CONFIRMED_TIMING:
+      _update_preview_quiet(self, CS, _tq_cs, hand_now)
     _lcb_hand_update(self, pressed_now or bool(hand & HAND_ON)
                      or (math.isfinite(_tq_cs) and abs(_tq_cs) >= LANE_CENTER_I_HAND_NM))
 
@@ -1870,6 +1955,8 @@ class Controls(ControlsExt):
     else:
       self._press_g = 1.0
       self._press_x = 0.0
+      if LANE_OPENING_DAMP:
+        self._opening_prev = None
       self._lc_p = 0.0
       self._lc_i = 0.0
       self._lcb_ih = 0.0   # Phase 155 review r1: HEAD's integral resets here

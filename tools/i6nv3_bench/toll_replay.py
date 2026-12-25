@@ -106,7 +106,9 @@ def compare(archive, rlog, at=None, baseline_check=False, phase223=False):
   """Use current settings, or reproduce the original Phase 223 trial with both switches on."""
   _, cd, _ = chain.rc.load_e184().mk_controls()
   with patch.object(cd, 'LANE_CHECK_INTERIOR', phase223 or cd.LANE_CHECK_INTERIOR), \
-       patch.object(cd, 'CURVE_ONSET_INTERP', phase223 or cd.CURVE_ONSET_INTERP):
+       patch.object(cd, 'CURVE_ONSET_INTERP', phase223 or cd.CURVE_ONSET_INTERP), \
+       patch.object(cd, 'LANE_OPENING_DAMP', not phase223 and cd.LANE_OPENING_DAMP), \
+       patch.object(cd, 'CURVE_CONFIRMED_TIMING', not phase223 and cd.CURVE_CONFIRMED_TIMING):
     return _compare(cd, archive, rlog, at, baseline_check)
 
 
@@ -129,7 +131,8 @@ def _compare(cd, archive, rlog, at, baseline_check):
   rows = dict(frames=end-start, floor=int(base['pf_on'].sum()), assisted=int(base['pf_return'].sum()),
               passive=int((base['lat'].astype(bool) & ~base['bus_on']).sum()))
   if baseline_check:
-    with patch.object(cd, 'LANE_CHECK_INTERIOR', False), patch.object(cd, 'CURVE_ONSET_INTERP', False):
+    with patch.object(cd, 'LANE_CHECK_INTERIOR', False), patch.object(cd, 'CURVE_ONSET_INTERP', False), \
+         patch.object(cd, 'LANE_OPENING_DAMP', False), patch.object(cd, 'CURVE_CONFIRMED_TIMING', False):
       previous = chain.run(archive, win=win, models=models)
     base, candidate = previous, base
   for mode in ((223,) if baseline_check else (224, 225, 226)):
