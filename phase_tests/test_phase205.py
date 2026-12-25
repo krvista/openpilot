@@ -991,7 +991,7 @@ def test_v24_columns_through_the_extractor_and_the_sidecar():
   i = np.arange(n - 1)
   msgs = _log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 28 and "v24 " in rx.__doc__.splitlines()[0]   # (Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
+  assert int(r["version"]) == rx.VERSION == 29 and "v24 " in rx.__doc__.splitlines()[0]   # (Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
   # row k holds the last message before its carState: the one of frame k - 1, itself, not interpolated
   want = dict(sp_gain_own=(i % 251) * 0.004, sp_gain_shift=((i * 3) % 251) * 0.004, sp_gain_last=((i * 5) % 251) * 0.004,
               sp_gain_sent=((i * 7) % 251) * 0.004, sp_gain_why=(i * 331) % 65536, cc_lat_cap=(i // 3) % 2 == 1,

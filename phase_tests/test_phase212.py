@@ -1075,7 +1075,7 @@ def test_v27_columns_through_the_extractor_and_the_sidecar():
   i = np.arange(n - 1)
   msgs = _log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 28 and "v27 " in rx.__doc__.splitlines()[0]   # (Phase 214: v28)
+  assert int(r["version"]) == rx.VERSION == 29 and "v27 " in rx.__doc__.splitlines()[0]   # (Phase 214: v28)
   want = dict(pm_id=(i * 163) % 65536, pm_flags=(i * 7) % 256, pm_passes=(i * 3) % 256, pm_iv_l=((i * 5) % 256) >> 4, pm_iv_r=((i * 5) % 256) & 15,
               pm_bias=(i % 255 - 127) * 0.02, pm_conf=i % 101)
   assert tuple(want) == V27

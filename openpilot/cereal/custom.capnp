@@ -681,6 +681,17 @@ struct CarStateSP @0xb86e6369214c01c8 {
   handShadowGain @33 :UInt8;
   handTorqueEma @34 :UInt8;
   handHoldGain @35 :UInt8;
+
+  # Phase 222: previous sendcan LKAS_ALT request, not an EPS acknowledgement. Old/missing = !finalBusValid.
+  finalBusValid @36 :Bool;
+  finalBusActive @37 :Bool;
+  finalBusAngleDeg @38 :Float32;
+  finalBusGain @39 :Float32;
+  laneAvoidFirstAppliedDeg @40 :Float32;  # signed af_c / 10
+  laneShareNetDeg @41 :Float32;           # la_q + af_c, not the sum of all steering corrections
+  pressFloorActive @42 :Bool;             # pf_on, primary floor branch
+  pressFloorTarget @43 :Float32;          # pf_hold, including assisted return
+  pressFloorGain @44 :Float32;            # achieved at floor step, before Phase 221
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

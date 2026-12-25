@@ -363,8 +363,8 @@ def test_schema_and_the_publisher():
   old = custom.CarStateSP.new_message(gainStageSent=250, gainCauseFlags=0x8001, laneShareBusFlags=0x7F).as_reader()
   assert (old.handConfidence, old.handShadowGain, old.handTorqueEma, old.handHoldGain) == (0, 0, 0, 0)
   assert (old.gainStageSent, old.gainCauseFlags, old.laneShareBusFlags) == (250, 0x8001, 0x7F)
-  # the cost on the wire: none in size - the four bytes lie in spare bytes of the nine data words (88 bytes as before)
-  assert custom.CarStateSP.schema.node.struct.dataWordCount == 9
+  # Phase 214 used spare bytes. Phase 222 adds three words to the former nine.
+  assert custom.CarStateSP.schema.node.struct.dataWordCount == 12
   assert len(custom.CarStateSP.new_message().to_bytes()) == len(sp.to_bytes()) == CARSTATESP_BYTES
   # card.state_update's own lines on a car
   lines = open(os.path.join(ROOT, "openpilot", "selfdrive", "car", "card.py")).read().splitlines()
@@ -392,7 +392,7 @@ def test_schema_and_the_publisher():
   assert [round(float(x[0]), 3) for x in h] == [1.0, 1.0, 28.0, 0.204]
 
 
-CARSTATESP_BYTES = 88   # the size of the build before: no growth
+CARSTATESP_BYTES = 112   # Phase 222 adds three words
 
 
 # ---- the v28 columns and the table ---------------------------------------------------------------------------------------
@@ -419,7 +419,7 @@ def test_v28_columns_through_the_extractor():
       msgs.append(e)
     return msgs
   r = rx.extract(log())
-  assert int(r["version"]) == rx.VERSION == 28 and "v28 " in rx.__doc__.splitlines()[0]
+  assert int(r["version"]) == rx.VERSION == 29 and "v28 " in rx.__doc__.splitlines()[0]
   want = dict(sp_hand_conf=(i % 256) / 255.0, sp_hand_shadow=((i * 3) % 251) * 0.004, sp_hand_ema=((i * 5) % 256) * 4.0,
               sp_hand_hold=((i * 11) % 251) * 0.004, sp_gain_sent=((i * 7) % 251) * 0.004)
   for k, x in want.items():   # row k holds the last message before its carState: the one of frame k - 1 (as the v24 columns)

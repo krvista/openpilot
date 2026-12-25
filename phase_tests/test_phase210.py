@@ -490,7 +490,7 @@ def test_the_log_field_and_the_extractor_column():
   n0 = len(custom.CarControlSP.new_message().to_bytes())
   assert len(custom.CarControlSP.new_message(laneShareWeakDeg=1.25).to_bytes()) == n0 == 104   # (the word pitchChange1s opened: no byte more; Phase 212's fields: 96 -> 104)
   assert rx.weak_field(types.SimpleNamespace(laneShareWeakDeg=-0.75)) == -0.75 and rx.weak_field(types.SimpleNamespace()) == 0.0
-  assert rx.VERSION == 28 and "v26 " in rx.__doc__.splitlines()[0]   # (Phase 212: v27; Phase 214: v28)
+  assert rx.VERSION == 29 and "v26 " in rx.__doc__.splitlines()[0]   # (Phase 212: v27; Phase 214: v28)
 
 
 def test_the_extractor_reads_the_part_and_an_old_log_reads_zero():

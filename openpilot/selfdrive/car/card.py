@@ -22,6 +22,7 @@ from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.steering_log import lkas_payload, publish_steering
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
 from openpilot.selfdrive.controls.lib.desire_helper import SoftLaneChangePush
 
@@ -124,6 +125,7 @@ class Car:
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP'])
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
+    self._lkas_payload = None
     self.can_rcv_cum_timeout_counter = 0
     self._mz_logged = None   # Phase 148: the (offset, valid) last written to carStateSP.mdpsZeroOffset*
     self._mz_age = 0         # Phase 148: carState frames since that write
@@ -332,6 +334,9 @@ class Car:
     _ws = bool(getattr(self.CI.CS, 'wiper_stale', True))
     CS_SP.wiperMode = -1 if (_wm is None or _ws) else (int(_wm) & 3)
 
+    publish_steering(CS_SP, self.CI.CC, self._lkas_payload)
+    self._lkas_payload = None  # do not repeat a packet when controls_update skips apply
+
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
 
@@ -416,6 +421,7 @@ class Car:
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
+      self._lkas_payload = lkas_payload(self.CI.CC, can_sends)
       self.CC_prev = CC
 
   def step(self):

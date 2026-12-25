@@ -221,7 +221,7 @@ def _mdps_log(mdps=True, late=0.003):
 
 def test_v21_held_angle_is_the_last_message_before_the_state():
   r = rx.extract(_mdps_log())
-  assert rx.VERSION == 28 and int(r["version"]) == 28   # (Phase 205: v24; Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
+  assert rx.VERSION == 29 and int(r["version"]) == 29   # (Phase 205: v24; Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
   h, age, a = r["mdps_ang_hold"], r["mdps_ang_age"], r["mdps_ang"]
   assert h.shape == age.shape == (N,)
   assert np.isnan(h[:3]).all() and (age[:3] == -1).all()                  # before the first message

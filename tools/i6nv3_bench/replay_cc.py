@@ -242,7 +242,7 @@ def mdps_zero_source(R, src):
 
 def load_feed(R, feed):
   """dict of cc_fade / cc_corner / cc_corner_add / cc_slip / cc_ok per frame, or None (not fed). cc_avoid_wh only when
-  the source has it (route_extract v20)."""
+  the source has it (route_extract v20), cc_af_pct from v29."""
   if feed in (None, "", "none"):
     return None
   src = R.d if feed == "auto" else dict(np.load(feed))
@@ -251,7 +251,8 @@ def load_feed(R, feed):
       return None
     raise SystemExit(f"{feed}: no cc_fade (not a ccsp_sidecar.py file)")
   out = {}
-  for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip") + (("cc_avoid_wh",) if "cc_avoid_wh" in src else ()):
+  optional = tuple(k for k in ("cc_avoid_wh", "cc_af_pct") if k in src)
+  for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_slip") + optional:
     out[k] = np.asarray(src[k], float)
     if len(out[k]) != R.n:
       raise SystemExit(f"feed {k}: {len(out[k])} frames, the route has {R.n}")
@@ -402,6 +403,8 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
             x.update(press_fade_deg=fd["cc_fade"][k], corner_ahead=fd["cc_corner"][k], corner_ahead_add_deg=fd["cc_corner_add"][k])
             if "cc_avoid_wh" in fd:
               x["lane_avoid_withheld_deg"] = fd["cc_avoid_wh"][k]   # Phase 185 (route_extract v20)
+            if "cc_af_pct" in fd:
+              x["lane_avoid_first"] = fd["cc_af_pct"][k]
           if mz is not None and c["mz"]:
             x["mdps_zero_fast"] = mz[k]
           if c["interp"] and R.mdps_col != "mdps_ang":
@@ -484,7 +487,7 @@ def run(route_npz, cfg_text=("head",), win=None, feed="auto", slip="guard", mdps
     res.update(wheel=np.asarray(ang[idx], np.float32), tq=np.asarray(tq_s[idx], np.float32),
                cmd=np.asarray(d[R.cmd_col][idx], np.float32))
     if fd is not None:
-      res.update({k: np.asarray(fd[k][idx], np.float32) for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_avoid_wh") if k in fd},
+      res.update({k: np.asarray(fd[k][idx], np.float32) for k in ("cc_fade", "cc_corner", "cc_corner_add", "cc_avoid_wh", "cc_af_pct") if k in fd},
                  cc_ok=fd["cc_ok"][idx])
     if mz is not None:
       res["mz_c"] = np.array([mz[k][0] for k in idx], np.float32)
