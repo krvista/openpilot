@@ -762,6 +762,9 @@ class _MF:
     self.lane_min_p = lane_min
     self._pv = pv
 
+  def width_consistent(self, dist):
+    return True  # uniform-width synthetic lane
+
   def lane_preview(self, dist):
     return self._pv
 

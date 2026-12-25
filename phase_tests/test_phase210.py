@@ -410,7 +410,7 @@ def _digest(runs):
   return h.hexdigest()[:24]
 
 
-def test_kill_is_the_build_before(sw):
+def test_kill_is_the_build_before(sw, before_phase223):
   shipped = _digest(RUNS)
   cd.LANE_WEAK_SHARE = False
   assert _digest(RUNS) == BASE_DIGEST != shipped

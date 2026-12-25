@@ -58,3 +58,22 @@ def test_archive_timing_and_missing_packet():
   assert d['sp_final_deg'][2] == 1.0 and d['sp_share_net_deg'][2] == 0.5
   assert not d['sp_pf_active'][2] and d['sp_pf_target'][2] == pytest.approx(0.104)
   assert d['sp_pf_gain'][2] == pytest.approx(0.032)
+
+
+def test_real_ioniq6_packer_and_press_release():
+  from tools.i6nv3_bench import replay_cc as replay
+  car = replay.load_e184().Car()
+  on = floor = passive = 0
+  for i in range(500):
+    car.step(v=15., wheel=1., cmd=3., tq=420. if 200 <= i < 300 else 0., pressed=200 <= i < 300,
+             mdps_angle_2=1., cruise_enabled=True, lat_active=i < 475, lane_prob_min=1.)
+    msg = custom.CarStateSP.new_message()
+    publish_steering(msg, car.cc, lkas_payload(car.cc, car.msgs))
+    assert msg.finalBusValid
+    active, angle, gain = replay.lkas_alt(car.msgs)
+    assert msg.finalBusActive == active
+    assert (msg.finalBusAngleDeg, msg.finalBusGain) == pytest.approx((angle, gain))
+    on += active
+    passive += not active
+    floor += msg.pressFloorActive
+  assert on and passive and floor

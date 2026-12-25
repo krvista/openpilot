@@ -116,7 +116,8 @@ def ccsp_place(s, pitch=0):
   return _EXT(s, s.sm, pitch) if _EXT else (0, 0, 0, 0, 0, 0)
 
 
-def run(route_npz, win=None, carry=True, mdps_zero="none"):
+def run(route_npz, win=None, carry=True, mdps_zero="none", models=None):
+  """Optional models=(sample times relative to archive start, modelV2 readers), held causally."""
   e = rc.load_e184()
   R = rc.Route(route_npz)
   d, n = R.d, R.n
@@ -145,13 +146,19 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
              gain=np.zeros(L, np.float32),
              pm_id=np.zeros(L, np.uint16), pm_flags=np.zeros(L, np.uint8), pm_passes=np.zeros(L, np.uint8),   # Phase 212 (log only)
              pm_iv=np.zeros(L, np.uint8), pm_bias=np.zeros(L, np.int8), pm_conf=np.zeros(L, np.uint8), dt_pm=np.zeros(L, np.uint32))
+  out["driver_pressed"] = np.zeros(L, bool)
   gla, glo = (d["gps_lat"].astype(float), d["gps_lon"].astype(float)) if "gps_lat" in R.series and "gps_lon" in R.series else (None, None)
   gps = s.sm["gpsLocationExternal"] = types.SimpleNamespace(latitude=0.0, longitude=0.0, hasFix=False)
   model, mi, hod = None, 0, -1
   for k in range(n0, n1):
     j = k - n0
     kw, wm, hod_k = R.inputs(k, e.GEAR)
-    if j % 5 == 0 or model is None:
+    if models is not None:
+      mi = int(np.searchsorted(models[0], d["T"][k], side="right"))
+      if mi == 0:
+        raise ValueError("start the replay window at or after the first modelV2")
+      model = models[1][mi - 1]
+    elif j % 5 == 0 or model is None:
       ok = fin(fl[k]) and fin(fr[k]) and fl[k] < -0.5 and fr[k] > 0.5
       km = float(d["k_model"][k]) if fin(float(d["k_model"][k])) else 0.0
       lcs = R.get("lcs", k, 0)
@@ -212,6 +219,7 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
     if mz is not None:
       x["mdps_zero_fast"] = mz[k]
     car.step(**x)
+    out["driver_pressed"][j] = car.cc.driver_pressed
     hod = hod_k
     out["ccrc"][j] = rc.msg_crc(car.msgs); out["sth"][j] = rc.state_hash(car.cc)
     out["sh_bus"][j] = int(getattr(car.cc, "la_q", 0) or 0) / 10.0; out["sh_flags"][j] = int(getattr(car.cc, "la_why", 0) or 0) & 0xFF

@@ -610,7 +610,7 @@ def _digest(runs):
   return h.hexdigest()[:24]
 
 
-def test_kill_is_the_build_before(sw):
+def test_kill_is_the_build_before(sw, before_phase223):
   assert _digest(RUNS_NO_FLAG) == BASE_DIGEST["no flag"]                  # the gate on, no blind-spot flag ever set
   shipped = _digest(RUNS_BSM + RUNS_PROB)
   sw.LANE_AVOID_WITHHELD_BSM = False                                      # the gate off: every drive, with and without a flag

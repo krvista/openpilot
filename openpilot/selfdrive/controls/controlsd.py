@@ -63,7 +63,7 @@ class _ModelFrame:
   """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
                "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead",
-               "_inner", "_inner_why")
+               "_inner", "_inner_why", "_width_limit")
   _UNSET = object()
 
   def __init__(self, model_v2, key):
@@ -75,6 +75,7 @@ class _ModelFrame:
     self._psi = _ModelFrame._UNSET   # Phase 78
     self._lfit = _ModelFrame._UNSET  # Phase 82
     self._k_ahead = _ModelFrame._UNSET   # Phase 186
+    self._width_limit = None
     self._inner = {}                     # Phase 189
     self._inner_why = {}                 # Phase 198 (log only)
     probs = getattr(model_v2, "laneLineProbs", [])
@@ -152,6 +153,27 @@ class _ModelFrame:
       return None
     ld, rd = float(np.interp(dist, xl, yl)), float(np.interp(dist, xr, yr))
     return centre, 0.5 * (ld + rd), float(np.interp(dist, px, py)), width, rd - ld
+
+  def width_consistent(self, dist):
+    """Phase 223. Check all intervening lane knots, once per model frame, after lane_preview.
+    Between consecutive knots on the combined grid the width is linear. The caller checks both endpoints.
+    A split or pinch that ends before the preview point must not become a new centring reference.
+    """
+    if self._width_limit is None:
+      xl, yl, xr, yr, _, _, _, w0 = self._lanes
+      if not ((np.diff(xl) > 0).all() and (np.diff(xr) > 0).all()):
+        self._width_limit = 0.0
+      else:
+        if np.array_equal(xl, xr):
+          x, width = xl, yr - yl
+        else:
+          x = np.union1d(xl, xr)
+          width = np.interp(x, xr, yr) - np.interp(x, xl, yl)
+        lo = max(LANE_INNER_WIDTH_M[0], w0 * (1.0 - LANE_CENTER_WIDTH_RATIO))
+        hi = min(LANE_CENTER_WIDTH_M[1], w0 * (1.0 + LANE_CENTER_WIDTH_RATIO))
+        bad = np.flatnonzero((x > 0.0) & ((width < lo) | (width > hi)))
+        self._width_limit = float(x[bad[0]]) if bad.size else math.inf
+    return dist < self._width_limit
 
   def inner_short(self, side, v):
     """Phase 189: (how far the car stands outside of the lane centre (m), [how much the planned distance car side - inner
@@ -295,6 +317,8 @@ LANE_CENTER_PROB = [0.5, 0.8]
 LANE_CENTER_SPEED_MS = [30.0 / 3.6, 45.0 / 3.6]
 LANE_CENTER_WIDTH_M = (2.5, 4.6)
 LANE_CENTER_WIDTH_RATIO = 0.25
+LANE_CHECK_INTERIOR = True   # Phase 223: inner clearance minimum inside the preview, existing fade on rejection
+CURVE_ONSET_INTERP = True   # Phase 223: first real threshold crossing instead of the next 50 ms bin
 LANE_CENTER_BIAS_M = -0.034
 # Phase 151 (report §185, t209): rain lane-centre fade. In rain mode (carStateSP.rainWeight, the car controller's rain_w)
 # the lane-centre weight is no higher than a SMOOTHED confidence of the inner lines: q = interp(lane_min_p,
@@ -425,7 +449,13 @@ def _curve_entry(kp):
   if wk <= 0.0 or abs(peak) <= start:
     return None
   threshold = start + max(ANT_START_FRAC * (abs(peak) - start), ANT_START_MIN_K)
-  t = float(_ANT_TAU[int(np.argmax(kp[:j + 1] * sign >= threshold))])
+  if CURVE_ONSET_INTERP and threshold > abs(peak):
+    return None  # argmax of an all-false mask is zero, not a curve at the car
+  i = int(np.argmax(kp[:j + 1] * sign >= threshold))
+  t = float(_ANT_TAU[i])
+  if CURVE_ONSET_INTERP and i > 0:
+    lo, hi = float(kp[i - 1]) * sign, float(kp[i]) * sign
+    t = float(_ANT_TAU[i - 1]) + (t - float(_ANT_TAU[i - 1])) * (threshold - lo) / (hi - lo)
   x = _clip((ANT_ENTRY_T_S[0] - t) / (ANT_ENTRY_T_S[0] - ANT_ENTRY_T_S[1]), 0.0, 1.0)
   return sign, abs(peak), x * x * (3.0 - 2.0 * x) * wk
 # Phase 79 (report 110): the offset part is trimmed before its first drive. A closed-loop simulation fitted to both solo
@@ -1235,7 +1265,8 @@ class Controls(ControlsExt):
       if pv is not None:
         c0, cd_, pd, w0, wd = pv
         if (LANE_CENTER_WIDTH_M[0] <= w0 <= LANE_CENTER_WIDTH_M[1] and LANE_CENTER_WIDTH_M[0] <= wd <= LANE_CENTER_WIDTH_M[1]
-            and abs(wd / w0 - 1.0) <= LANE_CENTER_WIDTH_RATIO):
+            and abs(wd / w0 - 1.0) <= LANE_CENTER_WIDTH_RATIO
+            and (not LANE_CHECK_INTERIOR or mf.width_consistent(dist))):
           w = (float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0]))
                * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0])))
           if rw:                                          # Phase 151: never above the smoothed rain confidence

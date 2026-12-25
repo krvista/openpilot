@@ -140,3 +140,11 @@ def before_phase220(monkeypatch):
                          ("openpilot.selfdrive.selfdrived.events", "LANE_DROPOUT_TAKEOVER", False)):
     if mod in sys.modules:
       monkeypatch.setattr(sys.modules[mod], name, val)
+
+
+@pytest.fixture
+def before_phase223(monkeypatch):
+  """Replay historical command digests with their original width and 50 ms curve-entry rules."""
+  from openpilot.selfdrive.controls import controlsd as cd
+  monkeypatch.setattr(cd, "LANE_CHECK_INTERIOR", False)
+  monkeypatch.setattr(cd, "CURVE_ONSET_INTERP", False)

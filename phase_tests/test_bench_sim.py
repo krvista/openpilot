@@ -60,6 +60,9 @@ class FakeFrame:
   def __init__(self, o, psi):
     self.o = o; self.psi_plan = psi; self.lane_min_p = o.lane_prob
 
+  def width_consistent(self, dist):
+    return True  # uniform-width synthetic lane
+
   def lane_preview(self, dist):
     assert dist == pytest.approx(self.o.L)
     cl = 0.3                                   # centre(L) is arbitrary: only centre - plan and the offset at the car count

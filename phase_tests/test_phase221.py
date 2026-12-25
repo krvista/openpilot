@@ -207,7 +207,7 @@ def _digest():
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_what_controlsd_sent_before_is_sent_with_the_switch_on_or_off(sw, on):
+def test_what_controlsd_sent_before_is_sent_with_the_switch_on_or_off(sw, on, before_phase223):
   cd.LANE_AVOID_FIRST = on
   assert _digest() == BASE_DIGEST
   r = t198._chain(700, t198._dodge(2.5e-3, 1))
