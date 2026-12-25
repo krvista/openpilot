@@ -530,6 +530,7 @@ def _hod_first_diff(a, b):
   return None
 
 
+@pytest.mark.usefixtures("before_phase220")
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the controller's whole state against a build without the floor's registers)
 def test_hod_label_reaches_only_the_two_documented_sites():
   sc = scen(25, n=1500)

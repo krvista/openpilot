@@ -88,6 +88,7 @@ def onset(cc, g=1.0):
 
 
 # ====================================================================== constants / kill switches
+@pytest.mark.usefixtures("before_phase220")
 def test_constants():
   assert (P.HOLD_CLIMB_RELEASE_FRAMES, P.HOLD_CLIMB_RELEASE_HARD_NM) == (RF, 80.0)
   assert (P.HOLD_CLIMB_RATCHET_FLOOR, P.HOLD_CLIMB_REGRAB_FRAMES) == (0.5, 100)

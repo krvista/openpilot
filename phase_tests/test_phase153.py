@@ -68,6 +68,7 @@ def check_ratchet(rows, g, gr):
 
 
 # ====================================================================== constants / kill switches
+@pytest.mark.usefixtures("before_phase220")
 def test_constants():
   assert P.HOLD_CLIMB_RATCHET is True and P.HOLD_CLIMB_SOFT_FLAT is True
   assert P.HOLD_CLIMB_FREEZE is True and P.HOLD_CLIMB_SOFT is True and P.HOLD_CLIMB_RELEASE_RAMP is True

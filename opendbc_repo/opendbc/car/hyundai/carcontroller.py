@@ -2636,6 +2636,36 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.pcr_last = g
     return g
 
+  def _lfa_return_rise(self, gain_tx, lfa_state: int, active: bool, grip: bool, tqa: float):
+    """Phase 220 (values.py LFA_RETURN_RISE): the message gain's way back after the factory LFA was active on its own.
+    lfr = [the gain to come back to, the lift's own level, frames left]; the attribute exists only from the first frame
+    with the factory LFA active until the way back is over. Reads the chain, writes nothing the chain reads."""
+    P = CarControllerParams
+    st = getattr(self, 'lfr', None)
+    rain = (bool(self.rain_active) or float(self.rain_w or 0.0) >= P.RAIN_CLIMB_MIN_W
+            or getattr(self, 'rain_lim_rate', None) is not None)
+    if gain_tx is None or not active or rain or self.p145_kind is not None:
+      self.__dict__.pop('lfr', None)
+      return gain_tx
+    if lfa_state == 2:              # the car steers on its own: our gain stays 0; the goal is the gain sent last before it
+      if st is None:
+        # (pf_gain: the message gain of the last frame, Phase 217; without that step there is no goal and no lift)
+        self.lfr = [float(getattr(self, 'pf_gain', 0.0)), 0.0, int(P.LFA_RETURN_MAX_FRAMES)]
+      else:
+        st[1] = 0.0
+      return gain_tx
+    if st is None:
+      return gain_tx
+    if gain_tx >= st[0] or st[2] <= 0:
+      del self.lfr
+      return gain_tx
+    st[2] -= 1
+    if grip or not tqa < P.LFA_RETURN_HAND_NM or bool(getattr(self, 'hcf_on', False)):
+      st[1] = gain_tx
+      return gain_tx
+    st[1] = min(st[0], math.floor((max(st[1], gain_tx) + P.LFA_RETURN_RISE) / 0.004 + 1e-6) * 0.004)
+    return max(gain_tx, st[1])
+
   def _zero_cut_hard_only(self, gain_tx, g_free, active: bool, grip: bool, tqa: float, s2_ok: bool):
     """Phase 213 (values.py MDPS_ZERO_CUT_HARD_ONLY): the gain cut of the zero-offset shift reaches the message only
     through hard frames. The shift, the catch-up step, both climb-backs and the Phase 184 lift ran exactly as with the
@@ -3041,6 +3071,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if k in _P184_PCR:   # Phase 184: the climb-back lift's own state (a clone never runs it)
         continue
       if k in _P203_PAC:   # Phase 203: the pull-away cut's own state (a clone never runs it)
+        continue
+      if k in ('lfr', 'fr_free'):   # Phase 220: the way back after the factory LFA (a clone never runs it), free restarts
         continue
       if k in _P217_PF:    # Phase 217: the press floor's own state (a clone never runs it)
         continue
@@ -3775,6 +3807,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if fr_grip and (CC.latActive or not _arm_lat_only):
       self.fr_episode = bool(CarControllerParams.FAST_RETURN and solo)
       self.fr_restarts = 0
+      self.__dict__.pop('fr_free', None)
       self.mh_armed = bool(CarControllerParams.MATCH_HANDOVER and solo)
     self.fr_quiet = min(self.fr_quiet + 1, 10**6) if fr_clean else 0
     if not fr_clean and self.fr_on:
@@ -3787,6 +3820,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if not fr_grip and not blinker_on and self.fr_restarts < CarControllerParams.FAST_RETURN_RESTARTS:
         self.fr_episode = True
         self.fr_restarts += 1
+      elif not fr_grip and not blinker_on and _tqa < CarControllerParams.FAST_RETURN_RESTART_FREE_NM:
+        # Phase 220: the restarts are used up; one more is due if the bus angle then stands far behind (1 = it has been used)
+        self.fr_free = getattr(self, 'fr_free', None) or 0
     if _arm_lat_only and not CC.latActive:
       # Phase 145 (values.py P138_SHADOW): the values the pre-138 rule holds after this lateral-off frame (from its own
       # values while they differ from this controller's, else from this controller's at the start of the frame). While
@@ -5139,7 +5175,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                     _hold0, ant_active, self.ant_firm, self.ant_add_deg)
           _now = (self.aci_gain_last, self.aci_gain_ref, self.ant_sh_last, self.ant_sh_ref)
           self.ay_sh = None if (not self.ay_keep and _st == _now) else _st
-      if fr_clean and (self.fr_on or self.fr_episode):
+      if fr_clean and (self.fr_on or self.fr_episode or getattr(self, 'fr_free', None) is not None):   # (Phase 220: the last)
         # Phase 104: the level the normal ramp is heading for this frame (the target itself: from above, one full step)
         fr_ceiling = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, 2.0, steering_error,
                                                    rate_dn_floor=2.0, **dict(gain_kw, firm=0.0))
@@ -5179,8 +5215,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self.fr_after, self.fr_after_gain, self.fr_after_wire = True, 0.0, False
       self.fr_hold = self.fr_hold or self.fr_on
       self.fr_on = False
-    elif (not self.fr_on and self.fr_episode and self.fr_quiet >= CarControllerParams.FAST_RETURN_FRAMES
-          and abs(fr_target - self.apply_angle_last) > 0.5):
+    elif (not self.fr_on and self.fr_quiet >= CarControllerParams.FAST_RETURN_FRAMES
+          and ((self.fr_episode and abs(fr_target - self.apply_angle_last) > 0.5)
+               # Phase 220: ... or the restarts are used up, the bus angle is held and the request is far ahead of it
+               or (getattr(self, 'fr_free', None) is not None and self.fr_hold
+                   and abs(fr_target - self.tx_angle_last) >= CarControllerParams.FAST_RETURN_RESTART_FREE_DEG))):
+      if not self.fr_episode:
+        self.fr_free = 1
       # (a restart keeps the aftermath gain cap: the gain ramps on from where the cap left it, no step up)
       self.fr_on, self.fr_episode, self.fr_hold, self.fr_frames, self.fr_after_wire = True, False, False, 0, False
       # from the last transmitted angle, at the rate the normal request moves this frame (no rate step either)
@@ -5391,6 +5432,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.fr_gain_cap = effective_aci_gain if (self.fr_after or self.fr_gain_cap is not None) and not self.fr_on else None
       if self.fr_gain_cap is not None and self.fr_gain_cap >= _gain_norm_frame - 1e-6:
         self.fr_gain_cap = None
+    # Phase 220 (values.py FAST_RETURN_RESTART_FREE_NM): after a restart beyond the count the bus angle and the gain are
+    # not those of the build before; a grip without a flag (raw >= RAW_PRESS_NM, not falling) then gets gain 0 at once and
+    # the gain climbs back at the 37a rise cap, so it never meets more than it did
+    # - while the lead, its hold or its aftermath still stands; once the message is the normal path's again, nothing is cut
+    _frf = getattr(self, 'fr_free', None)
+    if _frf is not None:
+      if not (self.fr_on or self.fr_hold or self.fr_after) and self.fr_gain_cap is None:
+        del self.fr_free
+      elif _frf == 1 and _hand_strict and not fr_grip and effective_aci_gain is not None:
+        effective_aci_gain = 0.0
+        self.fr_gain_cap = 0.0
+        if self.fr_after:
+          self.fr_after_gain = 0.0
     # Phase 107: in a hand frame the sent gain x gap is not above the shadow gain x the gap without the anticipation add
     # The wire is a slew-limited follower of the request, so its distance from the wire without the add stays within the
     # recent peak |add| (A: held ANT_ADD_HOLD_FRAMES, then down at ANT_ADD_DECAY_DPS): the gap without the add is at least
@@ -5734,6 +5788,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                          fr_grip, _tqa,
                                          _mz_s2 is not None and math.isfinite(_mz_s2)
                                          and math.isfinite(steer_angle_safe))
+    # Phase 220 (values.py LFA_RETURN_RISE): the way back after the car's own factory LFA - the last lift, on hands-off frames
+    if CarControllerParams.LFA_RETURN_RISE > 0.0:
+      gain_tx = self._lfa_return_rise(gain_tx, lfa_state, bool(ccnc_lka_alt and wire_active and effective_lat_active
+                                                               and not blinker_on), fr_grip, _tqa)
     # Phase 183 (values.py LANE_AVOID_RELEASE_OFF_WIRE): the avoidance release's withheld share on the bus angle - after the
     # lift (its record above stays the build's) and before Phase 172's step. A hand takes the add off; where the panda
     # window cannot take it off in that frame, the last step below lowers the gain by the force ratio.

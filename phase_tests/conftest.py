@@ -122,3 +122,21 @@ def before_phase219(monkeypatch):
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_LATCH", False)
   monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_CONTEXT_ONLY", False)
+
+
+@pytest.fixture
+def before_phase220(monkeypatch):
+  """Phase 220 held off for one test, every part of it: the hands-on detection's longer freeze onset
+  (HOLD_CLIMB_FRAMES_HOD0 30), no lead after the two restarts (FAST_RETURN_RESTART_FREE_NM 0), the
+  slow way back after the car's own factory LFA (LFA_RETURN_RISE 0), the plain dropout freeze also in a bend
+  (LANE_DROPOUT_CURVE_K) and the silent prompt (LANE_DROPOUT_TAKEOVER). Asked for by tests that pin those values, texts
+  or messages; no assertion of a test that asks for it is changed. The new behaviour is pinned in test_phase220.py."""
+  import sys
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "HOLD_CLIMB_FRAMES_HOD0", 30)
+  monkeypatch.setattr(CarControllerParams, "FAST_RETURN_RESTART_FREE_NM", 0.0)
+  monkeypatch.setattr(CarControllerParams, "LFA_RETURN_RISE", 0.0)
+  for mod, name, val in (("openpilot.selfdrive.controls.controlsd", "LANE_DROPOUT_CURVE_K", 1e9),
+                         ("openpilot.selfdrive.selfdrived.events", "LANE_DROPOUT_TAKEOVER", False)):
+    if mod in sys.modules:
+      monkeypatch.setattr(sys.modules[mod], name, val)

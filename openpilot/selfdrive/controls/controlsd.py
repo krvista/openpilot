@@ -852,6 +852,16 @@ LOWCONF_CURVE_K = [1.5e-3, 3.0e-3]   # 1/m: |model action| at which the low-conf
 # SHIPPED OFF (0.0): open decisions in CHANGELOG Phase 93. On: LANE_DROPOUT_UNWIND_MAX_MS = 60.0 / 3.6. Kill: 0.0.
 LANE_DROPOUT_UNWIND_MAX_MS = 0.0
 LANE_DROPOUT_UNWIND_S = 1.0
+# Phase 220 (report §245; drives of 12-25): in a bend the freeze left the car wide - two of the four holds stayed 37-47e-4
+# 1/m short of a plan that was right (49 km/h, a junction without paint: 0.095 held, 0.142 asked per 10 m; the car ran to the
+# centre line and the driver pulled 1101 Nm). A hold that starts IN a bend (|held curvature| >= LANE_DROPOUT_CURVE_K, the
+# level at which Phase 57 trusts the plan with weak lines) follows a plan that winds further in on the same side, at most to
+# LANE_DROPOUT_CURVE_MAX x the held value and at LOWCONF_RELEASE_DPS; when the plan asks for less it goes back to the held
+# value and stays there. On a straight the freeze is unchanged (route of 09-06: the plan swung away from a straight).
+# Kill: LANE_DROPOUT_CURVE_K = 1e9.
+LANE_DROPOUT_CURVE_K = 3.0e-3
+LANE_DROPOUT_CURVE_MIN = 1.1       # the plan must ask for this much more than is held (its jitter is not a tighter bend)
+LANE_DROPOUT_CURVE_MAX = 2.0
 # Phase 115 (report 145, c0 07:53:57): a hand held against op while the lane lines fade. In a 45 km/h left curve the
 # driver steered the car right (press, wheel -25 deg); the model's plan follows the car, and when the press eased off it
 # swung back to the lane (request -25 -> +22 deg, lines 0.06-0.5) while the driver kept holding -200..-320 Nm (under the
@@ -1895,6 +1905,9 @@ class Controls(ControlsExt):
         target = hold_k
         if self.lane_dropout_unwind_frames > int(LANE_DROPOUT_UNWIND_S / DT_CTRL):
           target = float(_clip(new_desired_curvature, min(hold_k, 0.0), max(hold_k, 0.0)))
+        elif (abs(hold_k) >= LANE_DROPOUT_CURVE_K and self._model_nonfinite_frames == 0
+              and new_desired_curvature * hold_k > 0.0 and abs(new_desired_curvature) > LANE_DROPOUT_CURVE_MIN * abs(hold_k)):   # Phase 220
+          target = float(math.copysign(min(abs(new_desired_curvature), LANE_DROPOUT_CURVE_MAX * abs(hold_k)), hold_k))
         if self.lane_dropout_out != target:
           step = LOWCONF_RELEASE_DPS * abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0))) * DT_CTRL
           self.lane_dropout_out = float(_clip(target, self.lane_dropout_out - step, self.lane_dropout_out + step))

@@ -134,6 +134,7 @@ def edges(flags, first=0):
 
 
 # ====================================================================== constants / source
+@pytest.mark.usefixtures("before_phase220")
 def test_constants():
   assert P.HOLD_CLIMB_COUNTS is True
   # the owner's freeze settings and the press thresholds are untouched: only WHEN the run counts changes
@@ -241,6 +242,7 @@ def test_gaps_of_4_5_6_counts(gap, expect):
   assert (first([x[1] for x in r]), first([x[2] for x in r])) == expect
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_side_from_the_counts_and_press_flag():
   rows = [(220.0, -37, -42, False, -1, 0.6)] * 40      # the hand pushes WITH op (wire above the wheel, torque positive)
   assert not any(x[2] for x in bare(rows, True))

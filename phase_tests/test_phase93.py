@@ -89,6 +89,7 @@ def test_a_request_that_stays_lower_is_followed_after_the_wait(sign):
   assert s.lane_dropout_out == pytest.approx(sign * 0.3 * K, rel=0.12)                  # (the request carries the Phase 90 trim)
 
 
+@pytest.mark.usefixtures("before_phase220")
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_a_dip_shorter_than_the_wait_stays_frozen(sign):
   """b5 35:29: the request dipped -7.2 -> -4.9e-3 and was back above the held value after 0.8 s"""
@@ -97,6 +98,7 @@ def test_a_dip_shorter_than_the_wait_stays_frozen(sign):
   assert s.lane_dropout and all(o == out[0] for o in out) and abs(out[0] - hold) <= EPS
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_wind_in_is_still_held_and_the_other_side_stops_at_straight():
   s = latched(); hold = s.lane_dropout_hold_k
   assert all(abs(o - hold) <= EPS for o in trace(s, 200, mk_lanes(2.5 * K, 0.05, 0.05)))
@@ -105,6 +107,7 @@ def test_wind_in_is_still_held_and_the_other_side_stops_at_straight():
   assert s.lane_dropout and min(out) >= -EPS and s.lane_dropout_out == 0.0
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_a_request_back_above_the_held_value_returns_to_it_and_never_beyond():
   s = latched(); hold = s.lane_dropout_hold_k
   low = trace(s, N + 40, mk_lanes(0.3 * K, 0.05, 0.05))
@@ -114,6 +117,7 @@ def test_a_request_back_above_the_held_value_returns_to_it_and_never_beyond():
   assert max_rate_dps(out, low[-1]) <= lrc.LOWCONF_RELEASE_DPS * 1.02
 
 
+@pytest.mark.usefixtures("before_phase220")
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 @pytest.mark.parametrize("request_k", [3e-3, -3e-3])
 def test_turn_exit_inside_a_hold_is_rate_bounded(sign, request_k):
@@ -141,6 +145,7 @@ def test_rate_bounded_when_the_low_confidence_cap_is_not_engaged():
   assert STEP30 * 0.98 <= max(abs(b - a) for a, b in zip(out[:-1], out[1:], strict=True)) <= STEP30 * 1.02
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_the_wait_restarts_when_the_request_is_not_lower():
   s = latched(); hold = s.lane_dropout_hold_k
   for _ in range(3):
@@ -289,6 +294,7 @@ def test_nonfinite_model_is_the_plain_freeze():
   assert all(abs(o - hold) <= EPS for o in out)
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_trim_is_not_applied_to_the_held_value():
   """Phase 90 interaction: the request reaches the limit already trimmed once; the held value is not trimmed again"""
   k = 14e-3

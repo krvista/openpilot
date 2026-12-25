@@ -59,6 +59,7 @@ def check_bounds(g, gr):
 
 
 # ====================================================================== constants / kill switches
+@pytest.mark.usefixtures("before_phase220")
 def test_constants():
   assert P.HOLD_CLIMB_FREEZE is True and P.HOLD_CLIMB_SOFT is True and P.HOLD_CLIMB_RELEASE_RAMP is True
   assert (P.HOLD_CLIMB_SCALE, P.HOLD_CLIMB_DROP_RATE, P.HOLD_CLIMB_RETURN_FRAMES) == (0.8, 0.02, 20)

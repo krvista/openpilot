@@ -72,14 +72,19 @@ def user_soft_disable_alert(alert_text_2: str) -> AlertCallbackType:
 # and the owner's rule is no op-made hands-off warning: the prompt says what op does (holds its steering command) and
 # nothing about the driver's hands. Same status, size, priority and sound (none). Kill: LANE_DROPOUT_NO_HANDS_TEXT = False.
 LANE_DROPOUT_NO_HANDS_TEXT = True
+# Phase 220 (report §245; owner's decision of 12-25): the prompt is a function-limit message, not a hands-off warning (op
+# makes none): op has lost both lines, holds its command and may need the driver. One prompt sound, English text. It is
+# still not shown while the driver steers (selfdrived LaneDropoutHand). Kill: LANE_DROPOUT_TAKEOVER = False (Phase 134).
+LANE_DROPOUT_TAKEOVER = True
 
 
 def lane_dropout_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   return Alert(
     "Lane Lines Lost",
-    "Holding steering" if LANE_DROPOUT_NO_HANDS_TEXT else "Holding steering, keep hands on wheel",
+    ("Hold the Steering Wheel" if LANE_DROPOUT_TAKEOVER else
+     "Holding steering" if LANE_DROPOUT_NO_HANDS_TEXT else "Holding steering, keep hands on wheel"),
     AlertStatus.userPrompt, AlertSize.small,
-    Priority.LOW, VisualAlert.none, AudibleAlert.none, .2)
+    Priority.LOW, VisualAlert.none, AudibleAlert.prompt if LANE_DROPOUT_TAKEOVER else AudibleAlert.none, .2)
 
 
 def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:

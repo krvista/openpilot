@@ -600,6 +600,14 @@ class CarControllerParams:
   FAST_RETURN_FALL_RUN      = 5      # falling for 5 frames in a row (raw 3-frame drop >= 10 Nm): a step onto a resting hand is not a let-go
   FAST_RETURN_FRAMES        = 3        # consecutive let-go frames before the lead starts
   FAST_RETURN_RESTARTS      = 2        # lead restarts per press after an end by torque alone (no flag / press)
+  # Phase 220 (report §245): on the way back into a bend the column torque swings to 120-160 Nm without a hand (the wheel's
+  # own motion). Each swing ended the lead, the two restarts were gone within half a second, and the bus angle then stood
+  # still until the slower normal request had caught up - for 0.4-0.6 s while the request ran 6-22 deg ahead (all three
+  # "turn exceeds limit" alerts of the drives of 12-25). Once the restarts are used up and the last end was a torque below
+  # FREE_NM (no grip), the lead starts again while the bus angle is held and the request is FREE_DEG or more from it. A grip
+  # (raw >= RAW_PRESS_NM) that comes before the message is the normal path's again gets gain 0. Kill: FREE_NM = 0.0.
+  FAST_RETURN_RESTART_FREE_NM = 180.0  # raw |torque|; = HAND_GRIP_NM
+  FAST_RETURN_RESTART_FREE_DEG = 3.0
   FAST_RETURN_DPS           = 50.0     # lead slew bound (deg/s)
   FAST_RETURN_DPS2          = 500.0    # lead slew acceleration bound (deg/s^2): 0 -> 50 deg/s in 0.1 s
   FAST_RETURN_GAIN_RATE     = 0.02     # sent gain rise per frame (0.08 -> 0.9 in ~0.4 s; <= the 37a rise cap 0.04)
@@ -796,7 +804,13 @@ class CarControllerParams:
   # first flag frame to half gain unchanged. Of 253 manoeuvres the first raw-only strict frame moves > 0.1 s later in
   # 27 / 33 / 49 at 160 / 180 / 200. 180: above the factory's median onset, below its upper quartile.
   # Kill: RAW_PRESS_NM = 120.0 (the build before exactly: every message and state output of the 4 drives).
+  # Phase 220 (owner's decision of 12-25): the three hand levels in one place (raw column torque). LIGHT: a hand that rests;
+  # GRIP: a hand that holds against the car (the strict frame's raw leg); PRESS: the EPS flag, 350 Nm for 5 frames, off below
+  # 280 - never lowered. FAST_RETURN_NM (120) is no hand level but the let-go level: below it nobody holds the wheel back.
+  # Every other torque constant in this file states what it is for next to it.
+  HAND_LIGHT_NM             = 60.0
   RAW_PRESS_NM              = 180.0           # strict frame: raw |torque| at/above this with no flag, not falling
+  HAND_GRIP_NM              = RAW_PRESS_NM
   # Phase 122 (report §149, t169; owner request, c4-c9 / t168 lanechange): THE LANE-CHANGE HOLD LETS GO QUICKLY.
   # (B) When the Phase 112 hold ends at blinker off, the cap rises linearly from the hold gain to 1.0 in LC_HOLD_RETURN_S
   # (0 -> 1 in 0.8 s, never above the 37a rise cap), not at 0.25 / s; strict frames keep the Phase 112 cap, so a hand
@@ -1091,6 +1105,16 @@ class CarControllerParams:
   # Kill: False = the build before exactly (the step is not called, no state is made).
   MDPS_ZERO_CUT_HARD_ONLY = True
   MDPS_ZERO_CUT_HARD_NM = 115.0
+  # Phase 220 (report §245): the way back after the car's own factory LFA. When cruise comes on where the car offers HDA, the
+  # car switches its factory LFA on; for 0.2-0.3 s its ADAS controller steers with its own request, our gain is 0 on purpose
+  # (Phase 75e, ACI_HOLD_ZERO_UNRELAYED) and our pulse switches it off. Our gain then climbed by 0.004 a frame: 0.5-2.2 s
+  # until 0.8 (9 of the 38 cruise-on edges of two drives of 12-25; the same since Phase 75). Now the message gain climbs by
+  # LFA_RETURN_RISE a frame, at most to the gain sent before, on frames without a hand (no flag, raw < LFA_RETURN_HAND_NM),
+  # without a blinker and not in rain, for LFA_RETURN_MAX_FRAMES at most. The controller's own chain is untouched: on a hand
+  # frame the message is the build's before in that frame. Kill: LFA_RETURN_RISE = 0.0.
+  LFA_RETURN_RISE = 0.02
+  LFA_RETURN_HAND_NM = 115.0
+  LFA_RETURN_MAX_FRAMES = 300
   # Phase 207 (report 233, log only): carStateSP.mdpsZeroFlags bit 5 = one of the three aftermath caps (Phase 121
   # ANGLE_PASSIVE_EARLY_AFTER_FRAMES, Phase 140 VM_REJECT_AFTER_FRAMES, Phase 124 LOW_SPEED_GRIP_AFTER_FRAMES) holds the
   # message gain below the gain that entered them this frame: the cut to 0 on a strict hand frame inside the 3 s window
@@ -1795,7 +1819,9 @@ class CarControllerParams:
   HOLD_CLIMB_NM           = 150.0
   HOLD_CLIMB_RELEASE_NM   = 120.0
   HOLD_CLIMB_FRAMES       = 10       # 0.1 s
-  HOLD_CLIMB_FRAMES_HOD0  = 30       # 0.3 s while the capacitive HOD reads 0 (hands off)
+  # Phase 220 (report §245; owner's decision of 12-25): the hands-on detection no longer delays the yield. It was 30 (0.3 s
+  # while the capacitive HOD reads 0): a sensor that misses a hand made the car give way 0.2 s later. Kill: 30.
+  HOLD_CLIMB_FRAMES_HOD0  = 10       # = HOLD_CLIMB_FRAMES whatever the HOD reads
   HOLD_CLIMB_MIN_DEG      = 0.5      # |wire - wheel| below this: no direction to oppose (the run restarts)
   HOLD_CLIMB_DECAY_FRAMES = 50       # 0.5 s
   HOLD_CLIMB_DECAY_RATE   = 0.008    # / frame

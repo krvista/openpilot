@@ -201,6 +201,7 @@ GOLDEN_CTL_SAMPLES = [
 ]   # every 0.8 s: commanded curvature (1e-3 / m), commanded angle (deg)
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_car_controller_trace_matches_the_commit_before_the_removal(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   monkeypatch.setattr(P, "ACIGAIN_PRESS_RATE_DN", 0.0)                # Phase 97 (later) lowers the gain under its press

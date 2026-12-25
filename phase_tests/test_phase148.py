@@ -130,6 +130,7 @@ def gains(rows):
 
 
 # ====================================================================== constants / kill switch
+@pytest.mark.usefixtures("before_phase220")
 def test_constants():
   assert P.HOLD_CLIMB_FREEZE is True
   assert (P.HOLD_CLIMB_NM, P.HOLD_CLIMB_RELEASE_NM, P.HOLD_CLIMB_FRAMES, P.HOLD_CLIMB_FRAMES_HOD0) == (150.0, 120.0, 10, 30)
@@ -322,7 +323,10 @@ def test_composes_as_the_final_min():
   # the freeze holds: hcf_on)
   # Phase 213 (later): the hard-frames-only step right after that lift is the sixth; its ceiling is _cc_gain as well
   # and it passes the message on as it is while the freeze holds (hcf_on)
-  assert s[i_hold:i_send].count("gain_tx =") == 6 and "gain_tx = _g_norm" in s[i_hold:i_store]
+  # Phase 220 (later): the way back after the car's own factory LFA is the seventh; it passes the message on as it is while
+  # the freeze holds (hcf_on)
+  assert "'hcf_on'" in s[s.index("def _lfa_return_rise("):s.index("def _zero_cut_hard_only(")]
+  assert s[i_hold:i_send].count("gain_tx =") == 7 and "gain_tx = _g_norm" in s[i_hold:i_store]
   i_pcr = s.index("gain_tx = self._post_cut_rise(gain_tx, _cc_gain,")
   assert i_store < s.index("_cc_gain, _cc_resync = gain_tx, self.mzc_resync") < i_pcr < i_send
   pcr = s[s.index("def _post_cut_rise("):s.index("def _gw_relayed(")]

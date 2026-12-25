@@ -3,6 +3,7 @@
 and it is not shown while the driver is steering (|column torque| >= 120 now, or an EPS press within the last 1 s).
 Display only: controlsd's latch and the steering are untouched; no HOD input.
 Kill: events.LANE_DROPOUT_NO_HANDS_TEXT = False (old text), selfdrived.LANE_DROPOUT_HAND_SUPPRESS = False (always shown)."""
+import pytest
 import os
 
 from openpilot.cereal import log
@@ -28,6 +29,7 @@ def test_shipped_values():
   assert sd.LANE_DROPOUT_HAND_SUPPRESS is True and sd.LANE_DROPOUT_HAND_NM == 120.0 and sd.LANE_DROPOUT_HAND_HOLD_S == 2.0   # Phase 148: 1.0 -> 2.0
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_text_has_no_hands_wording():
   a = _alert()
   assert a.alert_text_1 == "Lane Lines Lost" and a.alert_text_2 == "Holding steering"
@@ -35,6 +37,7 @@ def test_text_has_no_hands_wording():
     assert w not in (a.alert_text_1 + " " + a.alert_text_2).lower()
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_same_priority_and_sound():
   a = _alert()
   assert a.alert_status == AlertStatus.userPrompt and a.alert_size == AlertSize.small
@@ -42,6 +45,7 @@ def test_same_priority_and_sound():
   assert a.duration == int(0.2 / sd.DT_CTRL)
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_text_kill_switch(monkeypatch):
   monkeypatch.setattr(ev, "LANE_DROPOUT_NO_HANDS_TEXT", False)
   a = _alert()

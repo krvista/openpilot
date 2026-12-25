@@ -464,6 +464,7 @@ def gain_trace(seq, **kw):
   return np.array(g)
 
 
+@pytest.mark.usefixtures("before_phase220")
 def test_gain_is_held_at_zero_while_the_factory_lfa_is_active(params):
   seq = [dict(lfa_state=0)] * 100 + [dict(lfa_state=2)] * 100 + [dict(lfa_state=3)] * 40 + [dict(lfa_state=0)] * 100
   g = gain_trace(seq)
