@@ -1,4 +1,5 @@
 """Phase 228/229 versus Phase 227, same v29 NPZ and single segment rlog.
+Use --phase233 for Phase 233 versus Phase 230.
 Screen uses necessary geometry conditions only. Run without --screen for the paired controllers.
 """
 import argparse
@@ -43,7 +44,7 @@ def screen(cd, models, t, speeds):
   return dict(opening=opening, corner=corner)
 
 
-def compare(archive, rlog, screen_only=False):
+def compare(archive, rlog, screen_only=False, phase233=False):
   models = samples(rlog)
   _, cd, _ = chain.rc.load_e184().mk_controls()
   with np.load(archive) as d:
@@ -62,9 +63,13 @@ def compare(archive, rlog, screen_only=False):
     recorded = ((hod >= 1) & (hod <= 4)) | (flags != 0) | (np.r_[flags[2:], 0, 0][:len(flags)] != 0)
     wheel = np.stack([d['ang'], d['mdps_ang2_hold']])[:, start:]
   win = f"{start}:{len(t)}"
-  with patch.object(cd, 'LANE_OPENING_DAMP', False), patch.object(cd, 'CURVE_CONFIRMED_TIMING', False):
+  base = {"LANE_TAPER_DAMP": False}
+  if not phase233:
+    base.update(LANE_OPENING_DAMP=False, CURVE_CONFIRMED_TIMING=False)
+  with patch.multiple(cd, **base):
     a = chain.run(archive, win=win, models=models)
-  b = chain.run(archive, win=win, models=models)
+  with patch.object(cd, 'LANE_TAPER_DAMP', phase233):
+    b = chain.run(archive, win=win, models=models)
   hand |= a['driver_pressed'] | b['driver_pressed']
   delta = abs(a['bus'] - b['bus'])
   proxy = b['gain'] * abs(b['bus'] - wheel) - a['gain'] * abs(a['bus'] - wheel)
@@ -80,6 +85,8 @@ def compare(archive, rlog, screen_only=False):
               expanded_proxy_up=int((expanded & (proxy > 1e-6).any(axis=0)).sum()),
               nearby_angle_changes=int((padded & (delta > .05)).sum()),
               nearby_proxy_up=int((padded & (proxy > 1e-6).any(axis=0)).sum()),
+              raw60_angle_changes=int(((raw >= 60) & (delta > .05)).sum()),
+              raw60_gain_changes=int(((raw >= 60) & (abs(a['gain'] - b['gain']) > 1e-6)).sum()),
               raw60_proxy_up=int(((raw >= 60) & (proxy > 1e-6).any(axis=0)).sum()))
 
 
@@ -87,6 +94,8 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('archive')
   parser.add_argument('rlog')
-  parser.add_argument('--screen', action='store_true')
+  group = parser.add_mutually_exclusive_group()
+  group.add_argument('--screen', action='store_true')
+  group.add_argument('--phase233', action='store_true')
   args = parser.parse_args()
-  print(json.dumps(compare(args.archive, args.rlog, args.screen)))
+  print(json.dumps(compare(args.archive, args.rlog, args.screen, args.phase233)))

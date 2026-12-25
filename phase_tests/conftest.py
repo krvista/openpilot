@@ -150,3 +150,4 @@ def before_phase223(monkeypatch):
   monkeypatch.setattr(cd, "CURVE_ONSET_INTERP", False)
   monkeypatch.setattr(cd, "LANE_OPENING_DAMP", False)
   monkeypatch.setattr(cd, "CURVE_CONFIRMED_TIMING", False)
+  monkeypatch.setattr(cd, "LANE_TAPER_DAMP", False)

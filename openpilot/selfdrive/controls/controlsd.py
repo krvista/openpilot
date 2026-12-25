@@ -442,6 +442,19 @@ _ANT_DT = 0.05 + np.minimum(_ANT_TAU, 0.05)
 # Phases 228–229. Keep the learning, corner firmness and driver takeover paths unchanged.
 LANE_OPENING_DAMP = True
 CURVE_CONFIRMED_TIMING = True
+LANE_TAPER_DAMP = True  # Phase 233, only within the Phase 230 quiet envelope
+
+
+def _taper_input(raw, other, near, ahead, width_delta):
+  """Limit the preview term when the near center and preview correction disagree in a taper."""
+  if not (.05 < abs(near) < .20 and abs(ahead) > .05 and near * ahead < 0. and abs(width_delta) >= .10):
+    return raw
+  total = raw + other
+  if raw * total <= 0.:
+    return raw
+  # One moving edge can displace the center by half the width change. Never reverse either input or sum.
+  ambiguous = abs(raw / ahead) * min(.5 * abs(width_delta), abs(ahead - near))
+  return raw - math.copysign(.5 * min(abs(raw), abs(total), ambiguous), raw)
 
 
 def _update_preview_quiet(state, cs, torque, hand):
@@ -1371,6 +1384,9 @@ class Controls(ControlsExt):
           if LANE_AVOID_WITHHELD and w < w_pre:                                  # Phase 183: the release's share
             r1, re1, rf1 = _lane_raw_parts(mf, v, w_pre, cd_, pd, dist, e0, k_action, cap)
             wh_in = (r1 + re1 + rf1) - (raw + raw_e + raw_f)
+          if (LANE_TAPER_DAMP and not opening and raw and .5 < mf.lane_min_p < .8
+              and abs(k_action) < .001 and _quiet_preview(self, CS, v)):
+            raw = _taper_input(raw, raw_e + raw_f, e0, cd_ + LANE_CENTER_BIAS_M - pd, wd - w0)
     wa_i = wa   # the learned integral uses the raw release weight, the hand reference uses the recovered one
     # Phase 83 bookkeeping: no usable lane for LANE_AVOID_RESET_S forgets the usual spot (another road)
     gap = 0 if seen else getattr(self, "_lc_avoid_gap", 0) + 1
@@ -1855,7 +1871,7 @@ class Controls(ControlsExt):
     self._hand_quiet = 0 if hand_now else min(getattr(self, "_hand_quiet", 10 ** 6) + 1, 10 ** 6)
     self._learn_frozen = LEARN_FREEZE_HANDS and self._hand_quiet < int(round(LEARN_FREEZE_QUIET_S / DT_CTRL))
     _tq_cs = float(getattr(CS, "steeringTorque", 0.0))   # Phase 155 review r1: the hand reference (no HOD)
-    if LANE_OPENING_DAMP or CURVE_CONFIRMED_TIMING:
+    if LANE_OPENING_DAMP or CURVE_CONFIRMED_TIMING or LANE_TAPER_DAMP:
       _update_preview_quiet(self, CS, _tq_cs, hand_now)
     _lcb_hand_update(self, pressed_now or bool(hand & HAND_ON)
                      or (math.isfinite(_tq_cs) and abs(_tq_cs) >= LANE_CENTER_I_HAND_NM))

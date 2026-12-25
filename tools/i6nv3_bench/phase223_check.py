@@ -84,15 +84,15 @@ def compare(archive, rlog):
     wheel = d["ang"][start:]
     s2 = d["mdps_ang2_hold"][start:]
   _, cd, _ = chain.rc.load_e184().mk_controls()
-  settings = cd.LANE_CHECK_INTERIOR, cd.CURVE_ONSET_INTERP, cd.LANE_OPENING_DAMP, cd.CURVE_CONFIRMED_TIMING
+  settings = cd.LANE_CHECK_INTERIOR, cd.CURVE_ONSET_INTERP, cd.LANE_OPENING_DAMP, cd.CURVE_CONFIRMED_TIMING, cd.LANE_TAPER_DAMP
   try:
-    cd.LANE_OPENING_DAMP = cd.CURVE_CONFIRMED_TIMING = False
+    cd.LANE_OPENING_DAMP = cd.CURVE_CONFIRMED_TIMING = cd.LANE_TAPER_DAMP = False
     results = []
     for width, onset in [(False, False), (True, False), (False, True), (True, True)]:
       cd.LANE_CHECK_INTERIOR, cd.CURVE_ONSET_INTERP = width, onset
       results.append(chain.run(archive, win=f"{start}:{len(t)}", models=models))
   finally:
-    cd.LANE_CHECK_INTERIOR, cd.CURVE_ONSET_INTERP, cd.LANE_OPENING_DAMP, cd.CURVE_CONFIRMED_TIMING = settings
+    cd.LANE_CHECK_INTERIOR, cd.CURVE_ONSET_INTERP, cd.LANE_OPENING_DAMP, cd.CURVE_CONFIRMED_TIMING, cd.LANE_TAPER_DAMP = settings
   base = results[0]
   rows = {}
   for name, trial in zip(("width", "timing", "both"), results[1:], strict=True):

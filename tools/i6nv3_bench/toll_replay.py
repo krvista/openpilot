@@ -108,7 +108,8 @@ def compare(archive, rlog, at=None, baseline_check=False, phase223=False):
   with patch.object(cd, 'LANE_CHECK_INTERIOR', phase223 or cd.LANE_CHECK_INTERIOR), \
        patch.object(cd, 'CURVE_ONSET_INTERP', phase223 or cd.CURVE_ONSET_INTERP), \
        patch.object(cd, 'LANE_OPENING_DAMP', not phase223 and cd.LANE_OPENING_DAMP), \
-       patch.object(cd, 'CURVE_CONFIRMED_TIMING', not phase223 and cd.CURVE_CONFIRMED_TIMING):
+       patch.object(cd, 'CURVE_CONFIRMED_TIMING', not phase223 and cd.CURVE_CONFIRMED_TIMING), \
+       patch.object(cd, 'LANE_TAPER_DAMP', not phase223 and cd.LANE_TAPER_DAMP):
     return _compare(cd, archive, rlog, at, baseline_check)
 
 
@@ -132,7 +133,8 @@ def _compare(cd, archive, rlog, at, baseline_check):
               passive=int((base['lat'].astype(bool) & ~base['bus_on']).sum()))
   if baseline_check:
     with patch.object(cd, 'LANE_CHECK_INTERIOR', False), patch.object(cd, 'CURVE_ONSET_INTERP', False), \
-         patch.object(cd, 'LANE_OPENING_DAMP', False), patch.object(cd, 'CURVE_CONFIRMED_TIMING', False):
+         patch.object(cd, 'LANE_OPENING_DAMP', False), patch.object(cd, 'CURVE_CONFIRMED_TIMING', False), \
+         patch.object(cd, 'LANE_TAPER_DAMP', False):
       previous = chain.run(archive, win=win, models=models)
     base, candidate = previous, base
   for mode in ((223,) if baseline_check else (224, 225, 226)):
