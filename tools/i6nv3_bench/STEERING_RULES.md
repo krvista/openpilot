@@ -518,3 +518,9 @@ carStateSP 직렬화 크기는 88에서 112바이트로 늘었다.
 - `LANE_CHECK_INTERIOR`는 현재 위치와 전방 끝점의 기존 2.5–4.6 m 조건을 유지한다. 그 사이에서 좌우 차선의 모든 표본 위치를 검사한다. 중간 폭은 2.2–4.6 m, 현재 폭 대비 ±25% 이내여야 한다. 좁게 읽히는 도로 때문에 중간 최솟값은 안쪽 여유 계산과 맞췄다. 차선의 전방 좌표가 증가하지 않거나 폭 조건을 벗어나면 중앙 보정의 새 입력을 중단하고 기존 필터로 감쇠한다. 요금소 시설물의 위치를 감지하는 기능은 없다.
 - `CURVE_ONSET_INTERP`는 계획 곡률이 기준을 넘지 않으면 진입 예측을 생략한다. 넘으면 처음 통과한 두 표본 사이에서 시간을 선형 보간한다. 기존 조향각 상한, 개입 판정과 복귀, 코너 탈출 설정은 유지한다.
 - 두 스위치를 모두 False로 두면 Phase 222의 계산으로 돌아간다. 재생 시험 방법과 한계는 §247에 있다.
+
+## Phase 224–227 검증 후 설정
+
+- §248 결과에 따라 `LANE_CHECK_INTERIOR=True`, `CURVE_ONSET_INTERP=False`. 중간 폭 검사도 끄려면 `LANE_CHECK_INTERIOR=False`. 224–226의 세 추가 후보는 재생 도구에서만 동작한다.
+- 227은 `finalBusValid`와 `finalBusCounterValid`가 모두 참일 때 ACAN 0x110의 `finalBusCounter`를 쓴다. 카운터 0도 유효하다. 활성 패킷에서 `pressFloorCapped`는 pf_cap이 있음(값 0 포함), `pressFloorDeltaDeciDeg`는 해당 단계의 출력과 입력 기준각 차이(pf_last_c − pf_base_c, 0.1° 단위)다. cap은 이득 제한 상태를 뜻하며 리턴 중에도 보일 수 있다. Phase 221 후 최종 각도는 finalBusAngleDeg에서 읽는다. 카운터와 두 추가 진단은 원시 로그의 packet_audit.py에서 읽으며 기존 v29 NPZ 열은 그대로다.
+- packet_audit는 시간순으로 연속 carStateSP 사이에 패킷이 하나이고 다음 보고까지 50 ms 이내일 때만 짝을 짓는다. 카운터나 각도·이득·활성 불일치를 따로 센다. 구버전이나 경계 누락은 검증 성공으로 세지 않는다. EPS 수신 여부는 이 방식으로 검증할 수 없다.

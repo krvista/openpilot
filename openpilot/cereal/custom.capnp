@@ -692,6 +692,11 @@ struct CarStateSP @0xb86e6369214c01c8 {
   pressFloorActive @42 :Bool;             # pf_on, primary floor branch
   pressFloorTarget @43 :Float32;          # pf_hold, including assisted return
   pressFloorGain @44 :Float32;            # achieved at floor step, before Phase 221
+  # Phase 227. Counter zero is valid. Only interpret the new fields with finalBusCounterValid.
+  finalBusCounterValid @45 :Bool;
+  finalBusCounter @46 :UInt8;
+  pressFloorCapped @47 :Bool;
+  pressFloorDeltaDeciDeg @48 :Int16;  # pf_last_c - pf_base_c before Phase 221
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

@@ -14989,3 +14989,67 @@ CI와 같은 Python 3.11 환경(3.11.18, NumPy 2.4.6, pycapnp 2.3.0)에서 아�
 ```sh
 python -m pytest -q --tb=short phase_tests/test_phase{198,210,221,222,223}.py phase_tests/test_phase107.py phase_tests/test_control_compute.py phase_tests/test_bench_sim.py -k 'phase222 or phase223 or test_what_controlsd_sent_before or test_kill_is_the_build_before or phase107 or control_compute or test_port_of_the_lane_terms'
 ```
+
+## §248 Phase 224–227 요금소·코너 재생과 송신 검증
+
+최종 설정은 중간 폭 검사 켬, §247의 코너 진입 보간 끔이다. 224–226 후보는 벤치에서만 실행한다. 차로 중심 실측치나 시설물과의 물리적 여유는 없다. 녹화 궤적을 고정한 재생으로 실제 통과 오차 감소를 판단할 수 없다.
+
+### 자료와 비교 방법
+
+ccnc-drivelog 29b57ad0에서 요청한 61개 rlog 중 전방 영상 31개, 그중 통과 18건과 저속 무인 통로 1건을 구분했다. 3초 간격으로 장면을 찾고 통과 근처는 1초 간격으로 다시 봤다. 영상으로 확인한 주 분석 대상은 아래와 같다. 두 자리 경로 끝자리, 구간, 첫 carState 기준 근사 초다.
+
+```
+fe_59 17   fe_64 19   fb_13 42   fb_31 23   fb_47 5   fb_116 27
+fa_24 50   f8_8 45    f7_15 33   f5_13 2    f4_19 35  f1_13 54
+f0_18 58   ed_21 35   ec_36 20   e9_18 28   e8_24 47  e5_14 12
+```
+
+통과 ±3초의 모델 2,160개에서 폭·확률·속도 조건이 89회 회복됐고 그중 43회는 1–2개 모델만 유지됐다. 구간 경계는 인접 로그로 연결했다. 아래 제어 재생은 각 구간 안에서 −10초부터 +8초까지 잘라 처음부터 같은 초기 상태로 비교했다. 인접 구간까지 상태를 이월하지 않았다. 선행 모델이 없는 첫 제어 주기는 제외했다. 재생 장치와 손 판정, 두 센서의 이득 × 절대 각도 차 지표는 §247과 같다. 지표 증가는 두 센서 중 하나라도 1e−6을 넘게 커진 프레임 수다. 실제 토크를 뜻하지 않는다.
+
+18건 29,974 제어 프레임, 손 판정 12,342개. 아래 223은 Phase 221과 비교했다. 224–226은 §247의 두 기능을 켠 223에서 후보 하나씩만 바꿨다. 모두 활성 상태 변화 0, 손 판정 중 두 번째 센서 결측 0이었다.
+
+| 후보 | 송신각 변화 프레임 | 최대 차이 | 손 판정 중 이득 증가 | 손 판정 중 지표 증가 |
+|---|---:|---:|---:|---:|
+| 223 중간 폭과 보간 | 301 | 0.2° | 4 | 18 |
+| 224 짧은 복귀가 깨진 뒤 3개 연속 유효 모델 대기 | 591 | 0.2° | 52 | 134 |
+| 225 전방 폭 차이 ≥0.4 m 및 계획·중심 차이 ≥0.5 m에서 중앙 보정 입력 중단 | 435 | 1.4° | 1 | 18 |
+| 226 같은 조건에서 선행 진입만 생략 | 0 | 0° | 0 | 0 |
+
+fb_13에서 보간만 켜면 손 판정 중 지표 증가 3개, 폭 검사만 켜면 송신각 변화 0개였다. 224는 fb_47, fb_116 등에서 보정이 지연된 뒤에도 제어기 상태가 이어져 이득이 바뀌었다. 225 조건은 f7_15 약 27초, e8_24 약 40초의 터널 출구 우곡선과 fb_92 약 31초의 일반 램프에서도 성립했다. 이 조건만으로 통로를 식별할 수 없다. 226은 18건에서 14개 모델의 진입 예측을 제외했지만 요청각 변화가 없었다. 추가 fe 60, 94, 95, 99, 100 전체 재생에서는 226으로 송신각이 83프레임 바뀌었다. 조향 시점이 정확해졌다는 근거가 부족하다.
+
+### 최종 폭 검사와 시점 측정
+
+61개 전체 361,975 제어 주기 중 활성·속도·차선 확률·끝점 폭 조건으로 279,688개를 선별해 중간 폭만으로 49개를 제외했다. 이는 손·차선 변경·소실 등 나머지 제어 조건 적용 전의 수다. 기존 fe 35개도 다시 검사해 추가 거부 0개였다. fe 58, 59가 두 목록에 겹쳐 고유 구간은 94개다. 영상에서 ed_21 약 43초와 e5_14 약 16초는 요금소 통과 뒤 터널 입구였다.
+
+| 구간 | 중간 폭 거부 주기 | 최종 설정과 Phase 221 송신각 차이 프레임 | 최대 차이 |
+|---|---:|---:|---:|
+| ed_21 | 4 | 0 | 0° |
+| e5_14 | 5 | 0 | 0° |
+| c7_48 | 10 | 54 | 0.2° |
+| c7_41 | 15 | 37 | 0.1° |
+| db_17 | 15 | 0 | 0° |
+
+이 5개 구간 29,650프레임을 전체 재생했다. 활성 변화 0개, 손 판정 8,081개 중 이득 및 두 센서 지표 증가 0개. 송신각이 달라진 두 구간은 영상이 없어 궤적 개선을 확인할 수 없다.
+
+corner_response.py는 30 km/h 이상, 좌우 깜빡이·차선 변경·손 판정·송신 누락 없이 ±1초 동안 조향이 활성인 구간에서 요청이 직진 부근에서 5°를 넘어 150 ms 유지되는 시점을 찾는다. 송신각과 측정각도 같은 방향의 같은 기준으로 읽는다. 61개에서 9건, 요청→송신 중앙값 7.5 ms, 송신→측정 227.8 ms. fb_116 56초와 fb_91 23초는 영상에서 분기·램프였다. 신호가 문턱을 넘는 시간 차에는 각도 차와 이득도 반영되므로 이 값을 선행 조향 시간으로 쓰지 않는다.
+
+### Phase 227
+
+영상 통과 ±3초 구간에서 확인한 비활성 송신 123개 모두 다음 carStateSP의 lateralPausedReason이 10(PR_WHEEL_OUTRUN)이었다. 해당 보호 로직과 PRESS_FLOOR 설정은 유지했다. 기존 로그에는 222·227 필드가 없다. 223 기준 재생에서 pf_on 2,901개, pf_on이 꺼지고 pf_hold가 남은 경우 589개는 모의 값이다. 실제 패커의 550개 프레임을 직렬화해 카운터와 각도·이득·활성 상태를 대조했다. 세부 필드는 STEERING_RULES.md 참조.
+
+§247과 같이 한 구간씩 추출한다. 첫 명령은 최초 후보 비교, 두 번째 명령은 현재 설정과 221의 비교다.
+
+```sh
+export PYTHONPATH=.:opendbc_repo
+python tools/i6nv3_bench/toll_replay.py segment.npz rlog.zst --phase223 --at 42
+python tools/i6nv3_bench/toll_replay.py segment.npz rlog.zst --baseline-check
+python tools/i6nv3_bench/toll_replay.py segment.npz rlog.zst --width-screen
+python tools/i6nv3_bench/corner_response.py segment.npz
+python tools/i6nv3_bench/packet_audit.py rlog.zst --bus 0
+```
+
+최종 설정에서 Python 3.11, SciPy 설치, 06e4bce73 이력을 포함한 작업 트리로 아래 102개 시험을 통과했다. 전체 시험 묶음은 완료하지 않았다. 기존 브랜치와 같은 Ruff F 계열 지적 29건이 있고 변경한 Python 파일의 해당 지적은 0건이다.
+
+```sh
+MODEL_AB_TREE="$PWD" PYTHONPATH=.:opendbc_repo python -m pytest -q --tb=short phase_tests/test_model_ab.py phase_tests/test_phase{198,210,221,222,223,224_227}.py phase_tests/test_phase107.py phase_tests/test_control_compute.py phase_tests/test_bench_sim.py -k 'model_ab or phase222 or phase223 or phase224_227 or test_what_controlsd_sent_before or test_kill_is_the_build_before or phase107 or control_compute or test_port_of_the_lane_terms'
+```

@@ -1,5 +1,6 @@
 i6nv3 (Ioniq 6 N, CCNC 각도 제어) — 2026-09-11, sunnypilot hkg-angle-steering-2025 (cfb38312, 2026.003.000) 기반 rebase
 ========================
+* Phase 224–227 — 요금소 복귀·폭 변화·선행 조향 후보를 분리 재생. Phase 223의 중간 폭 검사 유지, 코너 시점 보간은 개입 중 지표 증가로 기본 해제. LKAS_ALT 카운터와 PRESS_FLOOR 각도 차·이득 제한 진단 추가. 보고서 §248.
 * Phase 223 — 차선 중앙 보정 전 전방 구간의 폭을 확인하고, 진입 기준에 도달한 경우에만 50 ms 표본 사이의 교차 시점을 보간. 검증 범위와 복구 방법은 tools/i6nv3_bench/ROUTE8_REPORT.md §247 참조.
 * Phase 222 — CCNC LKAS_ALT 송신 요청과 차선 순보정, 누름 바닥 목표·적용 이득을 carStateSP에 기록. 추출기 v29와 재생에 Phase 221 요청 비율 추가. 조향 출력 변경 없음.
 * 기반: i6n 포트 + Phase 1–34 스택 3-way 이식, opendbc/panda 트리 내 벤더링, 패널 안전 스위트 1907/1907 순정 동일, phase_tests 294건

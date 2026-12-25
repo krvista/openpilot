@@ -147,6 +147,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none", models=None):
              pm_id=np.zeros(L, np.uint16), pm_flags=np.zeros(L, np.uint8), pm_passes=np.zeros(L, np.uint8),   # Phase 212 (log only)
              pm_iv=np.zeros(L, np.uint8), pm_bias=np.zeros(L, np.int8), pm_conf=np.zeros(L, np.uint8), dt_pm=np.zeros(L, np.uint32))
   out["driver_pressed"] = np.zeros(L, bool)
+  out["pf_on"] = np.zeros(L, bool)
+  out["pf_return"] = np.zeros(L, bool)
   gla, glo = (d["gps_lat"].astype(float), d["gps_lon"].astype(float)) if "gps_lat" in R.series and "gps_lon" in R.series else (None, None)
   gps = s.sm["gpsLocationExternal"] = types.SimpleNamespace(latitude=0.0, longitude=0.0, hasFix=False)
   model, mi, hod = None, 0, -1
@@ -220,6 +222,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none", models=None):
       x["mdps_zero_fast"] = mz[k]
     car.step(**x)
     out["driver_pressed"][j] = car.cc.driver_pressed
+    out["pf_on"][j] = bool(getattr(car.cc, "pf_on", False))
+    out["pf_return"][j] = not out["pf_on"][j] and getattr(car.cc, "pf_hold", None) is not None
     hod = hod_k
     out["ccrc"][j] = rc.msg_crc(car.msgs); out["sth"][j] = rc.state_hash(car.cc)
     out["sh_bus"][j] = int(getattr(car.cc, "la_q", 0) or 0) / 10.0; out["sh_flags"][j] = int(getattr(car.cc, "la_why", 0) or 0) & 0xFF

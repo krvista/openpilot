@@ -318,7 +318,7 @@ LANE_CENTER_SPEED_MS = [30.0 / 3.6, 45.0 / 3.6]
 LANE_CENTER_WIDTH_M = (2.5, 4.6)
 LANE_CENTER_WIDTH_RATIO = 0.25
 LANE_CHECK_INTERIOR = True   # Phase 223: inner clearance minimum inside the preview, existing fade on rejection
-CURVE_ONSET_INTERP = True   # Phase 223: first real threshold crossing instead of the next 50 ms bin
+CURVE_ONSET_INTERP = False  # Phase 226: held after hand-frame regressions on paired toll replays (report §248)
 LANE_CENTER_BIAS_M = -0.034
 # Phase 151 (report §185, t209): rain lane-centre fade. In rain mode (carStateSP.rainWeight, the car controller's rain_w)
 # the lane-centre weight is no higher than a SMOOTHED confidence of the inner lines: q = interp(lane_min_p,
