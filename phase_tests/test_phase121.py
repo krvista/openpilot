@@ -177,6 +177,7 @@ def test_fast_return_off_unchanged(monkeypatch):
   assert same(on, off)
 
 
+@pytest.mark.usefixtures("before_phase219")
 @pytest.mark.parametrize("t_re", [0.15, 0.2, 0.35])
 def test_regrab_is_passive_again_in_the_same_frame(t_re):
   # a re-grab while the latch is still held: passive (gain 0) in the first frame that is not a let-go

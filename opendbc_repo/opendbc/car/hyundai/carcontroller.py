@@ -3281,6 +3281,17 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.pto_c, self.pto_bus_last_c = n_c - b_c, n_c
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
 
+  def _press_floor_window(self, v_ego: float):
+    """Phase 219: the governor's (delta, max, last) in CAN units on a frame the angle latch holds passive - the governor
+    block of update() (Phase 38-2 / 75a) runs on lat-effective frames only. The same two limits by the same rules; the
+    last angle is not used by _press_floor (it keeps the angle really sent, pf_last_c)."""
+    P, AL = CarControllerParams, self.params.ANGLE_LIMITS
+    vg = max(v_ego, 1.0)
+    d_can = max(int(min(get_max_angle_delta_vm(vg, self.BASELINE_VM, self.params), AL.MAX_ANGLE_RATE) * 10.0) - 1, 1)
+    if P.TX_GOVERNOR_MIRROR and v_ego * CV.MS_TO_KPH >= P.TX_GOVERNOR_MIRROR_MIN_KPH:
+      d_can = max(d_can, int(min(get_max_angle_delta_vm(max(vg - 1.0, 1.0), self.BASELINE_VM, self.params), AL.MAX_ANGLE_RATE) * 10.0))
+    return d_can, max(int(get_max_angle_vm(vg, self.BASELINE_VM, self.params) * 10.0) - 1, 5), None
+
   def _press_floor(self, CS, lat_on: bool, gain_tx, bus_tx: float, base_act: bool, gate: bool, blink: bool, grip: bool,
                    hb: bool, hand: bool, tqa: float, req: float, wheel: float, s2, gov_can, meas: float, v_kph: float,
                    wire_active):
@@ -3318,8 +3329,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     Not at all (the build's message, or the way back to it): blinker / lane-change hold / op lane change and
     PRESS_FLOOR_BLINKER_FRAMES after, below PRESS_FLOOR_MIN_KPH, either wheel angle beyond PRESS_FLOOR_MAX_WHEEL_DEG,
     rain, the factory-LFA follow band, a rejected echo, no STEERING_ANGLE_2, no governor, and every frame in which
-    lateral is not effective (parking, low-speed grip, scenario gate, reverse, camera faults, VM reject, grant wait,
-    the angle latch) or which Phase 172 sends passive. Lateral off clears the state. The Phase 145 clones do not run it."""
+    lateral is not effective (parking, low-speed grip, scenario gate, reverse, camera faults, VM reject, grant wait; the
+    angle latch only with PRESS_FLOOR_LATCH off, Phase 219) or which Phase 172 sends passive. Lateral off clears the state. The Phase 145 clones do not run it."""
     P = CarControllerParams
     big = 10 ** 6
     if not lat_on:
@@ -3361,7 +3372,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       i_hi = min(max(math.floor(w_lo + 1e-3), r_c), max(math.floor(w_hi + 1e-3), r_c))
     if elig:
       top = max(max(P.PRESS_FLOOR_V), max(P.PRESS_FLOOR_RELEASE_V))
-      if age > int(P.PRESS_FLOOR_ARM_FRAMES):
+      ctx = age <= int(P.PRESS_FLOOR_ARM_FRAMES)
+      if not ctx:
         f = 0.0
       elif hb:
         f = float(_interp(tqa, P.PRESS_FLOOR_NM_BP, P.PRESS_FLOOR_V))
@@ -3373,6 +3385,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       else:
         g_w = f if hb else max(f, start - P.PRESS_FLOOR_RISE)
       g_w = math.floor(g_w / 0.004 + 1e-6) * 0.004
+      if not ctx and hold is None and P.PRESS_FLOOR_CONTEXT_ONLY:
+        g_w = 0.0     # Phase 219: past the context only a floor that is on the message goes down; none starts from the build's gain
       # (a press-bound frame that follows a floor frame keeps the floor while the build's gain is within the press
       # floor's own range: the build's gain flickers between 0 and about 0.03 under a press, the message does not)
       if g_w > 0.0 and (g_w > g_b + 1e-9 or (hb and hold is not None and g_b <= max(P.PRESS_FLOOR_V) + 1e-9)):
@@ -5772,14 +5786,24 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # Within PRESS_FLOOR_ARM_FRAMES of a press, where the message above carries less than the floor (an active frame
     # riding the wheel with gain near 0, or the wheel-outrun passive frame), the frame goes out active with the floor
     # gain and a bus angle that leans from the wheel toward the request by a bounded amount. Not with a blinker / lane
-    # change, below PRESS_FLOOR_MIN_KPH, beyond PRESS_FLOOR_MAX_WHEEL_DEG, in rain, or in any lat-inactive frame.
+    # change, below PRESS_FLOOR_MIN_KPH, beyond PRESS_FLOOR_MAX_WHEEL_DEG, in rain, or in any lat-inactive frame but the angle latch's (Phase 219).
+    _pf_latch = False
     if CarControllerParams.PRESS_FLOOR and self.p145_kind is None:
+      # Phase 219 (values.py PRESS_FLOOR_LATCH): also on a frame that is passive because of the angle latch and nothing
+      # else. Such a frame that carries the floor is packed as an ordinary lat-active frame (pf_latch below); the latch,
+      # its anchors, its exit and the paused indication run on unchanged.
+      _pf_latch = bool(CarControllerParams.PRESS_FLOOR_LATCH and solo and ccnc_lka_alt and ap_passive and CC.latActive
+                       and apply_steer_req and not self.was_in_reverse and not in_passthrough and not cam_stale_tripped
+                       and not fault_lfa_bool and not vm_reject_persistent and not self.parking_mode_active
+                       and not self.lat_ungranted and CarControllerParams.TX_GOVERNOR and lkas_alt_cam_msg is not None)
       gain_tx, bus_tx, wire_active = self._press_floor(
         CS, bool(CC.latActive), gain_tx, bus_tx, bool(wire_active and not self.txl_passive and lkas_alt_cam_msg is not None),
-        bool(ccnc_lka_alt and effective_lat_active and lkas_alt_cam_msg is not None and not self.txl_passive),
+        bool(ccnc_lka_alt and (effective_lat_active or _pf_latch) and lkas_alt_cam_msg is not None and not self.txl_passive),
         bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
-        fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa, op_curv_safe, steer_angle_safe, _mz_s2, _gov_can,
+        fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa, op_curv_safe, steer_angle_safe, _mz_s2,
+        self._press_floor_window(v_ego_safe) if (_pf_latch and _gov_can is None) else _gov_can,
         meas_angle_for_panda, v_ego_safe * CV.MS_TO_KPH, wire_active)
+      _pf_latch = bool(_pf_latch and wire_active)
     if self.p145_kind is None:
       # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
       # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two
@@ -5841,7 +5865,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if not (math.isfinite(_ang) and math.isfinite(_g)):
         raise ValueError("non-finite LKAS_ALT value")
     else:
-      can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, effective_lat_active, apply_torque, self.lkas_icon,
+      can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, bool(effective_lat_active or _pf_latch), apply_torque, self.lkas_icon,
                                                            apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg,
                                                            wire_active=wire_active and not self.txl_passive,
                                                            mads_lka_icon=mads_lka_icon,

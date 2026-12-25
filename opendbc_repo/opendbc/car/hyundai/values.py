@@ -1361,6 +1361,17 @@ class CarControllerParams:
   PRESS_FLOOR_BLINKER_FRAMES   = 300              # frames after a blinker / lane-change frame with no floor (3 s)
   PRESS_FLOOR_MIN_KPH          = 30.0
   PRESS_FLOOR_MAX_WHEEL_DEG    = 40.0
+  # Phase 219 (report §244; owner's decision of 12-25: "the floor also in the angle latch"): the press floor on frames
+  # that are passive because of the angle latch alone (a hand held the wheel at 40 deg or more, until 0.5 s after it).
+  # First drives with the floor: the latch held 38 % / 16 % of the press frames within 40 deg and 13 of 27 let-go's in a
+  # bend began in it, with the largest unwinds. Same floor, bounds and exclusions as on every other frame (30 km/h up,
+  # wheel within 40 deg, no blinker, no rain); the frame is packed as an ordinary lat-active frame, so no combination of
+  # fields is new to the car. The latch itself and its indication are unchanged. Kill: PRESS_FLOOR_LATCH = False.
+  PRESS_FLOOR_LATCH            = True
+  # Phase 219: no floor without a press. Past the 2 s context the floor started from the build's own last gain when that
+  # gain was cut (a 120-180 Nm frame): up to 8 frames of 0.092, 0.080 ... with no press. Only a floor that is on the
+  # message goes down past the context. Kill: PRESS_FLOOR_CONTEXT_ONLY = False.
+  PRESS_FLOOR_CONTEXT_ONLY     = True
   MDPS_ZERO_FAST_LEARN = True
   MDPS_ZERO_FAST_MIN_KPH = 20.0
   MDPS_ZERO_FAST_MAX_TQ = 120.0

@@ -111,3 +111,14 @@ def before_phase218(monkeypatch):
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_NM_BP", [400.0, 500.0])
   monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_V", [0.032, 0.012])
+
+
+@pytest.fixture
+def before_phase219(monkeypatch):
+  """Phase 219 (values.py PRESS_FLOOR_LATCH / PRESS_FLOOR_CONTEXT_ONLY) held off for one test: the press floor as Phase
+  218 shipped it - today's passive frame in the angle latch, and the floor's way down also from the build's own gain.
+  Asked for by tests that pin 'an angle-latch frame is a passive frame' on their own drives; no assertion of a test
+  that asks for it is changed. The new frames are pinned in test_phase219.py."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_LATCH", False)
+  monkeypatch.setattr(CarControllerParams, "PRESS_FLOOR_CONTEXT_ONLY", False)
