@@ -66,6 +66,12 @@ def ccsp_withheld(s):
   return min(max(wh, -5.0), 5.0) if math.isfinite(wh) else 0.0
 
 
+def ccsp_first(s):
+  """Phase 221: CarControlSP.laneAvoidFirstPct of a Controls object, as controlsd_ext.state_control_ext publishes it; 0 for a
+  tree without it."""
+  return max(0, min(int(round(100.0 * (1.0 - float(getattr(s, "_lc_wh_af", 1.0))))), 100))
+
+
 def ccsp_share(s):
   """Phase 198 (log only): CarControlSP.laneShareWithheldDeg / laneShareInnerDeg / laneShareInnerFlags of a Controls
   object, as controlsd_ext.state_control_ext publishes them; (0.0, 0.0, 0) for a tree without them."""
@@ -202,6 +208,7 @@ def run(route_npz, win=None, carry=True, mdps_zero="none"):
     if carry:
       x.update(press_fade_deg=f4[0], corner_ahead=f4[1], corner_ahead_add_deg=f4[2], slip_hold_side=f4[3])
       x["lane_avoid_withheld_deg"] = wh   # Phase 183
+      x["lane_avoid_first"] = ccsp_first(s)   # Phase 221
     if mz is not None:
       x["mdps_zero_fast"] = mz[k]
     car.step(**x)

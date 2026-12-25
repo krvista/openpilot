@@ -486,6 +486,12 @@ struct CarControlSP @0xa5cd762cd951a455 {
   placeInterventions @23 :UInt8;
   placeBias @24 :Int8;
   placeConfidence @25 :UInt8;
+  # i6n Phase 221: the model's avoidance goes first: how much of the lane share (laneAvoidWithheldDeg, which stays in full)
+  # the car controller takes off the bus angle again, in % (controlsd LANE_AVOID_FIRST: 100 x (1 - w), w -> 0 while the
+  # plan moves to the inside of a curve by more than the curve explains). The car controller's last step does it, only on
+  # frames without a hand (_avoid_first_off_wire). 0 = nothing (default: old logs, replay). It lies in the word
+  # placePasses opened: no byte more per message.
+  laneAvoidFirstPct @26 :UInt8;
 
   struct Param {
     key @0 :Text;

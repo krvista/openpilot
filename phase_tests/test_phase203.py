@@ -146,12 +146,12 @@ def test_the_step_is_the_last_thing_on_the_message_and_changes_the_gain_only():
   # the chain's own angle is read before the two angle steps
   assert src.index("_pac_b0 = bus_tx") < src.index("self._lane_avoid_bus(")
   # between the step and the packer the angle and the gain are set by Phase 204's cap and by Phase 217's press floor
-  # (values.py PRESS_FLOOR, its own bounds in test_phase217.py) only: Phase 204's cap (values.py
+  # (values.py PRESS_FLOOR, its own bounds in test_phase217.py) and Phase 221's step (its bounds in test_phase221.py) only: Phase 204's cap (values.py
   # HOLD_CLIMB_COUNTS, later in the same build), one more min on it - the gain goes down to that cap where it is above it,
   # so the message is at most what this step gave
   tail = src[at:src.index("create_steering_messages(", at)]
   sets = [m.group(0) for m in re.finditer(r"[^\n]*\b(gain_tx|bus_tx)\s*(,[^=\n]*)?=[^=][^\n]*", tail.split("\n", 3)[3])]
-  assert [x.strip() for x in sets] == ["gain_tx, self.hcc_bound = self.hcc_cap, True", 'gain_tx, bus_tx, wire_active = self._press_floor(']
+  assert [x.strip() for x in sets] == ["gain_tx, self.hcc_bound = self.hcc_cap, True", 'gain_tx, bus_tx, wire_active = self._press_floor(', 'gain_tx, bus_tx = self._avoid_first_off_wire(']
   assert re.search(r"and gain_tx is not None and gain_tx > self\.hcc_cap \+ 1e-9\):\n\s+gain_tx, self\.hcc_bound = self\.hcc_cap, True", tail)
   assert "apply_angle=bus_tx" in src[at:] and "effective_aci_gain=gain_tx" in src[at:]
 

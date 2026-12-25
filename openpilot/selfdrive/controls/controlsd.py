@@ -570,6 +570,28 @@ LANE_WEAK_PROB = [0.3, 0.5]
 LANE_AVOID_WITHHELD_BSM = True
 LANE_AVOID_WITHHELD_BSM_HOLD_S = 1.0
 LANE_AVOID_WITHHELD_BSM_RISE_S = 0.3
+# Phase 221 (report 246, owner's decision of 12-25: the model's avoidance goes first): both parts of the lane share come off
+# the bus angle with one weight w that goes to 0 while the plan's move to the inside of the curve is too large for the curve
+# it is in. The plan cuts every corner to the inside, and by more the sharper the corner is: an ordinary cut is a part of
+# the arc of the curve, and at the entry of a bend it is there before the wheel turns, so the move is measured against the
+# curvature AHEAD (the K of Phase 186: the larger of the plan's over the next 3 s and the measured one), not against the
+# action's of this moment as the release of Phase 83 does (which lets go in ordinary bend entries as well, by design).
+#   x = (plan - lane centre at the preview distance, + = inside) - (the usual spot, where that is inside)
+#       - LANE_AVOID_FIRST_CURVE x |K| L^2 / 2
+# w follows 1 at LANE_AVOID_FIRST_DEV_M[0] .. 0 at [1], over LANE_AVOID_FIRST_FADE_S[0] on the way down (full scale) and
+# [1] on the way back. The usual spot is the one of the last frame at w = 1 (a young average takes over a move within 2-3 s,
+# and the share would come back during it); without a known one the lane centre is it. 1 again (at the slow rate) without
+# a curve, lines or a plan to read, with a blinker or in a lane change; 1 at once with lateral off. The published shares,
+# their gates and every state behind them stay those of the build without it; w goes beside them
+# (CarControlSP.laneAvoidFirstPct = 100 x (1 - w)), and the last step on the car's message takes that part of the share off
+# the bus, on frames without a hand only (carcontroller _avoid_first_off_wire): how the car yields to a hand depends on the
+# share that was on the bus the frame before, so a share faded here changed the gain a hand meets. The request is unchanged,
+# and no hand signal is read here. What it cannot see: a small move (or one
+# in a sharp bend) around something is as large as an ordinary cut and keeps its share. Kill: LANE_AVOID_FIRST = False.
+LANE_AVOID_FIRST = True
+LANE_AVOID_FIRST_DEV_M = [0.10, 0.25]
+LANE_AVOID_FIRST_CURVE = 0.25
+LANE_AVOID_FIRST_FADE_S = [0.3, 1.5]
 # (2) Log only: the two parts of CarControlSP.laneAvoidWithheldDeg after their gates (laneShareWithheldDeg,
 # laneShareInnerDeg) and why the inner share is 0 or reduced this frame (laneShareInnerFlags):
 LIS_UNUSABLE = 1 << 0     # blinker / lane change / press / dropout, no plan curvature, lines or plan unreadable or too short,
@@ -1360,6 +1382,24 @@ class Controls(ControlsExt):
       return 1.0
     return float(_clip((n * DT_CTRL - LANE_AVOID_WITHHELD_BSM_HOLD_S) / max(LANE_AVOID_WITHHELD_BSM_RISE_S, DT_CTRL), 0.0, 1.0))
 
+  def _lane_avoid_first(self, mf, CS, usable):
+    """Phase 221: one control step of the weight w (0..1, _lc_wh_af) of the lane share on the bus against a plan that moves to the
+    inside of the curve by more than the curve explains (see LANE_AVOID_FIRST); usable False = blinker / lane change."""
+    target, kp, kn = 1.0, mf.k_ahead if usable else None, float(self.curvature)      # curvature + = right
+    w = getattr(self, "_lc_wh_af", 1.0)
+    if w >= 1.0:                                                         # (the usual spot from before the move: it learns the move)
+      self._lc_wh_afu = getattr(self, "_lc_usual", None) or 0.0
+    if kp is not None and math.isfinite(kn) and math.isfinite(float(CS.vEgo)) and mf.lane_min_p > LANE_WEAK_PROB[0]:
+      k = kp if abs(kp) > abs(kn) else kn
+      dist = float(_clip(max(float(CS.vEgo), 1.0) * LANE_CENTER_T_S, LANE_CENTER_L_M[0], LANE_CENTER_L_M[1]))
+      pv = mf.lane_preview(dist) if abs(k) > LANE_AVOID_WITHHELD_K[0] else None
+      if pv is not None and all(LANE_INNER_WIDTH_M[0] <= wd <= LANE_INNER_WIDTH_M[1] for wd in pv[3:]):
+        side = 1.0 if k > 0.0 else -1.0
+        x = side * (pv[2] - pv[1]) - max(side * self._lc_wh_afu, 0.0) - LANE_AVOID_FIRST_CURVE * abs(k) * dist ** 2 / 2.0
+        if math.isfinite(x):
+          target = float(_interp(x, LANE_AVOID_FIRST_DEV_M, [1.0, 0.0]))
+    self._lc_wh_af = max(w - DT_CTRL / LANE_AVOID_FIRST_FADE_S[0], target) if target < w else min(w + DT_CTRL / LANE_AVOID_FIRST_FADE_S[1], target)
+
   def _lane_share_deg(self, mf, CS, whk, usable, st="_lc_wh"):
     """A share (curvature) as published: wheel degrees, Phase 186: only in a curve, only toward its outside."""
     wd = (math.degrees(float(self.VM.get_steer_from_curvature(-whk, max(float(CS.vEgo), 1.0), 0.0)))
@@ -1756,6 +1796,8 @@ class Controls(ControlsExt):
             bg = self._lane_bsm_weight(self._lc_wh_deg)
             if bg < 1.0:
               self._lc_wh_deg = self._lc_wh_deg * bg if bg > 0.0 else 0.0
+          if LANE_AVOID_FIRST:   # Phase 221: the model's avoidance goes first (a weight beside the shares, for the car controller)
+            self._lane_avoid_first(mf, CS, free)
           self._lc_wh_part, self._lc_wh_inner, self._lc_wh_why = self._lc_wh_deg, 0.0, 0   # Phase 198: the parts (log only)
           if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
             whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
@@ -1813,6 +1855,8 @@ class Controls(ControlsExt):
         if LANE_AVOID_WITHHELD_CURVE:
           self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
           self._lc_wh_wide = False   # Phase 191
+        if LANE_AVOID_FIRST:
+          self._lc_wh_af = 1.0   # Phase 221
         if LANE_INNER_SHARE:   # Phase 189
           self._lc_whn = self._lc_whn_y = self._lc_whn_g = self._lc_whn_cut = 0.0
           self._lc_whn_past, self._lc_whn_d = None, []

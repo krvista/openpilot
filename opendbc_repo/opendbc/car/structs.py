@@ -165,6 +165,7 @@ class CarControlSP:
   placeInterventions: int = auto_field()         # Phase 212 (log only): interventions there (hand left << 4 | hand right)
   placeBias: int = auto_field()                  # Phase 212 (log only): learned lateral move, 0.02 m, + = left
   placeConfidence: int = auto_field()            # Phase 212 (log only): 0-100
+  laneAvoidFirstPct: int = auto_field()          # Phase 221: % of the lane share taken off the bus on frames without a hand (0 = none)
 
   @auto_dataclass
   class Param:
