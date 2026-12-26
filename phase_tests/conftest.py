@@ -168,3 +168,12 @@ def before_phase263(monkeypatch):
   if cd is not None:
     monkeypatch.setattr(cd, "HAND_LANE_GAP_SEND", False)
     monkeypatch.setattr(cd, "PREVIEW_QUIET_NO_HOD", False)
+
+
+@pytest.fixture
+def before_phase264(monkeypatch):
+  """Phase 264 (values.py LETGO_LIFT) held off for one test: the angle latch and the low-speed grip latch keep op passive
+  for their full 0.5 s after a clean let-go. Asked for by tests whose compared window runs past a let-go on their own
+  drives; no assertion of a test that asks for it is changed. The new frames are pinned in test_phase264.py."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "LETGO_LIFT", False)

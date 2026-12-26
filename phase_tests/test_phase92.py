@@ -176,6 +176,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the compared window runs 0.1 s past the let-go)
 @pytest.mark.usefixtures("_before_phase203")
 def test_driver_on_the_wheel_is_handled_as_before(params):
   """a hand pressing during the tail: the anchor to the wheel and the gain under the hand are those of the kill value"""

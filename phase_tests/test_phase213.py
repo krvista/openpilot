@@ -132,6 +132,7 @@ def test_constants():
   assert (P.POST_STEP_CUT_RISE, P.POST_STEP_CUT_QUIET_FRAMES) == (1.0, 3)
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: the digest covers every attribute of the controller; its log adds hand_log)
 def test_kill_is_the_build_before():
@@ -332,12 +333,15 @@ OWN_LIFTS = []
 
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase203")
+# (Phase 264, later: with its let-goes the last drive no longer reaches the zero-offset cut that n_cut asks for; the others run with it)
 @pytest.mark.parametrize("seed", SEEDS)
-def test_the_gain_record_with_the_step_on(tap, seed):
+def test_the_gain_record_with_the_step_on(tap, seed, request):
   """test_phase205.test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit, which asks for
   _before_phase213 because it pins GC_LIFT to the Phase 184 lift alone, here as shipped: the same drives, the same
   statements line for line (the four stages are the gains of the chain, every cut has its bit and no bit stands without
   its cut), and the lift bit is the Phase 184 lift's or this step's"""
+  if seed == SEEDS[-1]:
+    request.getfixturevalue("before_phase264")
   s = Sim()
   seen = 0
   n_cut = {"zero": 0, "last": 0, "lift": 0, "p107": 0, "counts": 0}

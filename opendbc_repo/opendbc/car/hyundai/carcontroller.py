@@ -194,6 +194,10 @@ _P138_SYNC = frozenset((
 ))
 _P145_OWN = frozenset(('p145_kind', 'p138_shadow', 'p138_v', 'p138_diff', 'p138_frames', 'p138_stepped', 'p138_cap',
                        'p138_bound', 'dry_shadow', 'dry_stepped', 'dry_tail', 'p145_failed', 'p145_failures'))
+# Phase 264: the let-go lift's own state. A clone runs without the lift, so it never holds these values
+_P264_LGL = frozenset(('lgl_on', 'lgl_done', 'lgl_open', 'lgl_win', 'lgl_go', 'lgl_did', 'lgl_force', 'lgl_turn', 'lgl_bl_age', 'lgl_run',
+                       'lgl_wheel', 'lgl_drop', 'lgl_save', 'lgl_keep', 'lgl_req', 'lgl_yield', 'lgl_fall', 'lgl_from', 'lgl_lead', 'lgl_aim', 'lgl_calm', 'lgl_plain',
+                       'lgl_away'))
 # the rain weight's residual (tau 10 s, never exactly 0) and the rates blended by it
 # Phase 148: the hold-climb freeze's own state and the message gain it lowered. A clone never runs the freeze (it is the
 # path without it), so the convergence check skips these (as before Phase 148, which had none of them, except
@@ -758,6 +762,32 @@ def process_hud_alert(enabled, fingerprint, hud_control):
 
 class CarController(CarControllerBase, EsccCarController, LeadDataCarController, LongitudinalController, MadsCarController,
                     IntelligentCruiseButtonManagementInterface):
+  # Phase 264: the same lift from the PRESENT wheel, for both let-go latches below 60 km/h (values.py LETGO_LIFT_*).
+  # Defaults on the class: with LETGO_LIFT = False no instance ever holds them, its state is the build before's
+  lgl_on = False           # a latch is held but op steers from the wheel (every frame since the lift was a let-go)
+  lgl_done = False         # this let-go had its lift and it was taken back: none until the next hand frame
+  lgl_open = False         # a lift happened and one of the two latches is still held (keeps the aftermath armed)
+  lgl_win = False          # from a lift / a blinker's lead until its aftermath window is over
+  lgl_go = False           # the let-go with the lift / the blinker's lead is still running (no hand since)
+  lgl_did = False          # ... and had a lift (a blinker alone starts no lead: the same let-go without one has none)
+  lgl_force = None         # the last limit on gain x |bus - wheel| while the lift's force limit still binds
+  lgl_turn = False         # that limit came from a blinker / lane change
+  lgl_bl_age = 10**6       # frames since a blinker / lane change
+  lgl_run = 0              # frames in a row the wheel ran away from the request faster than a free wheel
+  lgl_wheel = None         # the last wheel angles (LETGO_LIFT_RATE_FRAMES + 1)
+  lgl_keep = False         # a blinker during this let-go: its lead / lift runs as without one
+  lgl_req = None           # the last requests (LETGO_LIFT_REQ_FRAMES + 1)
+  lgl_away = 1.0           # gain cap with a blinker away from the held side (None: a lift has just begun)
+  lgl_from = 0.0           # |wheel| where the lift began
+  lgl_lead = 0.0           # deg the bus angle leads a falling request toward straight
+  lgl_aim = None           # ... the angle that gives, on a frame that does
+  lgl_fall = 0.0           # deg/s the request falls back toward straight (at once up, fading down)
+  lgl_yield = None         # gain cap while the wheel unwinds by itself behind a request that falls back
+  lgl_plain = 0            # let-go frames in a row without a blinker
+  lgl_calm = 0             # frames since the last strict hand frame
+  lgl_drop = False         # this frame took the lift back: a passive frame goes out (the bus angle is the wheel's again)
+  lgl_save = None          # the state the held latch keeps, given back when the lift is taken back
+
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     EsccCarController.__init__(self, CP, CP_SP)
@@ -1868,6 +1898,166 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if xt is not None:
       self.lc_sa_xt = xt
 
+  def _letgo_lift(self, CC, clean, grip, tqa, turn, kph, req, wheel, scen_ok):
+    """Phase 264 (values.py LETGO_LIFT_*): while the angle-passive latch or the low-speed grip latch holds op passive after
+    a clean let-go, lift only the passivity once the request lies beside the PRESENT wheel. The latches and their
+    counters run on; the first frame that breaks a condition is passive again and gets the latch's own state back.
+    Returns True while op steers under a held latch."""
+    P = CarControllerParams
+    self.lgl_bl_age = 0 if (turn or CC.leftBlinker or CC.rightBlinker or self.lc_on) else min(self.lgl_bl_age + 1, 10**6)
+    if self.lgl_wheel is None:
+      self.lgl_wheel = deque(maxlen=P.LETGO_LIFT_RATE_FRAMES + 1)
+    self.lgl_wheel.append(wheel)
+    if self.lgl_req is None or req is None:
+      self.lgl_req = deque(maxlen=P.LETGO_LIFT_REQ_FRAMES + 1)
+    if req is not None:
+      self.lgl_req.append(req)
+    # (the request moves in steps: its fall toward straight counts at once and fades out)
+    q = self.lgl_req
+    back = math.copysign(1.0, wheel) * (q[0] - q[-1]) / (max(len(q) - 1, 1) * DT_CTRL) if q else 0.0     # deg/s
+    self.lgl_fall = max(back, self.lgl_fall * P.LETGO_LIFT_LEAD_FADE, 0.0) if self.lgl_go and self.lgl_did else 0.0
+    lead = min(max(self.lgl_fall - P.LETGO_LIFT_LEAD_DPS, 0.0) * P.LETGO_LIFT_LEAD_S, P.LETGO_LIFT_LEAD_DEG)
+    self.lgl_lead = min(max(lead, self.lgl_lead - P.LETGO_LIFT_LEAD_STEP), self.lgl_lead + P.LETGO_LIFT_LEAD_STEP) if self.lgl_go and self.lgl_did else 0.0
+    self.lgl_aim = None
+    lat = bool(CC.latActive)
+    self.lgl_drop = False
+    held = (self.angle_passive_active and not self.ap_early_out) or self.low_speed_cam_latched
+    if self.lgl_win and not self.ap_after_armed and self.ap_after_left <= 0 and self.lgl_yield is None:
+      self.lgl_win, self.lgl_go, self.lgl_force, self.lgl_away = False, False, None, 1.0
+    if not clean:
+      self.lgl_done = False
+    if grip or (tqa >= P.FAST_RETURN_NM and not self.fr_falling):
+      self.lgl_go = self.lgl_did = False      # a hand (a blinker is none)
+    if not lat or not (self.angle_passive_active or self.low_speed_cam_latched):
+      self.lgl_open = False       # both latches are gone: the aftermath window starts
+    if not lat or (self.lgl_on and not held):
+      self.lgl_on, self.lgl_save, self.lgl_run = False, None, 0
+      return False
+    if not held:
+      return False
+    ok = (clean and tqa < P.LETGO_LIFT_NM and req is not None and not self.lc_on
+          and P.LETGO_LIFT_MIN_KPH <= kph and not self.parking_mode_active and not self.was_in_reverse
+          and not self.lat_ungranted and self.vm_reject_consecutive_frames == 0
+          and not (self.in_low_speed_zone and not (self.low_speed_scen_ok and scen_ok)))
+    if ok:
+      side = math.copysign(1.0, req)
+      ran = -side * (wheel - self.lgl_wheel[0]) / (max(len(self.lgl_wheel) - 1, 1) * DT_CTRL)   # deg/s away from the request
+      self.lgl_run = self.lgl_run + 1 if ran > P.LETGO_LIFT_RUN_PER_S * abs(wheel) + P.LETGO_LIFT_RUN_DPS else 0
+      ok = side * wheel > -P.LETGO_LIFT_CROSS_DEG and self.lgl_run < P.LETGO_LIFT_RUN_FRAMES
+      # (a wheel beyond the vehicle-model limit: the latch would end into the reject passive, the lift would not)
+      ok = ok and abs(wheel) <= min(get_max_angle_vm(max(kph * CV.KPH_TO_MS, 1.0), m, self.params) for m in (self.VM, self.BASELINE_VM))
+    if not self.lgl_on:
+      if not (ok and not self.lgl_done and self.fr_quiet >= P.FAST_RETURN_FRAMES and kph < P.LETGO_LIFT_MAX_KPH
+              and abs(req) >= P.LETGO_LIFT_MIN_DEG
+              and -P.LETGO_LIFT_BEHIND_DEG <= side * (req - wheel) <= float(_interp(kph, P.LETGO_LIFT_SPEEDS_KPH, P.LETGO_LIFT_AHEAD_V))):
+        return False
+      self.lgl_save, self.lgl_from = (self.fr_episode, self.fr_restarts, self.mh_armed), abs(wheel)
+      self.lgl_on = self.lgl_did = self.lgl_go = self.lgl_open = self.lgl_win = self.ap_after_armed = True
+      # (from the force of the last frame: 0 after a passive one)
+      self.lgl_force, self.lgl_yield, self.lgl_fall, self.lgl_away = self.mh_gain_last * abs(self.tx_angle_last - wheel), None, 0.0, None
+    elif not ok:
+      # passive again: what the held latch would have kept (the lead and the handover not used, the gain path at 0)
+      ep, rs, mh = self.lgl_save
+      if not grip:
+        self.fr_episode, self.fr_restarts, self.mh_armed = ep, rs, mh
+      self.fr_on = self.fr_hold = self.fr_after = False
+      self.fr_gain_cap = None
+      self.aci_gain_last = self.aci_gain_ref = self.ant_sh_last = self.ant_sh_ref = 0.0
+      self.lgl_drop = True
+      self.lgl_on, self.lgl_open, self.lgl_save, self.lgl_run, self.lgl_done = False, False, None, 0, clean
+      self.lgl_force = None
+      return False
+    return True
+
+  def _letgo_yield(self, gain, gap, wheel, sending):
+    """Phase 264 (values.py LETGO_LIFT_YIELD_*): the message gain while the wheel stands outside the place a falling request
+    leads it to and the bus angle (rate window) cannot pull it there faster than it returns by itself: down. Only lowers."""
+    P = CarControllerParams
+    if gain is None or not sending or not self.lgl_go or not self.lgl_req or P.LETGO_LIFT_LEAD_S <= 0.0:
+      self.lgl_yield = None
+      return gain
+    side, req = math.copysign(1.0, wheel), self.lgl_req[-1]
+    want = 1.0
+    if self.lgl_lead > 0.0:
+      u = self.lgl_wheel
+      run = max(side * (wheel - u[0]) / (max(len(u) - 1, 1) * DT_CTRL), 0.0)     # deg/s, the wheel outward
+      out = side * wheel + run * P.LETGO_LIFT_YIELD_RUN_S - max(side * req - self.lgl_lead, 0.0)
+      pull = gain * max(-side * gap, 0.0) / max(abs(wheel), 1.0)
+      want -= float(_interp(out, P.LETGO_LIFT_YIELD_DEG, [0.0, 1.0])) * float(_interp(pull, P.LETGO_LIFT_YIELD_PULL, [1.0, 0.0]))
+    last = gain if self.lgl_yield is None else self.lgl_yield
+    up = P.LETGO_LIFT_YIELD_UP[int(gap * wheel < 0.0)]
+    want = min(max(want, last - P.LETGO_LIFT_YIELD_DN), last + up)
+    if want >= gain:
+      self.lgl_yield = None
+      return gain
+    self.lgl_yield = want
+    return math.floor(want / 0.004 + 1e-6) * 0.004
+
+  def _letgo_force(self, gain, gap, sending, wheel=0., blinker=0):
+    """Phase 264: the message gain so that gain x |bus - wheel| of a lift grows by LETGO_LIFT_FORCE_STEP a frame at most and
+    stays within LETGO_LIFT_FORCE_MAX while a latch is held; afterwards the step limit alone runs until it no longer binds,
+    by LETGO_LIFT_TURN_STEP from twice that force on (a wheel pulled out faster cannot turn back with the request).
+    A blinker / lane change after a hand while a cut lead still stands out: from LETGO_LIFT_FORCE_TURN on by
+    LETGO_LIFT_TURN_STEP a frame (a fixed limit would hold itself: a force too small to bring the wheel to the lead never
+    ends the lead). First the two gain limits: the yield above, and the one of a blinker away from the held side."""
+    P = CarControllerParams
+    gain = self._letgo_yield(gain, gap, wheel, sending)
+    if self.lgl_yield is not None and self.lgl_force is None and gain is not None:
+      self.lgl_force = gain * abs(gap)     # (the force comes back by LETGO_LIFT_FORCE_STEP a frame after it)
+    # a blinker away from the held side: the gain that pulls the wheel outward goes down to LETGO_LIFT_AWAY_GAIN
+    away = self.lgl_go and ((wheel < 0.0 and blinker == 1) or (wheel > 0.0 and blinker == -1))
+    if self.lgl_away is None:           # (a lift under a blinker that was on already starts there)
+      self.lgl_away = P.LETGO_LIFT_AWAY_GAIN if away else 1.0
+    self.lgl_away = (max(self.lgl_away - P.LETGO_LIFT_AWAY_STEP, P.LETGO_LIFT_AWAY_GAIN) if away
+                     else min(self.lgl_away + P.LETGO_LIFT_AWAY_STEP, 1.0))
+    if gain is not None and gap * wheel > 0.0 and gain > self.lgl_away:
+      gain = math.floor(self.lgl_away / 0.004 + 1e-6) * 0.004
+    # a bus angle that pulls the wheel away from straight, further than the request (or the led angle) stands (the rate window
+    # or a cut lead under a blinker holds it there): the force of that place at most, by more leads less while a latch is held
+    over = False
+    if (gain is not None and sending and (self.lgl_go or self.lgl_bl_age <= P.LETGO_LIFT_BLINKER_FRAMES) and self.lgl_req
+        and P.LETGO_LIFT_LEAD_S > 0.0 and gap * (wheel + gap) > 0.0):
+      side = math.copysign(1.0, gap)      # (the way it pulls, not the wheel's sign: that one flips as the wheel crosses straight)
+      free = side * ((self.lgl_req[-1] if self.lgl_aim is None else self.lgl_aim) - wheel) + P.LETGO_LIFT_AIM_DEG
+      if self.lgl_on and self.lgl_aim is not None:
+        # (a wheel that is only now pulled outward would meet the request coming back; a big angle returns fast by itself. The
+        # angle at the lift, not the present one: a wheel that falls inside would lose its hold and fall further)
+        free -= float(_interp(self.lgl_from, P.LETGO_LIFT_AIM_WHEEL_DEG, P.LETGO_LIFT_AIM_LEADS)) * self.lgl_lead
+      if abs(gap) > free:
+        gain, over = math.floor(gain * max(free, 0.0) / abs(gap) / 0.004 + 1e-6) * 0.004, True
+        if self.lgl_force is None:
+          self.lgl_force = gain * abs(gap)     # (its end gives the force back by steps, too)
+    turn = (not self.lgl_go and self.lgl_bl_age <= P.LETGO_LIFT_BLINKER_FRAMES
+            and (self.fr_on or self.fr_hold))     # (its lead still stands out)
+    first, self.lgl_turn = turn and not self.lgl_turn, turn
+    much = gain is not None and gain * abs(gap) > 2.0 * P.LETGO_LIFT_FORCE_MAX
+    if much and self.lgl_go and self.lgl_force is None:
+      # (the bus angle follows the request faster than a wheel that stays: from there on by the small step, too)
+      self.lgl_force = 2.0 * P.LETGO_LIFT_FORCE_MAX
+    if gain is None or (self.lgl_force is None and not first):
+      return gain
+    if not sending:
+      self.lgl_force = 0.0
+      return gain
+    pull = False
+    if first:
+      lim = min(P.LETGO_LIFT_FORCE_TURN, math.inf if self.lgl_force is None else self.lgl_force + P.LETGO_LIFT_FORCE_STEP)
+    else:
+      # (a wheel that stands outside a falling request is pulled back toward straight sooner and with more)
+      pull = self.lgl_lead > 0.0 and gap * wheel < 0.0 and bool(self.lgl_req) and (wheel - self.lgl_req[-1]) * wheel > 0.0
+      slow = turn or self.lgl_force >= 2.0 * P.LETGO_LIFT_FORCE_MAX and not pull
+      lim = self.lgl_force + (P.LETGO_LIFT_TURN_STEP if slow else P.LETGO_LIFT_PULL_STEP if pull else P.LETGO_LIFT_FORCE_STEP)
+    if self.lgl_on:
+      lim = min(lim, P.LETGO_LIFT_PULL_MAX if pull else P.LETGO_LIFT_FORCE_MAX)
+    elif self.lgl_keep:
+      lim = min(lim, 2.0 * P.LETGO_LIFT_FORCE_MAX)
+    if gain * abs(gap) > lim:
+      gain = math.floor(lim / abs(gap) / 0.004 + 1e-6) * 0.004
+      self.lgl_force = lim       # (the limit, not the force sent: the 0.004 grid may round a step away)
+    else:
+      self.lgl_force = gain * abs(gap) if self.lgl_on or turn or over or much or self.lgl_yield is not None else None
+    return gain
+
   def _gain_caps(self, CS, lat_on: bool, gain, active: bool, tq_raw: float, v_kph: float, blinker_on: bool, k_req: float):
     """Phase 111 (early yield) and Phase 112 (lane-change hold), values.py EARLY_YIELD_* / LC_HOLD_*. Both are caps on the
     message gain: the result is min(gain, caps) on the 0.004 grid, never above the gain passed in. Nothing of the normal
@@ -2940,6 +3130,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         setattr(sh, k, copy.copy(v))
     self._p145_own_packer(sh)
     sh.p138_shadow, sh.dry_shadow, sh.p145_kind, sh.p138_diff, sh.p138_cap = None, None, kind, False, None
+    for k in _P264_LGL:
+      sh.__dict__.pop(k, None)     # (Phase 264: a clone runs without the lift)
     if kind == 'p138':
       sh.fr_episode, sh.mh_armed, sh.fr_restarts = self.p138_v
     return sh
@@ -3065,7 +3257,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     sh = sh.__dict__
     idle = not (self.fr_episode or self.fr_on or self.fr_hold or self.fr_after or self.mh_armed or self.mh_on)
     for k, v in self.__dict__.items():
-      if k in _P145_OWN or k in _P138_SYNC or k in _P148_HCF or k in _P155_MZC or k in skip or (idle and k in _P138_DORMANT):
+      if k in _P145_OWN or k in _P264_LGL or k in _P138_SYNC or k in _P148_HCF or k in _P155_MZC or k in skip or (idle and k in _P138_DORMANT):
         continue
       if k in _P162_CC:
         continue
@@ -3876,7 +4068,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # effective_lat_active; the 4 Nm/frame slew smooths both edges.
     # Phase 31b (review): computation hoisted inside the gate — it was
     # evaluated and discarded on every passive frame.
-    if self.prev_eff_lat_active:
+    # Phase 264: under a lift the latches count on the torque they would see (passive: raw), so they end when they would
+    _prev_act = self.prev_eff_lat_active and not self.lgl_on
+    if _prev_act:
       lat_acc_est = (v_ego_safe ** 2) * abs(math.tan(math.radians(
         steer_angle_safe / max(self.CP.steerRatio, 1.0)))) / max(self.CP.wheelbase, 1.0)
       # Phase 31 refit (see values.py and compute_hold_torque).
@@ -3930,7 +4124,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # worsening passive self-latch/sticky-release by 20/16 Nm. Use the
     # raw-calibrated 250 (exit 200, the weeks-validated point) whenever the
     # compensation is gated off; 230 applies only where it was fitted.
-    pressed_base = (CarControllerParams.DRIVER_PRESSED_NM if self.prev_eff_lat_active
+    pressed_base = (CarControllerParams.DRIVER_PRESSED_NM if _prev_act
                     else CarControllerParams.DRIVER_PRESSED_RAW_NM)
     pressed_thr = pressed_base * (0.8 if self.driver_pressed else 1.0)
     self.driver_pressed_cnt = int(_clip(self.driver_pressed_cnt + (1 if driver_tq > pressed_thr else -1),
@@ -3967,6 +4161,25 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _hand_strict = fr_grip or (_tqa >= CarControllerParams.RAW_PRESS_NM and not self.fr_falling)
     fr_clean = (CarControllerParams.FAST_RETURN and solo and not fr_grip and not blinker_on
                 and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling))
+    if CarControllerParams.LETGO_LIFT and self.p145_kind is None:
+      self.lgl_plain = min(self.lgl_plain + 1, 10**6) if fr_clean else 0
+    if CarControllerParams.LETGO_LIFT and self.p145_kind is None and (blinker_on or self.lgl_keep):
+      # Phase 264: a blinker during a let-go does not cut its running lead / lift (values.py LETGO_LIFT_*)
+      self.lgl_keep = bool(blinker_on and solo and not fr_grip and not self.lc_on and bool(CC.latActive)
+                           and (_tqa < CarControllerParams.FAST_RETURN_NM or self.fr_falling)
+                           and (self.lgl_keep or v_ego_safe * CV.MS_TO_KPH < CarControllerParams.LETGO_LIFT_MAX_KPH)
+                           # (a lead that runs, or is due right after the hand, or a latch)
+                           and (self.fr_on or self.angle_passive_active or self.low_speed_cam_latched
+                                or (self.fr_episode and (self.lgl_keep or self.lgl_calm <= CarControllerParams.LETGO_LIFT_DUE_FRAMES)))
+                           # (a request on the other side of straight is another manoeuvre, not this bend)
+                           and bool(self.lgl_req)
+                           and self.lgl_req[-1] * math.copysign(1.0, steer_angle_safe) > -CarControllerParams.LETGO_LIFT_CROSS_DEG)
+      if self.lgl_keep:
+        if not self.lgl_go:
+          self.lgl_yield, self.lgl_fall = None, 0.0
+        # (more gain, or a lead further on, than the build before: its aftermath starts anew after the last such frame)
+        self.lgl_win = self.lgl_go = self.ap_after_armed = True
+      fr_clean = fr_clean or self.lgl_keep
     # Phase 145: a pre-138 clone runs the pre-138 rule (arming while lateral is off too)
     _arm_lat_only = CarControllerParams.FAST_RETURN_ARM_LAT_ONLY and self.p145_kind != 'p138'
     _fr_on0 = self.fr_on            # (the re-grab block below reads the lead state from before this frame)
@@ -4013,6 +4226,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     mh_target = None    # Phase 108: the hands-off level the handover gain rises to
     mh_hold0 = False    # Phase 108: the normal path holds the gain at 0 (nobody receives it)
     mh_req = None       # Phase 108: op's request this frame (before the Phase 104 lead smooths its own copy)
+    _req264 = None     # Phase 264: the same request
     # Phase 28 (0x41 yank fix, see values.py): override-episode memory used
     # by the release re-anchor. NOTE the arm level (100) is hands-off-
     # reachable by design necessity (hands-off driver_tq p75 = 111). The
@@ -4152,7 +4366,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # measured rolling-passive bar level (p50 147-233 Nm), self-firing
     # hands-off. The keep/release path is left ungated so an episode that
     # legitimately fired op-active still ends on the driver's let-go.
-    blinker_anchor_raw = (blinker_concession and self.prev_eff_lat_active
+    blinker_anchor_raw = (blinker_concession and _prev_act
                           and driver_tq >= CarControllerParams.BLINKER_ANCHOR_TORQUE_NM)
     if self.blinker_anchor_on:
       self.blinker_anchor_hold += 1
@@ -4915,14 +5129,17 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # its 50-frame exit run on unchanged underneath: any frame that is not a let-go puts op passive again in that frame
     # (the HEAD state), so the gain only rises in let-go frames. Unwinding toward the request (self-centring), low speed
     # (junction / parking turns) and every other case keep the 50-frame exit. Kill: ANGLE_PASSIVE_EARLY = False.
-    if not fr_clean:
+    # (Phase 264: a blinker ends this early end as before, the lift below takes over in the same frame: the latch's own torque
+    # count stays the build before's)
+    if not fr_clean or self.lgl_keep:
       self.ap_wheel0 = steer_angle_safe
     _ap_kph = v_ego_safe * CV.MS_TO_KPH
     if (not (self.angle_passive_active and fr_clean) or _ap_kph < CarControllerParams.ANGLE_PASSIVE_EARLY_MIN_KPH
-        or self.vm_reject_consecutive_frames > 0):
+        or self.vm_reject_consecutive_frames > 0 or self.lgl_keep):
       self.ap_early_out = False     # (below the speed floor, or the request beyond the vehicle-model limit: Phase 5e)
     elif (not self.ap_early_out and CarControllerParams.ANGLE_PASSIVE_EARLY and solo and ccnc_lka_alt
           and self.fr_quiet >= CarControllerParams.FAST_RETURN_FRAMES and fr_target is not None
+          and (not CarControllerParams.LETGO_LIFT or self.p145_kind is not None or self.lgl_plain >= CarControllerParams.FAST_RETURN_FRAMES)
           and math.isfinite(steer_angle_safe)):
       _band = float(_interp(_ap_kph, CarControllerParams.MATCH_HANDOVER_SPEEDS_KPH,
                             CarControllerParams.MATCH_HANDOVER_DEG_V))
@@ -4937,14 +5154,29 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if _away or _match:
         self.ap_early_out = True
         self.ap_after_armed = True
+    # Phase 264: the lift for a let-go beside the request (both latches; it may clear in_passthrough)
+    if CarControllerParams.LETGO_LIFT and solo and ccnc_lka_alt and self.p145_kind is None:
+      self.lgl_calm = 0 if _hand_strict else min(self.lgl_calm + 1, 10**6)
+      if self._letgo_lift(CC, fr_clean, fr_grip, _tqa, blinker_on or op_lc_active, _ap_kph, fr_target, steer_angle_safe,
+                          scen_raw):
+        in_passthrough = False
+      _req264 = fr_target
     # aftermath: the latch ended after an early end -> the window (the state may differ from HEAD's for a while)
     if not bool(CC.latActive):
-      self.ap_after_armed, self.ap_after_left, self.ap_after_cap = False, 0, None
-    elif self.ap_after_armed and not self.angle_passive_active:
-      self.ap_after_armed, self.ap_after_left = False, CarControllerParams.ANGLE_PASSIVE_EARLY_AFTER_FRAMES
+      # (Phase 264: a lift before the drop keeps the window: the build before may come back with less gain, Phase 145)
+      self.ap_after_left = CarControllerParams.LETGO_LIFT_AFTER_FRAMES if self.lgl_win else 0
+      self.ap_after_armed, self.ap_after_cap = False, None
+    elif self.ap_after_armed and not self.angle_passive_active and not self.lgl_open:
+      self.ap_after_armed = False
+      self.ap_after_left = CarControllerParams.LETGO_LIFT_AFTER_FRAMES if self.lgl_win else CarControllerParams.ANGLE_PASSIVE_EARLY_AFTER_FRAMES
     elif self.ap_after_left > 0:
-      self.ap_after_left -= 1
-    ap_passive = self.angle_passive_active and not self.ap_early_out
+      # (Phase 264: the window of a lift ends 0.5 s after the last frame with a hand, a resting one too, or a blinker: until
+      # then the build before may still be behind, in its gain or with a let-go lead that is used up here - and not while a
+      # force limit still binds: its end would be a step)
+      if not (self.lgl_win and self.ap_after_left == 1 and (self.lgl_plain < CarControllerParams.ANGLE_PASSIVE_EXIT_FRAMES
+                                                            or self.lgl_force is not None)):
+        self.ap_after_left -= 1
+    ap_passive = self.angle_passive_active and not self.ap_early_out and not self.lgl_on
     # Phase 140 (audit cc2-1): the VM-reject passive (Phase 5e, PR_VM_REJECT) held apply_angle_last on the old large
     # angle, so the limiter rejected every frame and the passive never ended after a slow hands-off unwind. It anchors
     # to the wheel below; once the wheel is back inside the envelope op resumes through the 73b engage taper. Where that
@@ -5378,7 +5610,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # measured angle exactly as the panda resets desired_angle_last.
     # Phase 104: fast-return lead (values.py FAST_RETURN_*). Only on a clean let-go, actively steering, no blinker, no
     # factory-LFA band, no rejected echo; it never writes the normal state.
-    fr_ok = (fr_clean and ccnc_lka_alt and effective_lat_active and bool(CC.latActive) and not blinker_on
+    fr_ok = (fr_clean and ccnc_lka_alt and effective_lat_active and bool(CC.latActive) and (not blinker_on or self.lgl_keep)
              and not self.gw_band_prev and not bool(getattr(CS, "tx_rejected", False))
              and fr_target is not None and fr_ceiling is not None and effective_aci_gain is not None)
     if not fr_ok:
@@ -5449,6 +5681,21 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           or abs(fr_target - self.apply_angle_last) <= abs(fr_target - self.fr_angle) + 0.05):
         self.fr_hold = False
     fr_want = self.fr_angle if (self.fr_on or self.fr_hold) else self.apply_angle_last
+    if self.lgl_go and _req264 is not None and effective_lat_active:
+      # Phase 264: the request comes back toward straight faster than the lead / the taper follows: the bus angle does not
+      # stay outside it (it would pull the wheel past the request), it returns at LETGO_LIFT_BACK_DPS
+      # (a request that has crossed straight: back to straight, no further)
+      _s = math.copysign(1.0, fr_want)
+      _back = max(_s * _req264, 0.0, _s * self.tx_angle_last - CarControllerParams.LETGO_LIFT_BACK_DPS * DT_CTRL)
+      if _s * fr_want > _back:
+        fr_want = _s * _back
+        if self.fr_on or self.fr_hold:
+          self.fr_angle = fr_want
+          self.fr_rate = 0.0
+      if self.lgl_lead > 0.0 and _req264 * steer_angle_safe > 0.0 and _s * _req264 > 0.0:
+        # ... and leads it (this frame's message only: the lead's own state stays)
+        self.lgl_aim = _s * max(_s * _req264 - self.lgl_lead, 0.0)
+        fr_want = _s * min(_s * fr_want, _s * self.lgl_aim)
     _gov_can = None                 # Phase 106: the governor's (delta, max) in CAN units this frame
     wire_active = effective_lat_active
     # Phase 165: CCNC angle platform only - BASELINE_VM exists only there (__init__), and the governor mirrors that
@@ -5499,6 +5746,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           self.wheel_outrun_driver_age = min(self.wheel_outrun_driver_age + 1, 10 ** 6)
         _driver = (not CarControllerParams.WHEEL_OUTRUN_NEEDS_DRIVER
                    or self.wheel_outrun_driver_age <= CarControllerParams.WHEEL_OUTRUN_DRIVER_RECENT_FRAMES)
+        if self.lgl_on:
+          _driver = False   # Phase 264: a free wheel unwinding from a let-go (a hand turning it ends the lift by itself)
         if not self.wheel_outrun_passive:
           if self.wheel_outrun_hot >= CarControllerParams.WHEEL_OUTRUN_ENTRY_FRAMES and _driver:
             self.wheel_outrun_passive = True
@@ -5782,7 +6031,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                      and gain_tx < effective_aci_gain - 1e-6) else None
     # Phase 108: matched handover (values.py MATCH_HANDOVER_*). Only in let-go frames; on the message gain only.
     if CarControllerParams.MATCH_HANDOVER:
-      _mh_ok = (fr_clean and ccnc_lka_alt and effective_lat_active and bool(CC.latActive) and wire_active and not blinker_on
+      _mh_ok = (fr_clean and ccnc_lka_alt and effective_lat_active and bool(CC.latActive) and wire_active
+                and (not blinker_on or self.lgl_keep)
                 and not self.gw_band_prev and not bool(getattr(CS, "tx_rejected", False)) and not mh_hold0
                 and mh_target is not None and gain_tx is not None and mh_req is not None
                 and math.isfinite(steer_angle_safe)
@@ -5831,6 +6081,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     _ac_in = gain_tx   # (Phase 207: the gain entering the three aftermath caps)
     gain_tx, self.ap_after_cap = _after_cap_step(gain_tx, self.ap_after_cap, bool(self.ap_after_armed or self.ap_after_left > 0),
                                                  _hand_strict)
+    if self.lgl_win:   # Phase 264: the force of a lift, by step and by size (message gain only)
+      gain_tx = self._letgo_force(gain_tx, wire_tx - steer_angle_safe, bool(wire_active and effective_lat_active), steer_angle_safe,
+                                  int(bool(CS.out.leftBlinker)) - int(bool(CS.out.rightBlinker)))
     # Phase 140 aftermath (audit cc2-1, values.py VM_REJECT_AFTER_FRAMES): while a VM-reject passive in which op anchored
     # where HEAD would not is held, while HEAD would still be stuck in it (vmr_head_stuck: no time limit, cleared only by
     # a HEAD anchor or lat off), and until VM_REJECT_AFTER_FRAMES after that anchor / the last hand frame, a hand frame
@@ -6025,12 +6278,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       _pf_latch = bool(CarControllerParams.PRESS_FLOOR_LATCH and solo and ccnc_lka_alt and ap_passive and CC.latActive
                        and apply_steer_req and not self.was_in_reverse and not in_passthrough and not cam_stale_tripped
                        and not fault_lfa_bool and not vm_reject_persistent and not self.parking_mode_active
-                       and not self.lat_ungranted and CarControllerParams.TX_GOVERNOR and lkas_alt_cam_msg is not None)
+                       and not self.lat_ungranted and CarControllerParams.TX_GOVERNOR and lkas_alt_cam_msg is not None
+                       and not self.lgl_drop)
       gain_tx, bus_tx, wire_active = self._press_floor(
         CS, bool(CC.latActive), gain_tx, bus_tx, bool(wire_active and not self.txl_passive and lkas_alt_cam_msg is not None),
-        bool(ccnc_lka_alt and (effective_lat_active or _pf_latch) and lkas_alt_cam_msg is not None and not self.txl_passive),
+        bool(ccnc_lka_alt and (effective_lat_active or _pf_latch) and lkas_alt_cam_msg is not None and not self.txl_passive
+             and self.lgl_yield is None),   # (Phase 264: the floor would hold the wheel out while it unwinds by itself)
         bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
-        fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa, op_curv_safe, steer_angle_safe, _mz_s2,
+        fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa,
+        op_curv_safe if self.lgl_aim is None else self.lgl_aim, steer_angle_safe, _mz_s2,   # (Phase 264: the led bus angle)
         self._press_floor_window(v_ego_safe) if (_pf_latch and _gov_can is None) else _gov_can,
         meas_angle_for_panda, v_ego_safe * CV.MS_TO_KPH, wire_active)
       _pf_latch = bool(_pf_latch and wire_active)

@@ -90,6 +90,7 @@ LEAK_ALLOWED = frozenset({
   # frames-since counters: far past every threshold that reads them after 70 s, or saturated in the fresh controller
   "ant_quiet", "fr_quiet", "mzc_quiet", "hod_touch_clear_frames", "parking_engage_age",
   "ay_bl_age", "ay_hand_age",   # Phase 176: read against 100 / 50 frames
+  "lgl_bl_age", "lgl_calm", "lgl_plain",   # Phase 264: read against 25 / 10 / 50 frames
   # NOT aged / cleared while lateral is off (they only count on governed frames; the torque run is read before it is
   # written): after 70 s they still say 'the driver just moved the wheel', which can only make the first wheel-outrun
   # passive frame come sooner (less authority, never more)
@@ -644,6 +645,9 @@ def leak_pair(seed, n_hist=2000):
 @pytest.mark.parametrize("seed", [0] if not LONG else list(range(8)))
 def test_lateral_off_leaves_nothing_behind(seed):
   sa, sb = leak_pair(seed)
+  # (Phase 264: registers with their fresh value on the class, on the instance only once written)
+  own = {k: getattr(ccmod.CarController, k) for k in ccmod._P264_LGL}
+  sa, sb = {**own, **sa}, {**own, **sb}
   diff = sorted(k for k in set(sa) | set(sb) if k not in sa or k not in sb or not _same(sa[k], sb[k]))
   assert not [k for k in diff if k not in LEAK_ALLOWED], {k: (sa.get(k), sb.get(k)) for k in diff if k not in LEAK_ALLOWED}
   assert diff, "the history left nothing at all: the scenario no longer exercises the latches"

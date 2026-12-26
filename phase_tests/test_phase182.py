@@ -208,6 +208,7 @@ def _trace():
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: a digest over every attribute of an earlier build)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase203")

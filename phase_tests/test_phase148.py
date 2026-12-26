@@ -152,6 +152,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the drives of this test let go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
@@ -160,6 +161,7 @@ def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
   assert _trace() == P148_DIGEST                   # HOLD_CLIMB_SOFT = False (this file's fixture) = Phase 148 exactly
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the drives of this test let go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_is_head_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -200,6 +202,7 @@ def test_release_below_120_climbs_back_then_identical():
   assert (np.diff(g[rel:rel + 30]) <= 0.04 + 1e-6).all()
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the drives of this test let go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 def test_release_ramp_switch(monkeypatch):
   """HOLD_CLIMB_RELEASE_RAMP (owner decision, §180 1): True = the climb-back after a let-go (hands-off frames below

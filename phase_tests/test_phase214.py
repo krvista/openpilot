@@ -169,6 +169,7 @@ def test_shipped_values():
   assert ccmod._P214_LOG == frozenset(('hand_log',))
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: a digest of an earlier build over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
 @pytest.mark.usefixtures("_before_phase213")   # (the digest is of the build before Phase 213 was switched on; Phase 213 changes the gain sent on light-hand frames)

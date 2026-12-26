@@ -304,6 +304,7 @@ def test_remaining_kills_and_values():
 
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go under a blinker)
 @pytest.mark.parametrize("kill", [k for k in (None, *KILLS) if k in BASE])
 def test_identical_to_the_base_build(kill):
   assert digest(kill, (_lfa, _rain, _lc, _curve)) == BASE[kill]

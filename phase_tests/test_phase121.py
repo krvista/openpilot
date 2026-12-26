@@ -106,6 +106,7 @@ def test_latch_engages_in_the_scenario():
   assert not any(r['early'] for r in off)                       # kill switch: never an early end
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: its lift also acts where this rule is off or not reached)
 @pytest.mark.parametrize("v_kph,req,held", [(45.0, 45.0, 45.0), (35.0, -50.0, -49.0), (60.0, 42.0, 42.5)])
 def test_matched_letgo_hands_over(v_kph, req, held):
   on, off = corner_release(True, v_kph, req, held), corner_release(False, v_kph, req, held)
@@ -194,6 +195,7 @@ def test_regrab_is_passive_again_in_the_same_frame(t_re):
 
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: its lift also acts where this rule is off, with a longer window)
 @pytest.mark.parametrize("seed", [2, 3, 13, 21])
 def test_strict_frames_open_loop(seed):
   """Open-loop drive (the same inputs on / off): sharp corners held and let go, re-grabs, junction speeds, torque noise.
@@ -244,6 +246,7 @@ def test_strict_frames_open_loop(seed):
   assert n > 500
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: its lift also acts where this rule is off or not reached)
 def test_speed_floor_holds_every_frame():
   # braking through the floor after the early end: passive again below ANGLE_PASSIVE_EARLY_MIN_KPH (HEAD's state there)
   on, off = corner_release(True, v_kph=34.0, v_end=10.0), corner_release(False, v_kph=34.0, v_end=10.0)
@@ -298,6 +301,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: its lift also acts where this rule is off or not reached)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_identical_to_head():

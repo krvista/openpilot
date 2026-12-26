@@ -692,6 +692,83 @@ class CarControllerParams:
   ANGLE_PASSIVE_EARLY_AWAY_DEG = 2.0       # wheel travel away from the request since the hand left it
   ANGLE_PASSIVE_EARLY_AWAY_MAX_DEG = 20.0  # |request - wheel| where the hand left it: beyond, the driver steered another path
   ANGLE_PASSIVE_EARLY_AFTER_FRAMES = 300   # hand frames carry gain 0 from the early end until 3 s after the latch ends
+  # Phase 264: LIFT THE LET-GO LATCHES FROM THE PRESENT WHEEL. The angle-passive latch and the low-speed grip latch keep op
+  # passive for a fixed 0.5 s after a clean let-go. A free wheel loses 3-4.5 times its angle a second, so in a bend op
+  # wants to keep, a median 15 % of the wheel angle was left when op came back (71 % where op was active at once). Phase
+  # 121 measures from the wheel the hand left and starts at 30 km/h, so it misses most of these.
+  # Here the PRESENT wheel decides: from LETGO_LIFT_MIN_KPH to below LETGO_LIFT_MAX_KPH, after the Phase 104 let-go frames
+  # and with raw |torque| < LETGO_LIFT_NM, only the passivity is lifted when |request| >= LETGO_LIFT_MIN_DEG, the wheel is
+  # on the request's side (at most LETGO_LIFT_CROSS_DEG past straight) and the request lies between LETGO_LIFT_BEHIND_DEG
+  # behind the wheel and LETGO_LIFT_AHEAD_V (over speed) ahead of it. The latches and their counters run on underneath; a
+  # frame that is not a let-go is passive in that frame and the held latch gets its own state back. op starts from the
+  # present wheel (engage taper, Phase 104 lead, the gain's own rise).
+  # Not in parking mode, reverse, the low-speed scenario gate, the lane-change hold, with a vehicle-model reject or without the
+  # lateral grant. A hand that turns the wheel away without a press: faster than LETGO_LIFT_RUN_PER_S x |wheel| +
+  # LETGO_LIFT_RUN_DPS (a free wheel does not reach it) for LETGO_LIFT_RUN_FRAMES ends the lift until the next hand frame.
+  # Force gain x |bus - wheel|: at most + LETGO_LIFT_FORCE_STEP a frame, within LETGO_LIFT_FORCE_MAX while a latch is held,
+  # + LETGO_LIFT_TURN_STEP from twice that on; a blinker (up to LETGO_LIFT_BLINKER_FRAMES ago) with a cut lead out: from
+  # LETGO_LIFT_FORCE_TURN by that step. These steps bind upward only: the limits below take force off faster.
+  # The bus angle follows a request falling back toward straight in that let-go (LETGO_LIFT_BACK_DPS). The latches count on
+  # raw torque, as when passive. Aftermath: the Phase 121 window to LETGO_LIFT_AFTER_FRAMES after both latches, anew after a
+  # lateral drop. Kill: False.
+  LETGO_LIFT                = True
+  LETGO_LIFT_MIN_KPH        = 15.0
+  LETGO_LIFT_MAX_KPH        = 60.0
+  LETGO_LIFT_NM             = 180.0        # raw |torque|; = RAW_PRESS_NM
+  LETGO_LIFT_MIN_DEG        = 3.0          # |request|: a bend
+  LETGO_LIFT_BEHIND_DEG     = 2.5
+  LETGO_LIFT_SPEEDS_KPH     = [15.0, 20.0, 30.0, 60.0]
+  LETGO_LIFT_AHEAD_V        = [10.0, 12.0, 20.0, 15.0]
+  LETGO_LIFT_CROSS_DEG      = 2.0
+  LETGO_LIFT_BLINKER_FRAMES = 25
+  LETGO_LIFT_RATE_FRAMES    = 5            # the wheel rate is taken over this many frames
+  LETGO_LIFT_RUN_PER_S      = 5.0
+  LETGO_LIFT_RUN_DPS        = 45.0
+  LETGO_LIFT_RUN_FRAMES     = 3
+  LETGO_LIFT_BACK_DPS       = 250.0
+  LETGO_LIFT_FORCE_STEP     = 0.3          # gain-deg a frame
+  LETGO_LIFT_FORCE_MAX      = 3.0          # gain-deg
+  LETGO_LIFT_FORCE_TURN     = 1.0          # gain-deg where a blinker / lane change inside the aftermath window starts
+  LETGO_LIFT_TURN_STEP      = 0.1          # gain-deg a frame from there
+  # A request that falls back toward straight in that let-go (a bend that ends): the wheel follows a force 0.1-0.3 s late
+  # and stood outside it. The bus angle leads the request toward straight by its rate (over LETGO_LIFT_REQ_FRAMES; it moves in
+  # steps, so the rate counts at once and fades by LETGO_LIFT_LEAD_FADE a frame) above LETGO_LIFT_LEAD_DPS x LETGO_LIFT_LEAD_S,
+  # within LETGO_LIFT_LEAD_DEG, by LETGO_LIFT_LEAD_STEP a frame, never past straight. It depends on the request alone: an
+  # answer to the wheel's own distance swung the wheel. Where the wheel stands outside the request and is pulled back, the
+  # force may grow by LETGO_LIFT_PULL_STEP to LETGO_LIFT_PULL_MAX. The press floor aims at the led angle, too.
+  LETGO_LIFT_REQ_FRAMES     = 14
+  LETGO_LIFT_LEAD_S         = 0.15         # 0: no lead and none of the two limits below
+  LETGO_LIFT_LEAD_DPS       = 8.0
+  LETGO_LIFT_LEAD_FADE      = 0.96
+  LETGO_LIFT_LEAD_DEG       = 8.0
+  LETGO_LIFT_LEAD_STEP      = 0.8
+  LETGO_LIFT_PULL_STEP      = 0.6          # gain-deg a frame
+  LETGO_LIFT_PULL_MAX       = 6.0          # gain-deg
+  # From about 30 km/h up the bus angle may move 40-50 deg/s only (panda window): a faster fall leaves it outside. op's gain
+  # then stops the wheel's own return (from about 0.3). While there is a lead and the wheel (+ its outward rate x
+  # LETGO_LIFT_YIELD_RUN_S) stands LETGO_LIFT_YIELD_DEG outside the led angle, the gain goes down to 0 - the less, the more the
+  # bus angle itself pulls it back (gain x distance over the wheel angle, LETGO_LIFT_YIELD_PULL) - by LETGO_LIFT_YIELD_DN a
+  # frame, up by LETGO_LIFT_YIELD_UP. No press floor meanwhile. A bus angle that pulls away from straight beyond the led angle
+  # does so with no more than the force of that angle's own place (+ LETGO_LIFT_AIM_DEG); while a latch is held the place is
+  # LETGO_LIFT_AIM_LEADS leads (over the wheel angle at the lift) further in: no pull outward to a request that comes back before the
+  # wheel gets there; a big wheel angle returns fast by itself and is held.
+  LETGO_LIFT_YIELD_RUN_S    = 0.14
+  LETGO_LIFT_YIELD_DEG      = [2.0, 5.0]
+  LETGO_LIFT_YIELD_PULL     = [0.3, 0.45]
+  LETGO_LIFT_YIELD_DN       = 0.4
+  LETGO_LIFT_YIELD_UP       = [0.1, 0.3]
+  LETGO_LIFT_AIM_DEG        = 1.0
+  LETGO_LIFT_AIM_WHEEL_DEG  = [35.0, 45.0]
+  LETGO_LIFT_AIM_LEADS      = [2.0, 0.3]
+  # A blinker is no hand: on at the let-go or later, it does not stop the lead (due within LETGO_LIFT_DUE_FRAMES of the hand) or
+  # the lift. Without them the wheel fell out of the bend and met a larger force than the same let-go without a blinker. The
+  # blinker's own gain ceiling (0.45, reached in about 1 s from full gain) makes op softer; a blinker away from the held side takes
+  # the outward gain on to LETGO_LIFT_AWAY_GAIN (a lift under it starts there). Its force stays within twice
+  # LETGO_LIFT_FORCE_MAX. Not in the lane-change hold.
+  LETGO_LIFT_DUE_FRAMES     = 10
+  LETGO_LIFT_AWAY_GAIN      = 0.3
+  LETGO_LIFT_AWAY_STEP      = 0.01         # a frame, down and up
+  LETGO_LIFT_AFTER_FRAMES   = 600          # hand frames carry gain 0 until 6 s after both latches (0.5 s after the last hand / blinker)
   # Phase 109: MDPS angle-interface fault. Upstream (opendbc 498a75e2 carstate.py:261) ORs MDPS_ADAS_AciFltSig_Lv2 != 0
   # (MDPS 0xEA bits 148-150, "MDPS fault status for the LV2 angle control function") into steerFaultTemporary on CCNC
   # angle-steering cars; the i6n port only read LKA_FAULT (MDPS_LkaFailSta, the torque interface). Read here only while
