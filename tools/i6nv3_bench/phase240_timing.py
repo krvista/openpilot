@@ -46,12 +46,60 @@ def metrics(x, peak, ramp, reference):
           max(abs(jerk)), np.count_nonzero(np.diff(sign)), rms(rate[:150]), rms(jerk[:150]), fixed]
 
 
+def s_integral(t, n, ramp, hold, peak):
+  """Truncated powers for all three ramps of roadsim_cal.synthetic('s_curve'), relative to entry."""
+  mid = ramp + hold
+  end = 3 * ramp + 2 * hold
+
+  def pos(offset):
+    return np.maximum(t-offset, 0.)**n
+
+  return (pos(0.) - pos(ramp) - pos(mid) + pos(mid+2*ramp) + pos(end) - pos(end+ramp)) * peak / ramp
+
+
+def reduced_entry(shape, v, kp, peak):
+  """Offline only. No extra delay if the preview contains both turn directions."""
+  speed = v * 3.6
+  if not (75. < speed < 115. and 0. < shape < 1. and peak >= .001 and np.isfinite(kp).all()):
+    return shape
+  if np.min(kp) < -.0002 and np.max(kp) > .0002:
+    return shape
+  change = np.max(np.abs(kp[10:] - kp[:-10])) / peak
+  gradual = np.clip((.38 - change) / .13, 0., 1.)
+  weight = min((speed - 75.) / 15., (115. - speed) / 15., 1.)
+  return shape - .20 * weight * gradual * (shape * (1. - shape))**2 * 4.
+
+
+S_METRICS = ('entry_ms', 'reverse_ms', 'rms_cm', 'peak_cm', 'jerk_rms', 'jerk_peak', 'reversals')
+
+
+def s_metrics(x, peak, ramp, hold):
+  t0 = 5. + 2 * ramp + hold
+  idx = int(round(t0 * 100))
+  k = x['k_car'] / peak
+  sustained = np.convolve((k[idx-150:idx+200] <= 0.).astype(int), np.ones(10), mode='valid')
+  crossings = np.flatnonzero(sustained == 10)
+  if not len(crossings):
+    raise ValueError('no sustained reversal')
+  e = x['e'][350:] * 100
+  jerk = np.diff((x['k_car'] * x['v']**2)[350:]) * 100
+  delta = np.diff(x['wheel'][350::10])
+  signs = np.sign(delta[abs(delta) > .1])
+  return [abs(crossing(k, .5, ramp)), abs((crossings[0]-150)*10), np.sqrt(np.mean(e**2)), max(abs(e)),
+          np.sqrt(np.mean(jerk**2)), max(abs(jerk)), np.count_nonzero(np.diff(signs))]
+
+
 def simulate(case):
   speed, side, ensemble, ramp, seed, lat, scene = case
   _, cd, _ = replay_cc.load_e184().mk_controls()
   age = rs.model_params(ensemble, "none")["frame_age_s"]
   peak = side * min(.004, lat / (speed/3.6)**2)
-  scenario = rs.synthetic("curve", v_kph=speed, T=12., pre_s=5., k=peak, ramp_s=ramp)
+  s_curve = scene == "s_curve"
+  hold = 3.
+  if s_curve:
+    scenario = rs.synthetic("s_curve", v_kph=speed, T=10.+4*ramp+2*hold, pre_s=5., k=peak, ramp_s=ramp, hold_s=hold)
+  else:
+    scenario = rs.synthetic("curve", v_kph=speed, T=12., pre_s=5., k=peak, ramp_s=ramp)
   xs = np.array(cd._LANE_X)
 
   def factory(params):
@@ -63,6 +111,8 @@ def simulate(case):
     def step(o):
       if o.new_frame:
         def integral(t, n):
+          if s_curve:
+            return s_integral(t, n, ramp, hold, peak)
           return (np.maximum(t, 0.)**n - np.maximum(t-ramp, 0.)**n) * peak / ramp
 
         t = o.t - age - 5.
@@ -82,10 +132,14 @@ def simulate(case):
     return step
 
   row = list(case)
-  for enabled in (False, True):
-    with patch.object(cd, 'CURVE_PROGRESSIVE_ENTRY', enabled):
+  for enabled in ((False, True, 'reduced') if s_curve else (False, True)):
+    entry = reduced_entry if enabled == 'reduced' else cd._progressive_entry
+    with patch.multiple(cd, CURVE_PROGRESSIVE_ENTRY=bool(enabled), _progressive_entry=entry):
       x = rs.simulate(scenario, rs.params(**cal.PRESETS['CAL_G097' if seed >= 2 else 'CAL_G1']), controller=factory,
                       ens=ensemble, seed=seed, noise=seed != 0)
+    if s_curve:
+      row.extend(s_metrics(x, peak, ramp, hold))
+      continue
     if not enabled:
       reference = np.mean(x["wheel"][300:350]), np.mean(x["wheel"][900:1000])
     row.extend(metrics(x, peak, ramp, reference))
@@ -108,9 +162,13 @@ if __name__ == '__main__':
   group = parser.add_mutually_exclusive_group()
   group.add_argument('--holdout', action='store_true')
   group.add_argument('--validation', action='store_true')
+  group.add_argument('--s-curve', action='store_true')
   args = parser.parse_args()
+  labels = ('base_', 'p240_', 'reduced_') if args.s_curve else ('old_', 'new_')
+  tests = (product((80, 90, 100, 110), (-1, 1), ("nominal", "lagged"), (1.8, 2.8), (4, 5), (1.4,), ("s_curve",))
+           if args.s_curve else cases(args.holdout, args.validation))
   with ProcessPoolExecutor(2) as pool, open(args.csv, 'w', newline='') as dest:
     writer = csv.writer(dest)
     writer.writerow(['kph', 'side', 'ensemble', 'ramp', 'seed', 'lat', 'scene',
-                     *(prefix + name for prefix in ('old_', 'new_') for name in METRICS)])
-    writer.writerows(pool.map(simulate, cases(args.holdout, args.validation)))
+                     *(prefix + name for prefix in labels for name in (S_METRICS if args.s_curve else METRICS))])
+    writer.writerows(pool.map(simulate, tests))
