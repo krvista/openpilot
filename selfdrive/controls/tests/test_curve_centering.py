@@ -51,7 +51,7 @@ class TestCurveCentering:
 
   def test_outside_or_centred_untouched(self):
     assert settle(CurveCentering(), make_model(25., 1.2, -0.3), make_cs(25.)) == 0.
-    assert settle(CurveCentering(), make_model(25., 1.2, 0.05), make_cs(25.)) == 0.
+    assert settle(CurveCentering(), make_model(25., 1.2, 0.005), make_cs(25.)) == 0.
 
   def test_bsm_on_inside_aims_outward_of_centre(self):
     md = make_model(25., 1.0, 0.0)
@@ -123,18 +123,20 @@ class TestCurveCentering:
     (d / PARAM).write_text("1")  # the persistent switch wins over a stale params-directory file
     assert not read_enabled(P())
 
-  def test_camera_offset_shrinks_inside_allowance(self):
-    # model frame shifted 0.07 m left: 0.05 m inside is within the 0.08 m deadband unshifted, 0.04 m past it shifted
-    md = make_model(25., 1.2, 0.05)
-    assert settle(CurveCentering(), md, make_cs(25.)) == 0.
-    assert settle(CurveCentering(camera_offset=0.07), md, make_cs(25.)) < 0.
-    assert settle(CurveCentering(camera_offset=0.07), make_model(25., -1.2, -0.05), make_cs(25.)) > 0.
-    # never pushes past the (shifted) centre, and a shift larger than the deadband does not flip the sign
+  def test_inside_allowance_does_not_follow_camera_offset(self):
+    # CameraOffset moves the straight-road line only: the same plan in the model frame gets the same correction.
+    # 0.05 m inside is past the 0.01 m allowance with or without the shift (it used to be left alone at 0.00).
+    for lat_accel, offset in ((1.2, 0.05), (-1.2, -0.05), (1.2, 0.15), (-1.0, -0.3)):
+      ref = settle(CurveCentering(), make_model(25., lat_accel, offset), make_cs(25.))
+      assert ref * lat_accel < 0.
+      for co in (0.07, 0.12, -0.05):
+        assert settle(CurveCentering(camera_offset=co), make_model(25., lat_accel, offset), make_cs(25.)) == ref, (lat_accel, co)
+      cc = CurveCentering()
+      cc.set_camera_offset(0.07)
+      assert settle(cc, make_model(25., lat_accel, offset), make_cs(25.)) == ref
+    # never pushes past the centre
     assert settle(CurveCentering(camera_offset=0.07), make_model(25., 1.2, -0.01), make_cs(25.)) == 0.
-    assert settle(CurveCentering(camera_offset=0.12), make_model(25., 1.2, -0.01), make_cs(25.)) == 0.
-    cc = CurveCentering()
-    cc.set_camera_offset(0.07)
-    assert settle(cc, md, make_cs(25.)) < 0.
+    assert settle(CurveCentering(camera_offset=0.12), make_model(25., 1.2, 0.01), make_cs(25.)) == 0.
 
   def test_camera_offset_keeps_bsm_margin_in_road_frame(self):
     # left curve, car alongside on the inside (left): aim 0.10 m right of the road centre = 0.17 m right of the

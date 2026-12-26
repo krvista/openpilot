@@ -29,6 +29,15 @@ LaneChangeState = log.LaneChangeState
 # come out as the inside allowance shrunk by the shift, so DEADBAND follows CameraOffset; the margin kept to
 # a car alongside stays in the road frame.
 #
+# DEADBAND 0.08 m minus CameraOffset -> a fixed 0.01 m in the model frame. Tying the allowance to CameraOffset meant
+# that moving the straight-road line also moved the curve line: with CameraOffset 0.07 the allowance was 0.01 m
+# (2d37b43), and after the owner set 0.00 for straights it grew to 0.08 m (5928801, b6-b9). Hands off, the car then
+# sat further inside (0.3-0.8 m/s^2 +0.047 -> +0.090 m, 0.8+ +0.112 -> +0.163 m), the outward correction in sharp
+# curves fell (median 0.069 -> 0.047 m/s^2) and the driver pressed outward far more often there (18% -> 39% of the
+# time, outward torque +17 -> +44; b6/b9 were mostly city roads). The 0.01 m that 2d37b43 drove with is now fixed,
+# so CameraOffset only moves the straight-road line. The model plans the inside line itself (plan 0.6 s ahead
+# +0.08 m / +0.13 m inside on 5928801), which is what this corrects.
+#
 # GAIN 1.2 -> 2.0. Routes 7e-87 (77a1df4, CameraOffset 0.07) put straights on the driver's line (-0.084 m vs
 # -0.091 by hand) but right-hand curves stopped short of it: inside +0.003 / +0.049 / +0.107 m at 0.5-0.8 /
 # 0.8-1.2 / 1.2+ m/s^2 against the driver's -0.066 / -0.051 / +0.050, pressed 24-30% with 10-25 units of
@@ -40,7 +49,7 @@ LaneChangeState = log.LaneChangeState
 LOOKAHEAD_T = 1.0           # s, point on the model plan whose lane-centre offset is corrected
 MIN_SPEED = 12.             # m/s
 CURVE_BP = [0.25, 0.6]      # m/s^2 |model lateral accel| -> fade in
-DEADBAND = 0.08             # m inside of the road's centre left alone (model frame: DEADBAND - CameraOffset)
+DEADBAND = 0.01             # m inside of the model frame's lane centre left alone, whatever CameraOffset (was 0.08 - CameraOffset)
 BSM_MARGIN = 0.10           # m outward of the road's centre to aim for while a car is alongside on the inside
 GAIN = 2.0                  # (m/s^2)/m of lateral accel per metre inside (pure pursuit over 1 s), was 1.2
 MAX_LAT_ACCEL = 0.4         # m/s^2
@@ -172,10 +181,10 @@ class CurveCentering:
       # routes 51-5b pushed outward 52% of that time (mean 0.07 m/s^2), against the model keeping its
       # distance from that car
       return 0.0
-    # in the model frame the car is camera_offset further inside on left-hand curves (direction -1) and that
-    # much less inside on right-hand curves than it is on the road, see the header
-    # modeld's learned shift (sunnypilot/modeld_v2/camera_offset_helper.py) only moves the frame: convert it back
-    deadband = max(DEADBAND - self.camera_offset, 0.) + direction * self.adaptive_shift
+    # The allowance is set in the CameraOffset frame, so CameraOffset moves the straight-road line only (header).
+    # modeld's learned shift (sunnypilot/modeld_v2/camera_offset_helper.py) only moves the frame: convert it back.
+    # The margin to a car alongside stays in the road frame.
+    deadband = DEADBAND + direction * self.adaptive_shift
     bsm_margin = BSM_MARGIN - direction * (self.camera_offset + self.adaptive_shift)
     err = self.inside + bsm_margin if bsm_inside else self.inside - deadband
     if err <= 0.:
