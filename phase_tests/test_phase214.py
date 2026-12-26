@@ -363,8 +363,8 @@ def test_schema_and_the_publisher():
   old = custom.CarStateSP.new_message(gainStageSent=250, gainCauseFlags=0x8001, laneShareBusFlags=0x7F).as_reader()
   assert (old.handConfidence, old.handShadowGain, old.handTorqueEma, old.handHoldGain) == (0, 0, 0, 0)
   assert (old.gainStageSent, old.gainCauseFlags, old.laneShareBusFlags) == (250, 0x8001, 0x7F)
-  # Phase 214 used spare bytes. Phase 222 adds three words to the former nine.
-  assert custom.CarStateSP.schema.node.struct.dataWordCount == 12
+  # Phase 214 used spare bytes. Phase 222 adds three words to the former nine, the counter and press-floor fields of Phases 224-227 one more.
+  assert custom.CarStateSP.schema.node.struct.dataWordCount == 13
   assert len(custom.CarStateSP.new_message().to_bytes()) == len(sp.to_bytes()) == CARSTATESP_BYTES
   # card.state_update's own lines on a car
   lines = open(os.path.join(ROOT, "openpilot", "selfdrive", "car", "card.py")).read().splitlines()
@@ -392,7 +392,7 @@ def test_schema_and_the_publisher():
   assert [round(float(x[0]), 3) for x in h] == [1.0, 1.0, 28.0, 0.204]
 
 
-CARSTATESP_BYTES = 112   # Phase 222 adds three words
+CARSTATESP_BYTES = 120   # Phase 222 adds three words, Phases 224-227 one
 
 
 # ---- the v28 columns and the table ---------------------------------------------------------------------------------------

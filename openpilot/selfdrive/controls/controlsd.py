@@ -63,7 +63,7 @@ class _ModelFrame:
   """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
   __slots__ = ("ref", "key", "fallback", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
                "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead",
-               "_inner", "_inner_why", "_width_limit")
+               "_inner", "_inner_why", "_width_limit", "_preview")
   _UNSET = object()
 
   def __init__(self, model_v2, key):
@@ -76,6 +76,7 @@ class _ModelFrame:
     self._lfit = _ModelFrame._UNSET  # Phase 82
     self._k_ahead = _ModelFrame._UNSET   # Phase 186
     self._width_limit = None
+    self._preview = {}                   # Phase 265: lane_preview results of this model frame by distance
     self._inner = {}                     # Phase 189
     self._inner_why = {}                 # Phase 198 (log only)
     probs = getattr(model_v2, "laneLineProbs", [])
@@ -148,11 +149,15 @@ class _ModelFrame:
         self._lanes = None
     if self._lanes is None:
       return None
+    pv = self._preview.get(dist)   # Phase 265: the same frame and distance are asked for several times a step
+    if pv is not None:
+      return pv
     xl, yl, xr, yr, px, py, centre, width = self._lanes
     if not (px[-1] >= dist and xl[-1] >= dist and xr[-1] >= dist):
       return None
     ld, rd = float(np.interp(dist, xl, yl)), float(np.interp(dist, xr, yr))
-    return centre, 0.5 * (ld + rd), float(np.interp(dist, px, py)), width, rd - ld
+    pv = self._preview[dist] = (centre, 0.5 * (ld + rd), float(np.interp(dist, px, py)), width, rd - ld)
+    return pv
 
   def width_consistent(self, dist):
     """Phase 223. Check all intervening lane knots, once per model frame, after lane_preview.

@@ -14977,9 +14977,9 @@ fe 50, 60, 61, 90, 94, 95, 99, 100, 105에서 각 제어 주기 직전의 실제
 
 ```sh
 export PYTHONPATH=.:opendbc_repo
-python tools/i6nv3_bench/route_extract.py 000000fe /tmp/seg.npz /path/to/single-segment
-python tools/i6nv3_bench/phase223_check.py /tmp/seg.npz /path/to/single-segment/*rlog.zst --profile
-python tools/i6nv3_bench/phase223_check.py /tmp/seg.npz /path/to/single-segment/*rlog.zst
+python tools/i6nv3_bench/route_extract.py 000000fe SEG.npz /path/to/single-segment
+python tools/i6nv3_bench/phase223_check.py SEG.npz /path/to/single-segment/*rlog.zst --profile
+python tools/i6nv3_bench/phase223_check.py SEG.npz /path/to/single-segment/*rlog.zst
 ```
 
 ### 회귀 시험
@@ -15304,3 +15304,15 @@ python tools/i6nv3_bench/first_drive_checks.py p263 ROUTE.npz
 - 풀린 뒤의 요청이 틀렸다면 차는 그 요청을 따른다. 운전자가 반대로 버티면 0.05–0.15 초에 판정이 나고, 그 뒤 각도가 판다 창의 속도로 돌아간다. 두 장면에 손을 넣으면 직전 빌드의 동작까지 0.15–0.4 초이고, 그때까지 약 1 대신 최대 11–17 °×이득을 만난다. 재생에 나온 이동량을 그 속도의 창으로 나눈 값은 25–40 km/h 에서 최대 0.18 초, 40–60 에서 0.30 초, 60–80 에서 0.61 초다(판정 시간 별도). 원시 180 이상이거나 누름이면 이득이 그 프레임에 힘을 직전 빌드 이하로 내린다.
 - 돌아가는 동안 이득을 함께 내리는 방식도 재생했다. 가벼운 반대 손의 힘 합은 25.3 에서 23.4 °·초로 조금 줄 뿐이고, 60 근처에서 흔들리는 손(65 ± 30)에서 이득 뒤집힘이 0 에서 11 회로 늘어 넣지 않았다.
 - `carStateSP.mdpsZeroBusDeg` 에는 이 단계의 이동량이 없다. lagd 가 요청에 그 값을 더해 송신 각도로 쓰는데, 이 이동량은 원래 그 값에 없는 pressFadeDeg 의 일부를 되돌리는 것이라 넣으면 오히려 틀린다. 간격이 걸린 프레임의 실제 송신 각도는 `finalBusAngleDeg` 로 본다.
+
+## §254 Phase 265 — 같은 주기의 중복 계산 빼기 (출력 변화 없음)
+
+조향 특성을 그대로 둔 채, 한 제어 주기에서 같은 입력으로 되풀이하던 계산 세 가지를 뺐다. 결과가 정의상 같으므로 끄는 스위치는 두지 않았다.
+
+1. **차선 앞 위치** (`controlsd.py` `_ModelFrame.lane_preview`): 같은 모델 프레임, 같은 거리의 결과를 그 프레임 안에 남겨 다시 쓴다. 읽을 수 없는 결과는 남기지 않는다. 새 모델 프레임은 빈 상태로 시작한다.
+2. **게이트웨이 송신 이력** (`carcontroller.py` `_gw_relayed`): Phase 221 몫을 이력 항목마다 빼지 않고 한 번만 뺀다. 연산 순서는 같다.
+3. **보호용 이득 경로** (Phase 107c): 기준값과 직전 값, 내림 속도 하한이 모두 같으면 방금 계산한 기준 결과를 쓴다. 바로 위의 일반 이득 경로가 이미 쓰던 조건과 같다.
+
+다섯 주행에서 고른 12구간 168,000 제어 주기를 기준 코드와 나란히 재생했다(차선은 기록값으로 만든 모델 입력). 상위 제어 출력, 보낸 CAN 메시지, 내부 상태의 대조값이 모두 같았다. 실행 시간은 같은 코드를 다시 잴 때의 흔들림(±20 % 안팎)이 더 커서 줄어든 양을 가리지 못했다. 기기의 CPU 사용률이나 조향 지연이 눈에 띄게 줄었다고 볼 근거는 없다.
+
+속도별 가중치를 주기 안에서 함께 쓰는 일과 보호·비교용 경로를 합치는 일은 하지 않았다. 앞의 것은 한 번에 1 μs 아래의 조회이고, 뒤의 것은 급개입 뒤의 상태가 서로 달라야 하는 자리다.

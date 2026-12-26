@@ -459,6 +459,6 @@ def test_docs():
   for w in NAMES + ("modelDataV2SP", "k_plan", "plan_t_ms", "plan_age_ms", "frame_age_ms", "p206", "phase_tests/test_phase206.py", "0.16 kB/s"):
     assert w in entry, w
   rules = open(os.path.join(ROOT, "tools", "i6nv3_bench", "STEERING_RULES.md"), encoding="utf-8").read()
-  assert "**Phase 206 " in rules and all(n in rules for n in NAMES) and "206" in rules.split("\n")[6]
+  assert "**Phase 206 " in rules and all(n in rules for n in NAMES) and any(ln.startswith("기준 빌드") and "206" in ln for ln in rules.split("\n"))
   readme = open(os.path.join(ROOT, "tools", "i6nv3_bench", "README.md"), encoding="utf-8").read()
   assert "route_extract v25(Phase 206)" in readme and "first_drive_checks.py p206" in readme and all(c in readme for c in V25 + ("frame_age_ms",))

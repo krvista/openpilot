@@ -2737,7 +2737,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # Phase 183 / 182: the avoidance add and the pre-turn removal as well, la_q / pto_c of the last frame.)
       req -= (self.mzc_bus_c + self.cc_q + self.la_q + self.pto_c) / 10.0
     _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
-    return min(abs(req - (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0)) / 10.0 - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG   # (af_c: Phase 221, hlg_c: Phase 263)
+    req -= (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0)) / 10.0   # Phases 221, 263; Phase 265: once, not per history entry (same order of operations)
+    return min(abs(req - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG
 
   def _hand_gap_cap(self, desired: float, wheel: float, v_ego: float, driver_tq: float, lat_active: bool) -> float:
     """Phase 58: keep the request within HAND_GAP_CAP_DEG of the wheel while a hand rests on it (values.py HAND_GAP_*)."""
@@ -5300,11 +5301,16 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         # Phase 107c / 107: the same gain path without the firm-up and without the anticipation add (its own Phase 97 reference and last value). Whenever the
         # firm-up is not in use (a hand, a blinker, ...) the gain is never above it - a raised gain does not carry over.
         kw0 = dict(gain_kw, firm=0.0)
+        prev_sh_ref = self.ant_sh_ref
         if press_fast:
           self.ant_sh_ref = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.ant_sh_ref,
                                                           steering_error - self.ant_add_deg, rate_dn_floor=rate_dn_floor_pre, **kw0)
-        sh = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.ant_sh_last,
-                                           steering_error - self.ant_add_deg, rate_dn_floor=rate_dn_floor, **kw0)
+        # Phase 265: reuse only a result calculated this frame from exactly the same inputs (as the path above).
+        if press_fast and self.ant_sh_last == prev_sh_ref and rate_dn_floor == rate_dn_floor_pre:
+          sh = self.ant_sh_ref
+        else:
+          sh = compute_torque_reduction_gain(driver_tq_yield, v_kph_aci, effective_lat_active, self.ant_sh_last,
+                                             steering_error - self.ant_add_deg, rate_dn_floor=rate_dn_floor, **kw0)
         if press_fast and not bool(CS.out.steeringPressed) and not self.press_raw_early and sh < self.ant_sh_ref:
           sh = min(self.ant_sh_ref, max(sh, math.floor((self.ant_sh_last + gain_kw['rate_up_cap']) / 0.004 + 1e-6) * 0.004))
         if (solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
