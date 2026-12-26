@@ -116,7 +116,7 @@ def ccsp_place(s, pitch=0):
   return _EXT(s, s.sm, pitch) if _EXT else (0, 0, 0, 0, 0, 0)
 
 
-def run(route_npz, win=None, carry=True, mdps_zero="none", models=None):
+def run(route_npz, win=None, carry=True, mdps_zero="none", models=None, replay_can_valid=False):
   """Optional models=(sample times relative to archive start, modelV2 readers), held causally."""
   e = rc.load_e184()
   R = rc.Route(route_npz)
@@ -170,6 +170,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none", models=None):
                 lcs=int(lcs) if fin(lcs) else 0, lcd=0, pl=lp, pr=lp, ystd=0.01)
       model = e.synth_model(None, log, st, kw["v"]); mi += 1
     cs = s.sm["carState"]
+    if replay_can_valid:
+      cs.canValid = bool(d["can_valid"][k])
     cs.vEgo = kw["v"]; cs.steeringAngleDeg = kw["wheel"]; cs.steeringPressed = kw["pressed"]; cs.steeringTorque = kw["tq"]
     cs.leftBlinker = kw["blinker"]; cs.rightBlinker = kw["blinker_right"]
     cs.leftBlindspot = kw["bs_l"]; cs.rightBlindspot = kw["bs_r"]
@@ -220,6 +222,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none", models=None):
       x["lane_avoid_first"] = ccsp_first(s)   # Phase 221
     if mz is not None:
       x["mdps_zero_fast"] = mz[k]
+    if replay_can_valid:
+      x["can_valid"] = cs.canValid
     car.step(**x)
     out["driver_pressed"][j] = car.cc.driver_pressed
     out["pf_on"][j] = bool(getattr(car.cc, "pf_on", False))

@@ -190,13 +190,15 @@ class Car:
            mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0, lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2,
            cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True, fault_lfa=0, mads=False,
            cam_frozen=False, press_fade_deg=None, corner_ahead=None, corner_ahead_add_deg=None, slip_hold_side=None,
-           mdps_zero_fast=None, hod_state=None, lane_avoid_withheld_deg=None, lane_avoid_first=None):
+           mdps_zero_fast=None, hod_state=None, lane_avoid_withheld_deg=None, lane_avoid_first=None, can_valid=None):
     """Phase 166: press_fade_deg / corner_ahead / corner_ahead_add_deg / slip_hold_side = CarControlSP.pressFadeDeg /
     cornerAhead / cornerAheadAddDeg / slipHoldSide (Phase 183: lane_avoid_withheld_deg = laneAvoidWithheldDeg), mdps_zero_fast = CarState.mdps_zero_fast (target c deg, estimate deg,
     blocks; a bare number = the target), hod_state = CarState.hod_state. None (the default) leaves the field as it is
     (absent on a fresh Car, which the car controller reads as 0 / no offset / unknown), so the digests are unchanged."""
     cc, structs = self.cc, self.structs
     out = structs.CarState()
+    if can_valid is not None:
+      out.canValid = bool(can_valid)
     out.vEgoRaw = float(v if v_raw is None else v_raw)
     out.vEgo = float(v) if np.isfinite(v) else 0.0
     out.steeringTorque = float(tq)

@@ -89,7 +89,7 @@ def s_metrics(x, peak, ramp, hold):
           np.sqrt(np.mean(jerk**2)), max(abs(jerk)), np.count_nonzero(np.diff(signs))]
 
 
-def simulate(case):
+def simulate(case, variants=None, wheel_lag=None):
   speed, side, ensemble, ramp, seed, lat, scene = case
   _, cd, _ = replay_cc.load_e184().mk_controls()
   age = rs.model_params(ensemble, "none")["frame_age_s"]
@@ -132,15 +132,20 @@ def simulate(case):
     return step
 
   row = list(case)
-  for enabled in ((False, True, 'reduced') if s_curve else (False, True)):
+  if variants is None:
+    variants = [(key, {}) for key in ((False, True, "reduced") if s_curve else (False, True))]
+  params = rs.params(**cal.PRESETS["CAL_G097" if seed >= 2 else "CAL_G1"])
+  if wheel_lag is not None:
+    params["WHEEL_TAU_S"] = wheel_lag
+  for index, (enabled, overrides) in enumerate(variants):
     entry = reduced_entry if enabled == 'reduced' else cd._progressive_entry
-    with patch.multiple(cd, CURVE_PROGRESSIVE_ENTRY=bool(enabled), _progressive_entry=entry):
-      x = rs.simulate(scenario, rs.params(**cal.PRESETS['CAL_G097' if seed >= 2 else 'CAL_G1']), controller=factory,
+    with patch.multiple(cd, CURVE_PROGRESSIVE_ENTRY=bool(enabled), _progressive_entry=entry, **overrides):
+      x = rs.simulate(scenario, params.copy(), controller=factory,
                       ens=ensemble, seed=seed, noise=seed != 0)
     if s_curve:
       row.extend(s_metrics(x, peak, ramp, hold))
       continue
-    if not enabled:
+    if index == 0:
       reference = np.mean(x["wheel"][300:350]), np.mean(x["wheel"][900:1000])
     row.extend(metrics(x, peak, ramp, reference))
   return row
