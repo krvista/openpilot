@@ -11,7 +11,7 @@ from tools.i6nv3_bench.phase247_replay import chain, experiment, samples, write_
 
 
 def simulate(job):
-  archive, logs, center = job
+  archive, logs, center, *extra = job
   models = samples(str(logs / (archive.stem + '.zst')))
   with np.load(archive) as d:
     if not np.allclose(models[0], d['model_t20'], atol=1e-6, rtol=0):
@@ -33,11 +33,14 @@ def simulate(job):
           kw['tq'] = (1 if event == 'positive' else -1) * (180 if k < center+5 else 300)
           kw['pressed'] = k >= center+5
       return kw, wm, hod
-    pair = []
+    pair, traces = [], []
     with patch.object(chain.rc.Route, 'inputs', inputs):
       for mode in ('base', 'tapered'):
         with nullcontext() if mode == 'base' else experiment(mode, chain):
-          pair.append(chain.run(str(archive), win=f'{start}:{stop}', models=models, replay_can_valid=True))
+          if extra:
+            from tools.i6nv3_bench.phase255_state import Trace
+            traces.append(Trace())
+          pair.append(chain.run(str(archive), win=f'{start}:{stop}', models=models, replay_can_valid=True, trace=traces[-1] if extra else None))
     a, b = pair
     i = center-start
     if not all(np.isfinite(x).all() for x in (wheel, a['bus'], b['bus'], a['gain'], b['gain'])):
@@ -58,6 +61,9 @@ def simulate(job):
                  'max_angle_deg': round(float(delta[i:].max()), 3),
                  'base_step': round(float(base_step), 3), 'switch_step': round(float(step), 3),
                  'base_gain_step': round(float(base_gain_step), 3), 'switch_gain_step': round(float(gain_step), 3)})
+    if extra:
+      from tools.i6nv3_bench.phase255_state import audit
+      rows[-1].update(audit(a, b, wheel, i, *traces, method=extra[0]))
   return rows
 
 
@@ -67,7 +73,10 @@ if __name__ == '__main__':
   parser.add_argument('logs', type=Path)
   parser.add_argument('archives', type=Path)
   parser.add_argument('turns', nargs='+', help='segment:index on carState grid')
+  parser.add_argument('--audit', choices=('memory', 'peak', 'floor'))
   args = parser.parse_args()
   jobs = [(args.archives / (key+'.npz'), args.logs, int(index)) for key, index in (item.split(':') for item in args.turns)]
+  if args.audit:
+    jobs = [(*job, args.audit) for job in jobs]
   with ProcessPoolExecutor(2) as pool:
     write_results(args.output, [r for batch in pool.map(simulate, jobs) for r in batch])

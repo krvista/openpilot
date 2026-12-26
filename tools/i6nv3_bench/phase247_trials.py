@@ -47,12 +47,13 @@ def experiment(mode, chain):
     for name in mode.split('+'):
       if name in profiles:
         stack.enter_context(patch.object(CarController, 'create_canfd_msgs', early(CarController.create_canfd_msgs, P, *profiles[name])))
-      elif name == 'continuity':
+      elif name in ('continuity', 'compact'):
         from tools.i6nv3_bench.phase252_return import continuity
-        stack.enter_context(patch.object(CarController, '_press_floor', continuity(CarController._press_floor)))
-      elif name == 'unwind':
+        stack.enter_context(patch.object(CarController, '_press_floor', continuity(CarController._press_floor, name == 'compact')))
+      elif name in ('unwind', 'rapid', 'easing', 'centered'):
         from tools.i6nv3_bench.phase252_return import unwind
-        stack.enter_context(patch.object(CarController, 'create_canfd_msgs', unwind(CarController.create_canfd_msgs, P)))
+        fn = unwind(CarController.create_canfd_msgs, P, name in ('rapid', 'easing'), name == 'easing', name == 'centered')
+        stack.enter_context(patch.object(CarController, 'create_canfd_msgs', fn))
       elif name == 'rising':
         stack.enter_context(patch.object(CarController, '_press_floor', rising(CarController._press_floor)))
       elif name in ('ramp', 'yield', 'both', 'soft'):

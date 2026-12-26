@@ -116,7 +116,7 @@ def ccsp_place(s, pitch=0):
   return _EXT(s, s.sm, pitch) if _EXT else (0, 0, 0, 0, 0, 0)
 
 
-def run(route_npz, win=None, carry=True, mdps_zero="none", models=None, replay_can_valid=False):
+def run(route_npz, win=None, carry=True, mdps_zero="none", models=None, replay_can_valid=False, trace=None):
   """Optional models=(sample times relative to archive start, modelV2 readers), held causally."""
   e = rc.load_e184()
   R = rc.Route(route_npz)
@@ -225,6 +225,8 @@ def run(route_npz, win=None, carry=True, mdps_zero="none", models=None, replay_c
     if replay_can_valid:
       x["can_valid"] = cs.canValid
     car.step(**x)
+    if trace is not None:
+      trace(x, car.cc)
     out["driver_pressed"][j] = car.cc.driver_pressed
     out["pf_on"][j] = bool(getattr(car.cc, "pf_on", False))
     out["pf_return"][j] = not out["pf_on"][j] and getattr(car.cc, "pf_hold", None) is not None
