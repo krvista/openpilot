@@ -44,7 +44,7 @@ def recovery(times, active, gain, begin):
   return -1
 
 
-def compare(pair):
+def compare(pair, audit=None):
   archive, rlog, broad = pair
   models = samples(str(rlog))
   chain.rc.load_e184()
@@ -62,13 +62,19 @@ def compare(pair):
     hand = d['pressed'][start:].astype(bool) | (raw >= 120)
     wheel = np.stack([d['ang'], d['mdps_ang2_hold']])[:, start:]
     lane = (d['lcs'][start:] > 0) | (d['blink_state'][start:] > 0)
+    if audit is not None:
+      pressed = d['pressed'][start:].astype(bool)
+      indicator = (d['lcs'][start:] > 0) | d['lb'][start:].astype(bool) | d['rb'][start:].astype(bool)
   win = f'{start}:{len(t)}'
   a = chain.run(str(archive), win=win, models=models)
   experiment = (patch.object(P, 'ANGLE_PASSIVE_EARLY_MIN_KPH', 20.) if broad else
                 patch.object(CarController, 'create_canfd_msgs', guarded(CarController.create_canfd_msgs, P)))
   with experiment:
     b = chain.run(str(archive), win=win, models=models)
-  return measure(archive.stem, times, hand, raw, wheel, lane, a, b)
+  result = measure(archive.stem, times, hand, raw, wheel, lane, a, b)
+  if audit is not None:
+    result.update(audit(raw, pressed, wheel, indicator, a, b))
+  return result
 
 
 def measure(key, times, hand, raw, wheel, lane, a, b):
