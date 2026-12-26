@@ -10,10 +10,14 @@ from tools.i6nv3_bench.phase251_blend import isolated
 
 
 def run(item):
-  case, lag, minimum, taper = item
+  case, lag, minimum, taper, *extra = item
   _, cd, _ = replay_cc.load_e184().mk_controls()
   result = simulate(case, [(False, {})], lag)
-  with patch.object(cd.Controls, '_anticipate', isolated(cd, minimum, contact=taper, taper=taper)):
+  method = isolated(cd, minimum, contact=taper, taper=taper)
+  if extra and extra[0]:
+    from tools.i6nv3_bench.phase267_entry import trim
+    method = trim(cd, extra[0])
+  with patch.object(cd.Controls, '_anticipate', method):
     other = simulate(case, [(False, {})], lag)
   return [*case, lag, *result[len(case):], *other[len(case):]]
 
@@ -39,11 +43,15 @@ if __name__ == '__main__':
   p.add_argument('--minimum', type=int, choices=(60, 80), default=60)
   p.add_argument('--taper', action='store_true')
   p.add_argument('--holdout', action='store_true')
+  p.add_argument('--trim', choices=('entry', 'upslope'))
+  p.add_argument('--workers', type=int, default=3)
   args = p.parse_args()
-  with ProcessPoolExecutor(3) as pool:
+  if args.trim and (args.minimum != 60 or args.taper):
+    p.error('--trim has its own speed and contact gates')
+  with ProcessPoolExecutor(args.workers) as pool:
     for bends, suffix, metrics in [(True, 's', S_METRICS), (False, 'curve', METRICS)]:
       with open(f'{args.prefix}-{suffix}.csv', 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(['kph', 'side', 'model', 'ramp', 'seed', 'lat', 'scene', 'lag',
                     *(prefix + m for prefix in ('base_', 'trial_') for m in metrics)])
-        w.writerows(pool.map(run, ((*case, args.taper) for case in cases(args.minimum, bends, args.holdout))))
+        w.writerows(pool.map(run, ((*case, args.taper, args.trim) for case in cases(args.minimum, bends, args.holdout))))

@@ -59,6 +59,10 @@ def experiment(mode, chain):
       elif name in ('ramp', 'yield', 'both', 'soft'):
         fn = effort_trial(CarController._press_floor, name != 'yield', name != 'ramp', name == 'soft')
         stack.enter_context(patch.object(CarController, '_press_floor', fn))
+      elif name in ('entry', 'upslope'):
+        from tools.i6nv3_bench.phase267_entry import trim
+        _, cd, _ = chain.rc.load_e184().mk_controls()
+        stack.enter_context(patch.object(cd.Controls, '_anticipate', trim(cd, name)))
       elif name in ("isolated", "contact", "tapered"):
         from tools.i6nv3_bench.phase251_blend import isolated
         _, cd, _ = chain.rc.load_e184().mk_controls()

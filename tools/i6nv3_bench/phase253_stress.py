@@ -2,25 +2,52 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
 from tools.i6nv3_bench.phase247_replay import chain, experiment, samples, write_results
+from tools.i6nv3_bench.phase266_equivalence import validate_source
 
 
-def simulate(job):
+def transition(a, b, i):
+  """Actual steps, separate from the hypothetical switch to the reference controller."""
+  if not np.array_equal(a['idx'], b['idx']) or not 0 < i < len(a['idx']):
+    raise ValueError('unpaired transition')
+  def step(key):
+    return abs(b[key][i]-b[key][i-1]) - abs(a[key][i]-a[key][i-1])
+  return {'gain_up': int((b['gain'][i:] > a['gain'][i:] + 1e-6).sum()),
+          'active_up': int((b['bus_on'][i:] & ~a['bus_on'][i:]).sum()),
+          'step_delta_deg': round(float(step('bus')), 4), 'gain_step_delta': round(float(step('gain')), 6)}
+
+
+def replay_window(start, wheel, center, from_start):
+  if from_start:
+    # A segment can start before the first second-sensor sample. Never fill or skip interior gaps.
+    ready = np.flatnonzero(np.isfinite(wheel[:, start:]).all(axis=0))
+    if not len(ready):
+      raise ValueError('missing wheel pair')
+    start += int(ready[0])
+  else:
+    start = max(start, center-300)
+  stop = center+50
+  if center-start < 100 or stop > wheel.shape[1]:
+    raise ValueError('insufficient context')
+  if not np.isfinite(wheel[:, start:stop]).all():
+    raise ValueError('missing wheel data in replay window')
+  return start, stop
+
+
+def simulate(job, candidate='tapered', from_start=False):
   archive, logs, center, *extra = job
   models = samples(str(logs / (archive.stem + '.zst')))
   with np.load(archive) as d:
-    if not np.allclose(models[0], d['model_t20'], atol=1e-6, rtol=0):
-      raise ValueError('timestamps')
-    start = max(center-300, d['T'].searchsorted(models[0][0]))
-    stop = center+50
-    if center-start < 100 or stop > len(d['T']):
-      raise ValueError('insufficient context')
-    wheel = np.stack([d['ang'], d['mdps_ang2_hold']])[:, start:stop]
+    first_model, _ = validate_source(d, models[0])
+    wheel = np.stack([d['ang'], d['mdps_ang2_hold']])
+    start, stop = replay_window(first_model, wheel, center, from_start)
+    wheel = wheel[:, start:stop]
   original = chain.rc.Route.inputs
   rows = []
   for event in ('control', 'left', 'right', 'positive', 'negative'):
@@ -35,7 +62,7 @@ def simulate(job):
       return kw, wm, hod
     pair, traces = [], []
     with patch.object(chain.rc.Route, 'inputs', inputs):
-      for mode in ('base', 'tapered'):
+      for mode in ('base', candidate):
         with nullcontext() if mode == 'base' else experiment(mode, chain):
           if extra:
             from tools.i6nv3_bench.phase255_state import Trace
@@ -43,6 +70,8 @@ def simulate(job):
           pair.append(chain.run(str(archive), win=f'{start}:{stop}', models=models, replay_can_valid=True, trace=traces[-1] if extra else None))
     a, b = pair
     i = center-start
+    if not np.array_equal(a['idx'], np.arange(start, stop)):
+      raise ValueError('mismatched replay window')
     if not all(np.isfinite(x).all() for x in (wheel, a['bus'], b['bus'], a['gain'], b['gain'])):
       raise ValueError('nonfinite')
     delta = np.abs(b['bus']-a['bus'])
@@ -61,6 +90,7 @@ def simulate(job):
                  'max_angle_deg': round(float(delta[i:].max()), 3),
                  'base_step': round(float(base_step), 3), 'switch_step': round(float(step), 3),
                  'base_gain_step': round(float(base_gain_step), 3), 'switch_gain_step': round(float(gain_step), 3)})
+    rows[-1].update(candidate=candidate, warmup=i, start=start, prior_changed=int(changed[i-1]), **transition(a, b, i))
     if extra:
       from tools.i6nv3_bench.phase255_state import audit
       rows[-1].update(audit(a, b, wheel, i, *traces, method=extra[0]))
@@ -74,9 +104,12 @@ if __name__ == '__main__':
   parser.add_argument('archives', type=Path)
   parser.add_argument('turns', nargs='+', help='segment:index on carState grid')
   parser.add_argument('--audit', choices=('memory', 'peak', 'floor'))
+  parser.add_argument('--from-start', action='store_true', help='start at the first available model and wheel pair')
+  parser.add_argument('--candidate', choices=('tapered', 'entry', 'upslope'), default='tapered')
+  parser.add_argument('--workers', type=int, default=2)
   args = parser.parse_args()
   jobs = [(args.archives / (key+'.npz'), args.logs, int(index)) for key, index in (item.split(':') for item in args.turns)]
   if args.audit:
     jobs = [(*job, args.audit) for job in jobs]
-  with ProcessPoolExecutor(2) as pool:
-    write_results(args.output, [r for batch in pool.map(simulate, jobs) for r in batch])
+  with ProcessPoolExecutor(args.workers) as pool:
+    write_results(args.output, [r for batch in pool.map(partial(simulate, candidate=args.candidate, from_start=args.from_start), jobs) for r in batch])

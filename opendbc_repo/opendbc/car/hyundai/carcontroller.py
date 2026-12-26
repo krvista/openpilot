@@ -1914,10 +1914,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.lgl_req.append(req)
     # (the request moves in steps: its fall toward straight counts at once and fades out)
     q = self.lgl_req
-    back = math.copysign(1.0, wheel) * (q[0] - q[-1]) / (max(len(q) - 1, 1) * DT_CTRL) if q else 0.0     # deg/s
-    self.lgl_fall = max(back, self.lgl_fall * P.LETGO_LIFT_LEAD_FADE, 0.0) if self.lgl_go and self.lgl_did else 0.0
-    lead = min(max(self.lgl_fall - P.LETGO_LIFT_LEAD_DPS, 0.0) * P.LETGO_LIFT_LEAD_S, P.LETGO_LIFT_LEAD_DEG)
-    self.lgl_lead = min(max(lead, self.lgl_lead - P.LETGO_LIFT_LEAD_STEP), self.lgl_lead + P.LETGO_LIFT_LEAD_STEP) if self.lgl_go and self.lgl_did else 0.0
+    if self.lgl_go and self.lgl_did:
+      back = math.copysign(1.0, wheel) * (q[0] - q[-1]) / (max(len(q) - 1, 1) * DT_CTRL) if q else 0.0     # deg/s
+      self.lgl_fall = max(back, self.lgl_fall * P.LETGO_LIFT_LEAD_FADE, 0.0)
+      lead = min(max(self.lgl_fall - P.LETGO_LIFT_LEAD_DPS, 0.0) * P.LETGO_LIFT_LEAD_S, P.LETGO_LIFT_LEAD_DEG)
+      self.lgl_lead = min(max(lead, self.lgl_lead - P.LETGO_LIFT_LEAD_STEP), self.lgl_lead + P.LETGO_LIFT_LEAD_STEP)
+    else:
+      self.lgl_fall = self.lgl_lead = 0.0
     self.lgl_aim = None
     lat = bool(CC.latActive)
     self.lgl_drop = False
@@ -2928,7 +2931,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       req -= (self.mzc_bus_c + self.cc_q + self.la_q + self.pto_c) / 10.0
     _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
     req -= (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0)) / 10.0   # Phases 221, 263; Phase 265: once, not per history entry (same order of operations)
-    return min(abs(req - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG
+    # The old min() was NaN if the first difference was NaN, and ignored later NaNs.
+    if math.isnan(req - self.gw_tx_hist[0]):
+      return False
+    tol = CarControllerParams.GW_RELAY_TOL_DEG
+    for history in (self.gw_tx_hist, self.wire_tx_hist, _rh):
+      for angle in history:
+        if abs(req - angle) <= tol:
+          return True
+    return False
 
   def _hand_gap_cap(self, desired: float, wheel: float, v_ego: float, driver_tq: float, lat_active: bool) -> float:
     """Phase 58: keep the request within HAND_GAP_CAP_DEG of the wheel while a hand rests on it (values.py HAND_GAP_*)."""
@@ -5296,6 +5307,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
     # ACIGain (reference 17-line compute_torque_reduction_gain).
     effective_aci_gain = None
+    grip_start_dry = None
     sf = 0   # Phase 46 telemetry (SF_*)
     self.hod_touch_exempt = False   # Phase 51: only the block below may set it (no stale flag without a cam msg)
     if ccnc_lka_alt and lkas_alt_cam_msg is not None:
@@ -5326,21 +5338,17 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # felt residual force IS the floor — relief goes exactly there while
       # city-speed floors (tracking authority) stay untouched.
       v_kph_aci = v_ego_safe * CV.MS_TO_KPH
-      ho_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_FLOOR_SPEEDS_KPH,
-                                 CarControllerParams.ACIGAIN_HANDSOFF_FLOOR_V))
-      # Phase 35a: grip-side floor on its own schedule (0.03 from 60 km/h)
-      gr_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_FLOOR35_SPEEDS_KPH,
-                                 CarControllerParams.ACIGAIN_GRIP_FLOOR35_V))
-      # Phase 25: speed-scheduled full-yield points (see values.py).
-      ho_full = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_FULL_SPEEDS_KPH,
-                                CarControllerParams.ACIGAIN_HANDSOFF_FULL_V))
-      # Phase 35a: grip full-yield point 80 driver-Nm from 60 km/h (was 120)
-      gr_full = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_FULL35_SPEEDS_KPH,
-                                CarControllerParams.ACIGAIN_GRIP_FULL35_V))
-      grip_rate_dn_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_RATE_DN_SPEEDS_KPH,
-                                           CarControllerParams.ACIGAIN_GRIP_RATE_DN_FLOOR_V))
-      grip_rate_dn_floor_tq = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_RATE_DN_SPEEDS_KPH,
-                                              CarControllerParams.ACIGAIN_GRIP_RATE_DN_TQ_ARM_FLOOR_V))
+      # Phase 266: only the selected pair enters gain_kw (Phase 35a has its own speed tables).
+      if real_grip:
+        grip_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_FLOOR35_SPEEDS_KPH,
+                                   CarControllerParams.ACIGAIN_GRIP_FLOOR35_V))
+        grip_full = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_FULL35_SPEEDS_KPH,
+                                  CarControllerParams.ACIGAIN_GRIP_FULL35_V))
+      else:
+        grip_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_FLOOR_SPEEDS_KPH,
+                                   CarControllerParams.ACIGAIN_HANDSOFF_FLOOR_V))
+        grip_full = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_FULL_SPEEDS_KPH,
+                                  CarControllerParams.ACIGAIN_HANDSOFF_FULL_V))
       # Phase 43b: driver hard acceleration -> lighter lane-keep authority (see values.py ACCEL_YIELD_*)
       a_ego_safe = float(CS.out.aEgo) if math.isfinite(float(CS.out.aEgo)) else 0.0
       accel_yield = (float(_interp(a_ego_safe, CarControllerParams.ACCEL_YIELD_A_V, CarControllerParams.ACCEL_YIELD_SCALE_V))
@@ -5444,8 +5452,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                          and v_kph_aci >= CarControllerParams.ANT_FIRM_MIN_KPH) else 0.0)
       gain_kw = dict(
         blinker_on=blinker_concession,               # Phase 37b: no ceiling drop toward BSM
-        grip_full=(gr_full if real_grip else ho_full),
-        grip_floor=(gr_floor if real_grip else ho_floor),
+        grip_full=grip_full,
+        grip_floor=grip_floor,
         ceiling_scale=accel_yield,                   # Phase 43b
         curve_deg=self.curve_meas_lp,                # Phase 36
         # Phase 37a: speed-tapered rise cap, one step tighter in rain; 37c:
@@ -5487,8 +5495,14 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # Phase 43a: a debounced press gets the 42a table; the torque arm keeps the 35a schedule (resting-hand pumping)
       # Phase 44a: the EPS pressed flag (raw >= 350 Nm, 5-frame debounce) also counts as a press — a 350-400 Nm
       # lane-change push sits under the hold-compensated driver_pressed threshold and kept the slow descent
-      rate_dn_floor = (grip_rate_dn_floor if (real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))) else
-                       (grip_rate_dn_floor_tq if driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM else 0.0))
+      if real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed)):
+        rate_dn_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_RATE_DN_SPEEDS_KPH,
+                                      CarControllerParams.ACIGAIN_GRIP_RATE_DN_FLOOR_V))
+      elif driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM:
+        rate_dn_floor = float(_interp(v_kph_aci, CarControllerParams.ACIGAIN_GRIP_RATE_DN_SPEEDS_KPH,
+                                      CarControllerParams.ACIGAIN_GRIP_RATE_DN_TQ_ARM_FLOOR_V))
+      else:
+        rate_dn_floor = 0.0
       press_fast = CarControllerParams.ACIGAIN_PRESS_RATE_DN > 0.0
       rate_dn_floor_pre = rate_dn_floor   # Phase 107c shadow: the floor before the Phase 97 press descent
       # Phase 98: raw column torque at the EPS-flag level for PRESS_RAW_FRAMES frames starts the Phase 97 descent early
@@ -6129,8 +6143,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       _l_norm = 0
       if _gov_can is not None:
         _l_norm = _gov_can[2] if (not _wf_prev or bool(getattr(CS, "tx_rejected", False))) else int(round(_ws_prev * 10.0))
-      _gs_dry = float(_interp(v_ego_safe * CV.MS_TO_KPH, CarControllerParams.ACIGAIN_GRIP_START_SPEEDS_KPH,
-                              CarControllerParams.ACIGAIN_GRIP_START_V))
+      _gs_dry = grip_start_dry
+      if _gs_dry is None:  # no camera message or a different platform
+        _gs_dry = float(_interp(v_ego_safe * CV.MS_TO_KPH, CarControllerParams.ACIGAIN_GRIP_START_SPEEDS_KPH,
+                                CarControllerParams.ACIGAIN_GRIP_START_V))
       _rpf_hand = bool(_hand_any or 1 <= _hod_in <= 4 or driver_tq >= _gs_dry)
       _hs = getattr(self._cc_sp, 'slipHoldSide', 0)
       try:

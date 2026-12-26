@@ -155,8 +155,13 @@ class _ModelFrame:
     xl, yl, xr, yr, px, py, centre, width = self._lanes
     if not (px[-1] >= dist and xl[-1] >= dist and xr[-1] >= dist):
       return None
-    ld, rd = float(np.interp(dist, xl, yl)), float(np.interp(dist, xr, yr))
-    pv = self._preview[dist] = (centre, 0.5 * (ld + rd), float(np.interp(dist, px, py)), width, rd - ld)
+    # The two inner lines at the car were already interpolated when loading the frame.
+    if dist == 0.0:
+      ahead, end_width = centre, width
+    else:
+      ld, rd = float(np.interp(dist, xl, yl)), float(np.interp(dist, xr, yr))
+      ahead, end_width = 0.5 * (ld + rd), rd - ld
+    pv = self._preview[dist] = (centre, ahead, float(np.interp(dist, px, py)), width, end_width)
     return pv
 
   def width_consistent(self, dist):
@@ -1387,10 +1392,10 @@ class Controls(ControlsExt):
         if (LANE_CENTER_WIDTH_M[0] <= w0 <= LANE_CENTER_WIDTH_M[1] and LANE_CENTER_WIDTH_M[0] <= wd <= LANE_CENTER_WIDTH_M[1]
             and abs(wd / w0 - 1.0) <= LANE_CENTER_WIDTH_RATIO
             and (not LANE_CHECK_INTERIOR or mf.width_consistent(dist))):
-          w = (float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0]))
-               * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0])))
+          speed_weight = float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0]))
+          w = float(_interp(mf.lane_min_p, LANE_CENTER_PROB, [0.0, 1.0])) * speed_weight
           if rw:                                          # Phase 151: never above the smoothed rain confidence
-            w = w + rw * (min(w, rs * float(_interp(v, LANE_CENTER_SPEED_MS, [0.0, 1.0]))) - w)
+            w = w + rw * (min(w, rs * speed_weight) - w)
           if LANE_STATE_RESET and not math.isfinite(w):
             w = 0.0
           if LANE_AVOID_RELEASE and w > 0.0 and math.isfinite(k_action):          # Phase 83
@@ -1741,6 +1746,9 @@ class Controls(ControlsExt):
         self._hlg_on = False                         # (a press is the press yield's: the allowed gap widens again)
     elif faded and against and CS.vEgo >= HAND_LANE_GAP_MIN_MS:
       self._hlg_on = True; self._hlg_quiet = 0
+    # Keep the activity and release timers above live, even when no gap needs converting.
+    if not self._hlg_on and self._hlg_cap is None:
+      return 0.0
     kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0)))   # curvature per deg
     if self._hlg_on:
       g_min = HAND_LANE_GAP_MIN_DEG * kpd
