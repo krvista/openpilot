@@ -47,11 +47,22 @@ def experiment(mode, chain):
     for name in mode.split('+'):
       if name in profiles:
         stack.enter_context(patch.object(CarController, 'create_canfd_msgs', early(CarController.create_canfd_msgs, P, *profiles[name])))
+      elif name == 'continuity':
+        from tools.i6nv3_bench.phase252_return import continuity
+        stack.enter_context(patch.object(CarController, '_press_floor', continuity(CarController._press_floor)))
+      elif name == 'unwind':
+        from tools.i6nv3_bench.phase252_return import unwind
+        stack.enter_context(patch.object(CarController, 'create_canfd_msgs', unwind(CarController.create_canfd_msgs, P)))
       elif name == 'rising':
         stack.enter_context(patch.object(CarController, '_press_floor', rising(CarController._press_floor)))
       elif name in ('ramp', 'yield', 'both', 'soft'):
         fn = effort_trial(CarController._press_floor, name != 'yield', name != 'ramp', name == 'soft')
         stack.enter_context(patch.object(CarController, '_press_floor', fn))
+      elif name in ("isolated", "contact", "tapered"):
+        from tools.i6nv3_bench.phase251_blend import isolated
+        _, cd, _ = chain.rc.load_e184().mk_controls()
+        method = isolated(cd, contact=name in ("contact", "tapered"), taper=name == "tapered")
+        stack.enter_context(patch.object(cd.Controls, "_anticipate", method))
       elif name in ("blend", "smooth"):
         from tools.i6nv3_bench.phase248_timing import PROFILES
         _, cd, _ = chain.rc.load_e184().mk_controls()
