@@ -1423,6 +1423,37 @@ class CarControllerParams:
   # while the driver presses), toward the wheel only and within the panda governor; nothing else reads it - the gain
   # and every other path keep the request without the fade. Kill: PRESS_FADE_WIRE = False (controlsd: PRESS_MODEL_ONLY).
   PRESS_FADE_WIRE = True
+  # Phase 263 (report 252): the hand-lane gap (controlsd HAND_LANE_GAP, Phase 115) on the bus angle itself. controlsd takes
+  # the part of the RAW request beyond the allowed gap; the wire took it off an angle that is already limited and much
+  # nearer the wheel, so it ended ON the wheel at full gain (a slip road: request -14 to -65, wire -10.5, wheel -10.5, no
+  # hand). And one road shock of 1-3 frames is enough to start it. The last step on the message (_hand_lane_gap_wire)
+  # corrects both, only while nobody pushes against the request; everything before it is the build without it:
+  #  - ON_WIRE: the bus stands no farther from the wheel than the allowed gap (CarControlSP.handGapCdeg), instead of the
+  #    chain's angle minus the part of the raw request.
+  #  - RELIEF: the allowed gap opens by OPEN_DPS (up to OPEN_MAX, the gap at which Phase 115 lets go anyway).
+  #  - Opposed: the raw torque against the request's side, each frame limited to TQ_CLIP, smoothed (TQ_ALPHA, about 0.1 s),
+  #    at or above RELIEF_NM: the build's message at once (at the panda's rate), the opening goes back at CLOSE_DPS. With
+  #    the limit it takes a hand of 150 Nm 5 frames, of 80 Nm 14; a shock of up to 4 frames never gets there from rest.
+  #    That is the decision only: after it the shift comes off at the panda's rate (12 deg in 0.1 s at 30 km/h, 0.6 s at
+  #    72); on a strict frame the gain takes the force off at once. The smoothing starts at the torque of the frame the gap
+  #    comes, so the hand that started it opposes from the first frame (a shock there costs 9 frames at most).
+  #  - Strict frame (EPS flag, driver_pressed, raw >= STRICT_NM = RAW_PRESS_NM, falling or not) and press floor: gain and
+  #    gain x |bus - wheel| not above the build's, in both angle frames. A run of up to SHOCK_FRAMES frames without a flag keeps the angle and lowers the
+  #    gain by the force ratio, and the gain is back on the next frame; a longer one goes back to the build's angle.
+  #  - Not with a blinker / lane change and BLINKER_FRAMES after, in rain, in the factory-LFA follow band, and not while a
+  #    Phase 106 press fade is in pressFadeDeg. HOD is not read.
+  # Kill: HAND_LANE_GAP_ON_WIRE = False, HAND_LANE_GAP_RELIEF = False (each alone; both: the build before, bit for bit).
+  HAND_LANE_GAP_ON_WIRE        = True
+  HAND_LANE_GAP_RELIEF         = True
+  HAND_LANE_GAP_STRICT_NM      = 180.0
+  HAND_LANE_GAP_RELIEF_NM      = 60.0
+  HAND_LANE_GAP_TQ_CLIP        = 150.0
+  HAND_LANE_GAP_TQ_ALPHA       = 0.1
+  HAND_LANE_GAP_OPEN_DPS       = 30.0
+  HAND_LANE_GAP_CLOSE_DPS      = 100.0
+  HAND_LANE_GAP_OPEN_MAX       = 30.0
+  HAND_LANE_GAP_SHOCK_FRAMES   = 4
+  HAND_LANE_GAP_BLINKER_FRAMES = 25
   # Phase 73 (report §101, first solo drive a1). Both apply in the solo profile only.
   # 73a  ROAD STOP IS NOT A PARKING LOT: the lead-less creep signature (10 s under 25 km/h with a dip under 8 km/h) armed
   #      the parking latch at EVERY traffic-light stop as first car, and the latch then held the request passive until

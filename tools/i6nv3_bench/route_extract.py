@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phase 263): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -212,6 +212,8 @@ Saved (carState-rate grid, T relative to the first log message):
       hand keeps the recent level: sp_gain_sent on a strict frame, at least sp_gain_sent in the 100 frames after one, then back to it). As sp_gain_sent, row k holds the
       controller's state after the step of row k - 2, so the four are compared with sp_gain_sent / sp_gain_own on the
       same row. The table: first_drive_checks.py p214.
+  v30 (Phase 263): cc_hand_gap = carControlSP.handGapCdeg (0.01 deg; the gap the hand-lane gap of Phase 115 allows between the
+    wheel and the bus; 0 = none, and logs without the field). While it is > 0, mz_bus lacks the shift of Phase 263's step (wire - mz_bus is not the chain's angle there). Held like the other cc_* columns; replay_cc.py feeds it.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -530,7 +532,8 @@ class Extractor:
       self.ccsp.append((t, getattr(m.carControlSP, "latGranted", True), getattr(m.carControlSP, "gpsFixSeen", -1),
                         *ccsp_fields(m.carControlSP), *share_fields(m.carControlSP),   # v18, v20, v23
                         *log_fields(m.carControlSP), weak_field(m.carControlSP), *place_fields(m.carControlSP),
-                        getattr(m.carControlSP, "laneAvoidFirstPct", 0)))   # v29
+                        getattr(m.carControlSP, "laneAvoidFirstPct", 0),   # v29
+                        getattr(m.carControlSP, "handGapCdeg", 0)))   # v30
     elif w == "modelDataV2SP":   # v25
       self.mdsp.append((t, *plan_fields(m.modelDataV2SP), t))
     elif w == "selfdriveStateSP":
@@ -878,7 +881,7 @@ class Extractor:
       sp_final_deg=res(sp, 31, kind="since"), sp_final_gain=res(sp, 32, kind="since"),
       sp_af_deg=res(sp, 33, kind="since"), sp_share_net_deg=res(sp, 34, kind="since"),
       sp_pf_active=res(sp, 35, kind="since") > 0.5, sp_pf_target=res(sp, 36, kind="since"),
-      sp_pf_gain=res(sp, 37, kind="since"), cc_af_pct=res(self.ccsp, 22, kind="since"),
+      sp_pf_gain=res(sp, 37, kind="since"), cc_af_pct=res(self.ccsp, 22, kind="since"), cc_hand_gap=res(self.ccsp, 23, kind="since"),
       # v27
       pm_id=res(self.ccsp, 15, kind="since").astype(np.int64), pm_flags=res(self.ccsp, 16, kind="since").astype(np.int64),
       pm_passes=res(self.ccsp, 17, kind="since").astype(np.int64), pm_iv_l=res(self.ccsp, 18, kind="since").astype(np.int64),

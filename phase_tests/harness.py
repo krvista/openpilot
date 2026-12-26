@@ -124,7 +124,7 @@ class Sim:
            wiper=False, wiper_stale=False, wiper_mode=None, blinker_right=False, cc_blinker_left=False, cc_blinker_right=False, cc_lc_active=False, mdps_angle_2=None, tx_rejected=False, mdps_step_can=None, a_ego=0.0, gas=False, lane_prob_min=0.0,
            lfa_state=-1, gw_req_angle=None, gw_req_lvl2=2, cam_lfa_button=0, lat_granted=True, cruise_enabled=False, gps_fix_seen=True,
            fault_lfa=0, press_fade_deg=None, corner_ahead=None, corner_ahead_add_deg=None, slip_hold_side=None,
-           mdps_zero_fast=None, lane_avoid_withheld_deg=None, lane_avoid_first=None):
+           mdps_zero_fast=None, lane_avoid_withheld_deg=None, lane_avoid_first=None, hand_gap_cdeg=None):
     """Run one 100 Hz control frame through the real create_canfd_msgs.
 
     Phase 166: press_fade_deg / corner_ahead / corner_ahead_add_deg / slip_hold_side = CarControlSP.pressFadeDeg /
@@ -208,6 +208,8 @@ class Sim:
       cc._cc_sp.laneAvoidWithheldDeg = float(lane_avoid_withheld_deg)
     if lane_avoid_first is not None:                   # Phase 221
       cc._cc_sp.laneAvoidFirstPct = int(lane_avoid_first)
+    if hand_gap_cdeg is not None:                      # Phase 263
+      cc._cc_sp.handGapCdeg = int(hand_gap_cdeg)
 
     # lead data (LeadDataCarController outputs)
     cc.lead_visible = lead_dist is not None

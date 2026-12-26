@@ -401,6 +401,10 @@ class ControlsExt(ModelStateBase):
     # Phase 106: how far the car controller may move its wire off the request toward the wheel (controlsd.py PRESS_*)
     fade = float(getattr(self, 'press_fade_deg', 0.0))
     CC_SP.pressFadeDeg = fade if math.isfinite(fade) else 0.0
+    # Phase 263: the gap Phase 115 allows between the wheel and the wire, 0.01 deg, at least 1 while there is one (not written when 0)
+    hg = float(getattr(self, 'hand_gap_deg', 0.0))
+    if hg > 0.0 and math.isfinite(hg):
+      CC_SP.handGapCdeg = max(1, min(int(round(hg * 100.0)), 65535))
     # Phase 107c: corner-ahead firm-up weight from controlsd's anticipation (0.0 when off / not computed)
     ca = float(getattr(self, '_ant_firm', 0.0) or 0.0)
     CC_SP.cornerAhead = min(max(ca, 0.0), 1.0) if math.isfinite(ca) else 0.0

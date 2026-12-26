@@ -492,6 +492,12 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # frames without a hand (_avoid_first_off_wire). 0 = nothing (default: old logs, replay). It lies in the word
   # placePasses opened: no byte more per message.
   laneAvoidFirstPct @26 :UInt8;
+  # i6n Phase 263: the hand-lane gap of Phase 115 itself: how far the bus angle may stand from the wheel, in 0.01 deg
+  # (controlsd HAND_LANE_GAP_SEND), beside pressFadeDeg, which stays the part of the request beyond it. The car
+  # controller's last step (_hand_lane_gap_wire) keeps the angle it really sends at that gap. Not written while a Phase
+  # 106 press fade is in pressFadeDeg. 0 = none (default: old logs, replay): pressFadeDeg as before. It lies in the word
+  # placePasses opened: no byte more per message.
+  handGapCdeg @27 :UInt16;
 
   struct Param {
     key @0 :Text;
@@ -626,6 +632,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # Phase 170, followed this, not the target.)
   # Phase 162: bus angle - wire in total, i.e. plus the trend catch-up step (cc_q / 10: -0.1 / 0 / +0.1).
   # Phase 182 / 183: plus the corner pre-turn add taken off the bus angle (pto_c / 10) and the avoidance add (la_q / 10).
+  # Phase 263: NOT in it is the shift of the hand-lane-gap step (carcontroller hlg_c, up to about 20 deg while
+  # carControlSP.handGapCdeg is > 0). That shift gives back a part of pressFadeDeg, which was never in this field either,
+  # and lagd takes the request plus this field as the angle sent. The angle really sent: finalBusAngleDeg.
   mdpsZeroBusDeg @22 :Float32;
   # i6n Phase 155 review r2: the wire shift's telemetry (moved out of steerGuardFlags, whose bits 5-7 Phase 151 uses;
   # carcontroller MZF_*: bit 0 the bus carries a shift this frame, bit 1 a hand cut the shift / lowered the message gain),

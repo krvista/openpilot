@@ -466,7 +466,8 @@ def _update_preview_quiet(state, cs, torque, hand):
 def _quiet_preview(state, cs, v):
   if getattr(state, "_preview_quiet", 0) < int(ANT_PRESS_HOLDOFF_S / DT_CTRL):
     return False
-  return (12.5 <= v < 100.0 / 3.6 and getattr(state, "_hand_quiet", 0) >= int(ANT_PRESS_HOLDOFF_S / DT_CTRL)
+  hands = getattr(state, "_hand_quiet_tq", getattr(state, "_hand_quiet", 0))   # (Phase 263: without the touch sensor)
+  return (12.5 <= v < 100.0 / 3.6 and hands >= int(ANT_PRESS_HOLDOFF_S / DT_CTRL)
           and getattr(cs, "canValid", False) and not cs.steeringPressed
           and abs(float(getattr(cs, "steeringTorque", math.inf))) < LANE_CENTER_I_HAND_NM
           and not getattr(state, "_rain_w_lane", 0.0))
@@ -851,6 +852,10 @@ LANE_ONESIDE_GATE = False
 LEARN_FREEZE_HANDS = True
 LEARN_FREEZE_QUIET_S = 0.3
 LEARN_FREEZE_HOD = True     # HOD 1-4 counts as a hand (learning only). Kill of that part: False
+# Phase 263: the 1 s without a hand that the lane-opening / curve-entry / taper terms (Phases 228-233) wait for counts a press
+# and column torque only. It took the learning freeze's count, so the touch sensor (HOD) had a say in the request by a
+# detour; no steering path reads it now. Kill: False (the count of the learning freeze, as before).
+PREVIEW_QUIET_NO_HOD = True
 HAND_ON = 1        # carStateSP.handFlags bits (opendbc hyundai carcontroller.py HF_*; HAND_HOD set by card.py)
 HAND_PRESS = 2
 HAND_HOD = 4
@@ -1053,6 +1058,10 @@ HAND_LANE_GAP_RELEASE_DEG = 30.0
 HAND_LANE_GAP_MIN_MS = 30.0 / 3.6    # starts at or above (junction turns by hand stay the press yield's / Phase 106's)
 HAND_LANE_GAP_PRESS = False          # a press (EPS flag / driver_pressed) neither starts it nor keeps it
 HAND_LANE_GAP_HYST_MS = 5.0 / 3.6    # and it ends below MIN_MS - HYST_MS
+# Phase 263: the allowed gap itself also goes to the car controller (CarControlSP.handGapCdeg), which keeps the angle it really
+# sends at that gap and opens it while nobody opposes (values.py HAND_LANE_GAP_ON_WIRE / HAND_LANE_GAP_RELIEF). Everything here
+# and pressFadeDeg are unchanged. Kill: False (field 0 - the car controller's message is the build before).
+HAND_LANE_GAP_SEND = True
 
 # Non-finite model action handling. A NaN/inf model_v2.action.desiredCurvature
 # reaches the recursive state below: self.desired_curvature (via np.clip in
@@ -1742,6 +1751,13 @@ class Controls(ControlsExt):
       return 0.0
     return d - math.copysign(self._hlg_cap, d)
 
+  def _hand_gap_allowed(self, CS):
+    """Phase 263 (HAND_LANE_GAP_SEND): the gap Phase 115 allows right now (self._hlg_cap) in wheel
+    degrees; 0.0 where it cannot be read. Read-only."""
+    kpd = abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0)))
+    deg = self._hlg_cap / kpd if kpd > 0.0 else 0.0
+    return deg if math.isfinite(deg) else 0.0
+
   def _rain_weight_update(self):
     """Phase 151: the car controller's rain weight (carStateSP.rainWeight) for the lane fade; a stale / missing / bad
     message ramps it out at LANE_CENTER_RAIN_RISE_PER_S instead of dropping it to 0 at once (R11c)."""
@@ -1892,6 +1908,9 @@ class Controls(ControlsExt):
     self._learn_frozen = LEARN_FREEZE_HANDS and self._hand_quiet < int(round(LEARN_FREEZE_QUIET_S / DT_CTRL))
     _tq_cs = float(getattr(CS, "steeringTorque", 0.0))   # Phase 155 review r1: the hand reference (no HOD)
     if LANE_OPENING_DAMP or CURVE_CONFIRMED_TIMING or LANE_TAPER_DAMP:
+      if PREVIEW_QUIET_NO_HOD:   # Phase 263: the wait of Phases 228-233 by torque and press only; learning keeps hand_now
+        hand_now = pressed_now or bool(hand & HAND_ON)
+        self._hand_quiet_tq = 0 if hand_now else min(getattr(self, "_hand_quiet_tq", 10 ** 6) + 1, 10 ** 6)
       _update_preview_quiet(self, CS, _tq_cs, hand_now)
     _lcb_hand_update(self, pressed_now or bool(hand & HAND_ON)
                      or (math.isfinite(_tq_cs) and abs(_tq_cs) >= LANE_CENTER_I_HAND_NM))
@@ -2209,6 +2228,12 @@ class Controls(ControlsExt):
         x = float(_clip(x115, min(0.0, d_w), max(0.0, d_w)))
       fade = math.degrees(self.VM.get_steer_from_curvature(-x, CS.vEgo, 0.0))   # base - faded angle (angle = -curvature)
       self.press_fade_deg = fade if math.isfinite(fade) else 0.0
+    if HAND_LANE_GAP_SEND:   # Phase 263: the allowed gap itself, wheel deg (0: none, or Phase 106's press fade is in it)
+      gap = self._hand_gap_allowed(CS) if (self._hlg_cap is not None and getattr(self, "_press_x", 0.0) == 0.0) else 0.0
+      if gap > 0.0:
+        self.hand_gap_deg = gap
+      else:
+        self.__dict__.pop("hand_gap_deg", None)   # (the attribute exists only while there is a gap)
     self._slip_guard_step(CS, CC, mf, pressed_now)   # Phase 151 (on the request, before the actuator conversion)
     # Phase 205 (log only): is the request on the lateral-acceleration limit, does the lane open, the pitch change
     _log_step(self, mf, bool(CC.latActive and curvature_limited and abs(self.desired_curvature) < MAX_CURVATURE

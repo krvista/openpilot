@@ -53,6 +53,10 @@ car-side steps) and the Phase 205 tables. Post-drive only, on route_extract arch
       per speed band (30-45, 45-60, 60-80, 80+) and over all, pooled over every archive given, with the send stage
       (each arm's own request -> wire) as a paired difference with its 95 % interval. A replay estimate: the request
       without the smoothing is rebuilt with the drive's fitted G(v).
+  p263 <archives>
+      Phase 263: seconds and events in which the bus stands 2 deg or more back from the request because of the hand-lane
+      gap (Phase 115) without a press, split by the mean raw torque against the request (60 Nm): opposed / not opposed.
+      Before the phase most of it had no hand against it; the build should leave the opposed part and little of the other.
   p182 <new archives> [--earlier <archives of drives before the build>] [--no-replay] [--save-replay DIR | --replay OUT ...]
       Phases 182 (corner pre-turn add off the bus angle), 183 (the lane terms the avoidance release withheld, back on it)
       and 184 (gain cuts end faster), on archives of route_extract v20 (extract again: the withheld share, cc_avoid_wh, is
@@ -2877,6 +2881,58 @@ def p214(archives, replay=None, name=os.path.basename):
 P206_COLS = P205_COLS + ('yaw', 'k_plan_b', 'k_plan', 'k_plan_a', 'plan_t_ms', 'plan_age_ms', 'frame_age_ms')
 
 
+P263_HELD_DEG = 2.0      # held back from the request by at least this
+P263_TOL_DEG = 1.0       # the bus stands within the allowed gap plus this of the wheel: the gap holds it, not a rate limit
+P263_OPPOSED_NM = 60.0   # an event is opposed with this mean raw torque against the request's side
+P263_MIN_S = 0.1
+P263_GAIN = 0.1          # rows below this gain are a yielding frame, not the gap
+P263_AFTER_PRESS = 41    # rows from a press on: the Phase 106 press fade returns over 0.4 s in the same field
+
+
+def p263_drive(d):
+  """Phase 263: where the hand-lane gap (Phase 115, the fade in CarControlSP.pressFadeDeg) holds the bus back from the
+  request without a press: sending, no EPS flag, no driver_pressed (nor within 0.4 s after), no blinker. Held = P263_HELD_DEG or more of the request
+  not on the bus, at most the fade, while the bus stands within the allowed gap (request - wheel less the fade) of the wheel;
+  a bus the panda's rate keeps short of the request farther out than that is not counted. An upper bound: the log has no
+  angle without the fade, so rows in which the chain's own angle stands near the wheel (just after a latch) count as well. Rows less than 0.2 s apart are one
+  event; opposed = its mean raw torque pushes against the request. HOD only describes the event. None without the columns."""
+  if not {'cc_fade', 'cc_used', 'tx_step_angle', 'tx_step_gain', 'tx_step_active', 'hand_flags'} <= set(d):
+    return None
+  col = lambda n: np.nan_to_num(np.asarray(d[n], float))  # noqa: E731
+  ang, req, fade, bus, tq = col('ang'), col('cc_used'), col('cc_fade'), col('tx_step_angle'), col('tq_s')
+  side = np.sign(fade)
+  send = d['lat'].astype(bool) & (col('tx_step_active') == 2) & (col('tx_step_gain') >= P263_GAIN) & np.isfinite(np.asarray(d['tx_step_angle'], float))
+  press = d['pressed'].astype(bool) | ((_lagged(d, 'hand_flags').astype(int) & 2) > 0)
+  held = np.minimum(np.abs(fade), (req - bus) * side)
+  allowed = np.maximum((req - ang) * side - np.abs(fade), 0.0)
+  m = (send & ~_prior(press, P263_AFTER_PRESS) & ~d['lb'].astype(bool) & ~d['rb'].astype(bool) & (np.abs(fade) >= P263_HELD_DEG)
+       & (held >= P263_HELD_DEG) & ((bus - ang) * side <= allowed + P263_TOL_DEG))
+  opp = -side * tq
+  hod = np.asarray(d['hod'], float) if 'hod' in d else np.full(len(m), np.nan)
+  ev = []
+  for a, b in _merge_runs(m, 20, int(P263_MIN_S * 100)):
+    k = np.arange(a, b)[m[a:b]]
+    ev.append(dict(t=float(d['T'][a]), s=len(k) / 100.0, deg=float(held[k].max()), deg_s=float(held[k].sum() / 100.0), v=float(d['v'][a]),
+                   opp=float(opp[k].mean()), opposed=bool(opp[k].mean() >= P263_OPPOSED_NM), hod0=float((hod[k] == 0).mean())))
+  o = dict(events=ev, n=len(ev), n_opposed=sum(x['opposed'] for x in ev), n_free=sum(not x['opposed'] for x in ev), lat_s=float(send.sum() / 100.0))
+  for key, f in (('opposed', True), ('free', False)):
+    o[key + '_s'] = sum(x['s'] for x in ev if x['opposed'] == f)
+    o[key + '_deg_s'] = sum(x['deg_s'] for x in ev if x['opposed'] == f)
+  return o
+
+
+def print_p263(name, h):
+  if h is None:
+    print(f'{name}: no cc_fade / cc_used / tx_step_* / hand_flags columns (route_extract v19)')
+    return
+  print(f"{name}: {h['lat_s'] / 60.0:.1f} min sending; the bus held {P263_HELD_DEG:.0f} deg or more back by the hand-lane gap without a press: "
+        f"opposed {h['n_opposed']} events {h['opposed_s']:.1f} s {h['opposed_deg_s']:.1f} deg s, not opposed {h['n_free']} events "
+        f"{h['free_s']:.1f} s {h['free_deg_s']:.1f} deg s")
+  for x in h['events']:
+    print(f"    {x['t']:8.2f} s {x['v']:5.1f} km/h  {x['s']:5.2f} s  up to {x['deg']:5.1f} deg  torque against the request {x['opp']:6.0f}  "
+          f"HOD 0 {100.0 * x['hod0']:3.0f} %  {'opposed' if x['opposed'] else 'not opposed'}")
+
+
 def _load(path):
   with np.load(path, allow_pickle=True) as z:
     return {k: z[k] for k in z.files}
@@ -2921,12 +2977,19 @@ def main(argv=None):
   s9 = sub.add_parser('p214', help='Phase 214: the hand confidence with memory and its shadow gain against the gain sent')
   s9.add_argument('archives', nargs='+')
   s9.add_argument('--replay', nargs='*', default=None, help='replay_cc.py --full outputs of the whole drives (one per archive): the table reads the replayed record')
+  s10 = sub.add_parser('p263', help='Phase 263: the bus held back from the request by the hand-lane gap without a press, opposed / not opposed')
+  s10.add_argument('archives', nargs='+')
   a = ap.parse_args(argv)
   name = lambda p: os.path.basename(p)[:14]  # noqa: E731
   if a.cmd == 'p214':
     if a.replay is not None and len(a.replay) != len(a.archives):
       ap.error('--replay needs one output per archive')
     return p214(a.archives, a.replay, name)
+  if a.cmd == 'p263':
+    out = {name(p): p263_drive(_load(p)) for p in a.archives}
+    for n, h in out.items():
+      print_p263(n, h)
+    return out
   if a.cmd == 'p206':
     return p206(a.archives, name)
   if a.cmd == 'p205':

@@ -151,3 +151,20 @@ def before_phase223(monkeypatch):
   monkeypatch.setattr(cd, "LANE_OPENING_DAMP", False)
   monkeypatch.setattr(cd, "CURVE_CONFIRMED_TIMING", False)
   monkeypatch.setattr(cd, "LANE_TAPER_DAMP", False)
+
+
+@pytest.fixture
+def before_phase263(monkeypatch):
+  """Phase 263 held off for one test: the hand-lane gap on the wire as Phase 115 shipped it (values.py
+  HAND_LANE_GAP_ON_WIRE, HAND_LANE_GAP_RELIEF; controlsd HAND_LANE_GAP_SEND) and the wait of Phases 228-233 on the learning
+  freeze's hand count (PREVIEW_QUIET_NO_HOD). Asked for by digests of earlier builds over every attribute of the controller
+  (with the switches on it has the step's own hlg_* registers, one of them on a blinker frame); no assertion of a test that
+  asks for it is changed. The new behaviour is pinned in test_phase263.py."""
+  import sys
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "HAND_LANE_GAP_ON_WIRE", False)
+  monkeypatch.setattr(CarControllerParams, "HAND_LANE_GAP_RELIEF", False)
+  cd = sys.modules.get("openpilot.selfdrive.controls.controlsd")
+  if cd is not None:
+    monkeypatch.setattr(cd, "HAND_LANE_GAP_SEND", False)
+    monkeypatch.setattr(cd, "PREVIEW_QUIET_NO_HOD", False)

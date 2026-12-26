@@ -224,6 +224,10 @@ _P183_LA = frozenset(('la_q', 'la_bus_last_c', 'la_w', 'la_quiet', 'la_light_run
 # Phase 221: the state of the step that takes the lane share off while the model avoids (the last step on the message; nothing
 # reads it but the telemetry, a clone never runs it). Not in __init__: the attributes exist only while a shift or a cut is there.
 _P221_AF = frozenset(('af_c', 'af_b_c', 'af_cap'))
+# Phase 263: the state of the step that keeps the hand-lane gap on the bus angle itself (values.py HAND_LANE_GAP_ON_WIRE /
+# HAND_LANE_GAP_RELIEF; after Phase 221's, the last step on the message; nothing of the chain reads it, a clone never runs
+# it). Not in __init__: the attributes exist only while there is a gap, a shift, a cut or a blinker, so with the kill none does.
+_P263_HLG = frozenset(('hlg_c', 'hlg_b_c', 'hlg_cap', 'hlg_tq', 'hlg_open', 'hlg_run', 'hlg_blink'))
 # Phase 201: the held lead of the avoidance add (values.py POST_STEP_BEYOND_RISE_FRAMES). Not set in __init__: the
 # attributes exist only once the step has run with POST_STEP_BEYOND_LIMIT on (the kill writes nothing); a clone never runs it.
 _P201_LA = frozenset(('la_ahead', 'la_ahead_run'))
@@ -2733,7 +2737,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # Phase 183 / 182: the avoidance add and the pre-turn removal as well, la_q / pto_c of the last frame.)
       req -= (self.mzc_bus_c + self.cc_q + self.la_q + self.pto_c) / 10.0
     _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
-    return min(abs(req - getattr(self, 'af_c', 0) / 10.0 - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG   # (af_c: Phase 221)
+    return min(abs(req - (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0)) / 10.0 - a) for a in (*self.gw_tx_hist, *self.wire_tx_hist, *_rh)) <= CarControllerParams.GW_RELAY_TOL_DEG   # (af_c: Phase 221, hlg_c: Phase 263)
 
   def _hand_gap_cap(self, desired: float, wheel: float, v_ego: float, driver_tq: float, lat_active: bool) -> float:
     """Phase 58: keep the request within HAND_GAP_CAP_DEG of the wheel while a hand rests on it (values.py HAND_GAP_*)."""
@@ -3080,6 +3084,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P221_AF:    # Phase 221: the state of the step after it (a clone never runs it)
         continue
+      if k in _P263_HLG:   # Phase 263: the hand-lane-gap step's own state (a clone never runs it)
+        continue
       if k in _P217_PF:    # Phase 217: the press floor's own state (a clone never runs it)
         continue
       if k in _P207_LOG:   # Phase 207: log only (a clone never writes it)
@@ -3389,6 +3395,87 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.af_c, self.af_b_c, self.af_cap = n_c - b_c, b_c, (gain if gain < gain_tx - 1e-6 else None)
     if n_c == b_c and not off and self.af_cap is None:
       del self.af_c, self.af_b_c, self.af_cap
+    return gain, (bus_tx if n_c == b_c else n_c / 10.0)
+
+  def _hand_lane_gap_wire(self, CS, gain_tx, bus_tx: float, tx_angle: float, wire: float, faded: bool, tq: float, wheel: float,
+                          s2, gov_can, grip: bool, blink: bool, floor: bool, active: bool):
+    """Phase 263 (values.py HAND_LANE_GAP_ON_WIRE / HAND_LANE_GAP_RELIEF; CarControlSP.handGapCdeg): the hand-lane gap of
+    controlsd (Phase 115) on the bus angle itself - the last step on the message. (gain_tx, bus_tx) IS the message of the
+    build with both switches off on every frame; the step writes nothing the chain reads.
+    tx_angle: the chain's angle without the fade, wire: with it (the Phase 106 step). The shift hlg_c (0.1 deg) moves the
+    bus angle from the build's toward the side of tx_angle, never past it, and never gives back the corner pre-turn add
+    the fade had off. It is there only while nobody opposes (hlg_tq); else the bus goes back to the build's angle.
+    Strict frame (EPS flag, driver_pressed, raw |torque| >= HAND_LANE_GAP_STRICT_NM, no STEERING_ANGLE_2) or press-floor
+    frame: gain and gain x |bus - wheel| not above the build's, both angle frames. In a run of up to HAND_LANE_GAP_SHOCK_FRAMES such
+    frames without a flag (a road shock) the angle stays and the gain is back on the next frame; otherwise the angle goes
+    back to the build's at the panda's rate and the gain climbs at the 37a rise cap. Returns (gain, bus angle)."""
+    P = CarControllerParams
+    if blink:
+      self.hlg_blink = self.frame
+    elif self.frame - getattr(self, 'hlg_blink', self.frame) > P.HAND_LANE_GAP_BLINKER_FRAMES:
+      del self.hlg_blink
+    allow = float(getattr(self._cc_sp, 'handGapCdeg', 0) or 0) / 100.0
+    k0 = getattr(self, 'hlg_c', None)
+    ok = bool(active and gov_can is not None and gain_tx is not None and math.isfinite(bus_tx) and not getattr(CS, "tx_rejected", False))
+    if not ok or (k0 is None and allow <= 0.0):
+      if k0 is not None:
+        del self.hlg_c, self.hlg_b_c, self.hlg_cap, self.hlg_tq, self.hlg_open, self.hlg_run
+      return gain_tx, bus_tx
+    b_c = int(round(bus_tx * 10.0))
+    # who opposes: the raw torque, each frame limited (a shock of a few frames is no hand), smoothed over about 0.1 s. While
+    # it does not push against the request's side the allowed gap opens; a hand that comes back closes it again
+    _lim = P.HAND_LANE_GAP_TQ_CLIP
+    tq_l = min(max(tq, -_lim), _lim)
+    if k0 is None:                     # the angle sent last frame is not known here: the shift starts next frame
+      # (the smoothing starts at this frame's torque: the hand that started the gap opposes from the first frame on)
+      self.hlg_c, self.hlg_b_c, self.hlg_cap, self.hlg_tq, self.hlg_open, self.hlg_run = 0, b_c, None, tq_l, 0.0, 0
+      return gain_tx, bus_tx
+    dw = tx_angle - wheel
+    side = 1.0 if dw >= 0.0 else -1.0
+    self.hlg_tq += (tq_l - self.hlg_tq) * P.HAND_LANE_GAP_TQ_ALPHA
+    opposed = -side * self.hlg_tq >= P.HAND_LANE_GAP_RELIEF_NM
+    if P.HAND_LANE_GAP_RELIEF:
+      if allow <= 0.0 or grip:
+        self.hlg_open = 0.0
+      elif not opposed:
+        self.hlg_open = min(self.hlg_open + P.HAND_LANE_GAP_OPEN_DPS * DT_CTRL, P.HAND_LANE_GAP_OPEN_MAX)
+      else:
+        self.hlg_open = max(min(self.hlg_open, max(abs(dw) - allow, 0.0)) - P.HAND_LANE_GAP_CLOSE_DPS * DT_CTRL, 0.0)
+    s2_ok = s2 is not None and math.isfinite(s2) and math.isfinite(wheel)
+    strict = bool(grip or floor or abs(tq) >= P.HAND_LANE_GAP_STRICT_NM or not s2_ok)
+    shock = strict and not grip and not floor and s2_ok and self.hlg_run < P.HAND_LANE_GAP_SHOCK_FRAMES
+    self.hlg_run = 0 if not strict else (self.hlg_run + 1 if shock else P.HAND_LANE_GAP_SHOCK_FRAMES)
+    # how far the fade moved the wire toward the wheel, and how far it should
+    off = 0
+    if (faded and allow > 0.0 and not opposed and not hasattr(self, 'hlg_blink') and not bool(self.gw_band_prev) and not self.rain_active
+        and float(self.rain_w or 0.0) < P.RAIN_CLIMB_MIN_W):
+      had = (tx_angle - wire) * side
+      want = abs(dw) - allow if P.HAND_LANE_GAP_ON_WIRE else abs(float(self._cc_sp.pressFadeDeg))
+      want = max(want - (self.hlg_open if P.HAND_LANE_GAP_RELIEF else 0.0), self.ant_add_deg * side, 0.0)
+      off = int(side) * max(int(math.floor((had - want) * 10.0 + 1e-6)), 0)
+    d_c, a_c = max(gov_can[0], abs(b_c - self.hlg_b_c)), max(gov_can[1], abs(b_c))   # (as Phase 221's window)
+    ref = self.hlg_b_c + k0            # the angle really sent last frame (the panda's reference)
+    wlo, whi = max(ref - d_c, -a_c), min(ref + d_c, a_c)
+    if wlo > whi:
+      wlo = whi = int(_clip(b_c, ref - d_c, ref + d_c))
+    n_c = b_c + off
+    if strict:                         # a shock: the angle stays inside the range; else back to the build's angle
+      n_c = int(_clip(ref, min(b_c, n_c), max(b_c, n_c))) if (shock and k0) else b_c
+    n_c = int(_clip(n_c, wlo, whi))
+    _sh = int(getattr(self, 'slip_hold', 0) or 0)
+    if _sh and not strict and ((n_c - b_c) - k0) * _sh > 0:
+      n_c = int(_clip(b_c + k0, wlo, whi))
+    gain, cap = gain_tx, self.hlg_cap
+    if cap is not None:                # the climb back after the cut of a hand frame
+      up = max(P.ACIGAIN_RATE_UP_CAP_V[0], self._post_cut_up())
+      gain = cap = min(gain, min(1.0, math.floor((cap + up) / 0.004 + 1e-6) * 0.004))
+    if strict and n_c != b_c:          # the bound: gain and gain x |bus - wheel| not above the build's, both frames
+      gain = min(gain, self._cc_force_gain(gain_tx, bus_tx, n_c / 10.0, wheel, s2, s2_ok, True))
+      if not shock:
+        cap = gain
+    self.hlg_c, self.hlg_b_c, self.hlg_cap = n_c - b_c, b_c, (cap if cap is not None and cap < gain_tx - 1e-6 else None)
+    if allow <= 0.0 and n_c == b_c and self.hlg_cap is None:
+      del self.hlg_c, self.hlg_b_c, self.hlg_cap, self.hlg_tq, self.hlg_open, self.hlg_run
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
 
   def _press_floor_window(self, v_ego: float):
@@ -5654,6 +5741,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       wire_tx = _c / 10.0
     self.wire_fade_on = wire_tx != tx_angle
     self.wire_sent_last = wire_tx
+    _hlg_wire = wire_tx             # Phase 263: the wire with the fade, before every step below
     if CarControllerParams.CORNER_PRETURN_OFF_WIRE and self.p145_kind is None:
       self.pto_wire_off = tx_angle - wire_tx     # Phase 182: how much of the add the wire really dropped
     # ... where the governor keeps the shifted wire from reaching the band between the normal wire and the wheel (the
@@ -5948,6 +6036,14 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       gain_tx, bus_tx = self._avoid_first_off_wire(
         CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, self._press_floor_window(v_ego_safe) if (_pf_latch and _gov_can is None) else _gov_can,
         _hand_any, bool(getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
+      # Phase 263 (values.py HAND_LANE_GAP_ON_WIRE / HAND_LANE_GAP_RELIEF): the last step on the message - what the
+      # hand-lane gap (controlsd HAND_LANE_GAP) took off beyond its own meaning goes back on the bus angle. Everything
+      # above ran as without it; a strict frame carries at most that message's gain and gain x |bus - wheel|.
+      if CarControllerParams.HAND_LANE_GAP_ON_WIRE or CarControllerParams.HAND_LANE_GAP_RELIEF:
+        gain_tx, bus_tx = self._hand_lane_gap_wire(
+          CS, gain_tx, bus_tx, tx_angle, _hlg_wire, _press_fade, steer_torque_safe, steer_angle_safe, _mz_s2, _gov_can, fr_grip,
+          bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
+          bool(_pf_latch or getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
     if self.p145_kind is None:
       # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
       # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two

@@ -192,6 +192,7 @@ def test_shipped_values():
   assert P.RAW_PRESS_NM == 180.0 and P.FAST_RETURN_NM == 120.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.mark.usefixtures("before_phase263")   # (Phase 263, later: its blinker register is an attribute of the controller)
 def test_kill_is_the_build_before():
   assert trace() == BASE_DIGEST
 
