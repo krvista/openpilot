@@ -186,9 +186,58 @@ class TestCurveCentering:
     press = make_cs(25.)
     press.steeringPressed, press.steeringTorque = True, -200.
     assert abs(self._run(cc, md, press, 150)) < 0.1 * abs(full)
-    # back over YIELD_RAMP after release, not at once
-    assert abs(self._run(cc, md, make_cs(25.), 50)) < 0.5 * abs(full)
-    assert abs(self._run(cc, md, make_cs(25.), 200) - full) < 0.01
+    # released 0.3 m inside: that is the driver's line for the rest of the curve, no push back out of it
+    assert abs(self._run(cc, md, make_cs(25.), 300)) < 0.01
+    # the plan going deeper than the driver's line is still corrected, by the excess only
+    deeper = self._run(cc, make_model(25., 1.2, 0.45), make_cs(25.), 500)
+    assert full < deeper < -0.05
+    # the curve ends (straight for CURVE_END_S): the next curve starts from the normal allowance
+    self._run(cc, make_model(25., 0.1, 0.0), make_cs(25.), 60)
+    assert abs(self._run(cc, md, make_cs(25.), 500) - full) < 0.01
+
+  def test_driver_line_needs_the_curve_to_end(self):
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, -200.
+    self._run(cc, md, press, 100)
+    # a short straight-ish dip inside the same curve keeps the line, the other direction for long enough clears it
+    self._run(cc, make_model(25., 0.1, 0.0), make_cs(25.), 30)
+    assert abs(self._run(cc, md, make_cs(25.), 300)) < 0.01
+    self._run(cc, make_model(25., -1.2, 0.0), make_cs(25.), 60)
+    assert self._run(cc, md, make_cs(25.), 500) < -0.2
+    # lateral off clears it too
+    self._run(cc, md, press, 100)
+    cc.update(False, md, True, make_cs(25.))
+    assert self._run(cc, md, make_cs(25.), 500) < -0.2
+
+  def test_driver_steering_out_clears_the_line(self):
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    full = self._run(cc, md, make_cs(25.), 500)
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, -200.
+    self._run(cc, md, press, 100)
+    assert abs(self._run(cc, md, make_cs(25.), 300)) < 0.01
+    out = make_cs(25.)
+    out.steeringPressed, out.steeringTorque = True, 200.
+    # back with the next model frame, not over TAU: what the driver steering out had without the line
+    assert abs(self._run(cc, md, out, 6) - full) < 0.01
+    assert abs(self._run(cc, md, make_cs(25.), 500) - full) < 0.01
+
+  def test_driver_line_is_bounded(self):
+    # released far inside: the allowance taken from the driver is capped, so the correction comes back beyond it
+    cc = CurveCentering()
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, -200.
+    self._run(cc, make_model(25., 1.2, 0.8), press, 100)
+    assert self._run(cc, make_model(25., 1.2, 0.8), make_cs(25.), 500) < -0.2
+
+  def test_driver_outward_press_sets_no_line(self):
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    full = self._run(cc, md, make_cs(25.), 500)
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, 200.
+    self._run(cc, md, press, 100)
+    assert abs(self._run(cc, md, make_cs(25.), 300) - full) < 0.01
 
   def test_driver_steering_outward_keeps_correction(self):
     cc, md = CurveCentering(), make_model(25., 1.2, 0.3)

@@ -65,6 +65,18 @@ TAU = 0.5                   # s, smoothing of the correction
 # hands-off curve centering 0.073 -> 0.070, outward presses (correction ~0, same direction) untouched.
 YIELD_TAU = 0.3             # s
 YIELD_RAMP = 2.0            # s, 0 -> 1 after release
+# Keep the driver's line for the rest of the curve. With the 0.01 m allowance (695de15) the ramp back after an inward
+# press pushed the car out of the line the driver had just chosen: replay of b4-b9 (2d37b43, 5928801), 63 inward
+# presses in curves, outward correction in the 3 s after release 0.064 (0.08 - CameraOffset) -> 0.082 m/s^2*s, and the
+# driver pressed again (b9_7: inward 3-4 times in one left curve). After an inward press the allowance becomes the
+# inside offset the car was released at, until the curve ends (straight or the other direction for CURVE_END_S).
+# Corrections still come back beyond that line, and hands-off curves are untouched. Steering out of the curve
+# clears the line at once, and the correction is back with the next model frame. Real-controller replay (CAN units,
+# 221 presses): inward presses torque against the driver 837 -> 798, after release 3098 -> 2679; outward presses and
+# straights unchanged (3748 -> 3748, 2843 -> 2851). Holding off curve exit lead as well was tried and dropped: inward
+# a little better again, outward presses +1.6% torque against the driver.
+DRIVER_LINE_MAX = 0.30      # m, largest allowance taken from the driver
+CURVE_END_S = 0.5           # s
 PARAM = "CurveLaneCentering"
 
 
@@ -115,12 +127,27 @@ class CurveCentering:
     self.gate = 1.0          # 1 = full correction, faded while the driver steers against it
     self.alpha = DT_CTRL / (TAU + DT_CTRL)
     self.yield_alpha = DT_CTRL / (YIELD_TAU + DT_CTRL)
+    self.car_inside = 0.0    # inside offset of the car itself (m, model frame), from the last valid model
+    self.driver_direction = 0.0  # curve whose line the driver set (+ = right), 0 = none
+    self.driver_line = 0.0   # extra allowance in that curve (m, CameraOffset frame)
+    self.driver_pressing = False
+    self.press_line = 0.0
+    self.curve_end_frames = 0
+    self.snap_back = False
 
   def reset(self):
     self.lat_accel = 0.0
     self.target = 0.0
     self.direction = 0.0
     self.gate = 1.0
+    self.snap_back = False
+    self._clear_driver_line()
+
+  def _clear_driver_line(self):
+    self.driver_direction = 0.0
+    self.driver_line = 0.0
+    self.driver_pressing = False
+    self.curve_end_frames = 0
 
   def _driver_opposes(self, CS) -> bool:
     # steeringTorque has the opposite sign of curvature: the driver steers right (+ curvature) with - torque
@@ -172,6 +199,7 @@ class CurveCentering:
     # car is still centred, and correcting it delayed turn-in: routes 51-5b (1df7448) fell short of the
     # model's lateral accel by 0.23 m/s^2 on entry vs 0.15 without centering (43-4d).
     now_inside = -(left.y[0] + right.y[0]) / 2. * direction
+    self.car_inside = float(now_inside)
     self.inside = float(min(plan_inside, now_inside))
 
     bsm_inside = CS.rightBlindspot if direction > 0 else CS.leftBlindspot
@@ -185,6 +213,8 @@ class CurveCentering:
     # modeld's learned shift (sunnypilot/modeld_v2/camera_offset_helper.py) only moves the frame: convert it back.
     # The margin to a car alongside stays in the road frame.
     deadband = DEADBAND + direction * self.adaptive_shift
+    if self.driver_direction == direction:
+      deadband += self.driver_line
     bsm_margin = BSM_MARGIN - direction * (self.camera_offset + self.adaptive_shift)
     err = self.inside + bsm_margin if bsm_inside else self.inside - deadband
     if err <= 0.:
@@ -204,9 +234,35 @@ class CurveCentering:
         # an aid on top of the model's curvature must never take controlsd down
         cloudlog.exception("curve centering failed")
         self.target = 0.0
+    if self.snap_back and model_updated:
+      self.snap_back = False
+      if self.target * self.lat_accel >= 0. and abs(self.target) > abs(self.lat_accel):
+        self.lat_accel = self.target
     self.lat_accel += self.alpha * (self.target - self.lat_accel)
+    if self.driver_direction and CS.steeringPressed and CS.steeringTorque * self.driver_direction > 0.:
+      # the driver steering out of that curve: their latest input wins, the line is gone (real-controller
+      # replay: keeping it raised the torque against later outward presses on 19 of 40 events), and the
+      # correction comes back with the next model frame instead of over TAU, as it already was without the line
+      self.snap_back = self.driver_line > 0.
+      self._clear_driver_line()
     if self._driver_opposes(CS):
       self.gate -= self.yield_alpha * self.gate
+      if self.direction:
+        if self.driver_direction != self.direction:
+          self.driver_line = 0.0
+        self.driver_direction = self.direction
+        self.driver_pressing = True
+        self.curve_end_frames = 0
+        # the car's inside offset while the driver holds it, in the CameraOffset frame
+        self.press_line = self.car_inside - DEADBAND - self.direction * self.adaptive_shift
     else:
+      if self.driver_pressing:
+        # released: the last position the driver held in this curve is their line
+        self.driver_line = float(np.clip(max(self.driver_line, self.press_line), 0., DRIVER_LINE_MAX))
+      self.driver_pressing = False
+      if self.driver_direction:
+        self.curve_end_frames = self.curve_end_frames + 1 if self.direction != self.driver_direction else 0
+        if self.curve_end_frames >= round(CURVE_END_S / DT_CTRL):
+          self._clear_driver_line()
       self.gate = min(1.0, self.gate + DT_CTRL / YIELD_RAMP)
     return self.gate * self.lat_accel / max(CS.vEgo, MIN_SPEED) ** 2
