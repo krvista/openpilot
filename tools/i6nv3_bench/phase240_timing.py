@@ -89,7 +89,7 @@ def s_metrics(x, peak, ramp, hold):
           np.sqrt(np.mean(jerk**2)), max(abs(jerk)), np.count_nonzero(np.diff(signs))]
 
 
-def simulate(case, variants=None, wheel_lag=None):
+def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None):
   speed, side, ensemble, ramp, seed, lat, scene = case
   _, cd, _ = replay_cc.load_e184().mk_controls()
   age = rs.model_params(ensemble, "none")["frame_age_s"]
@@ -128,7 +128,10 @@ def simulate(case, variants=None, wheel_lag=None):
         state._mf = cd._ModelFrame(model, o.t)
       lane = state._lane_center(state._mf, cs, o.k_action, True)
       lead = state._anticipate(state._mf, cs, o.k_action, True)
-      return o.k_action + lane + lead
+      cmd = o.k_action + lane + lead
+      if wire_effect is not None:
+        return cmd, (state._ant_add_deg, state._ant_firm, state._rain_w_lane)
+      return cmd
     return step
 
   row = list(case)
@@ -141,7 +144,7 @@ def simulate(case, variants=None, wheel_lag=None):
     entry = reduced_entry if enabled == 'reduced' else cd._progressive_entry
     with patch.multiple(cd, CURVE_PROGRESSIVE_ENTRY=bool(enabled), _progressive_entry=entry, **overrides):
       x = rs.simulate(scenario, params.copy(), controller=factory,
-                      ens=ensemble, seed=seed, noise=seed != 0)
+                      ens=ensemble, seed=seed, noise=seed != 0, wire_effect=wire_effect)
     if s_curve:
       row.extend(s_metrics(x, peak, ramp, hold))
       continue

@@ -10,6 +10,8 @@ import numpy as np
 from phase_tests.test_phase264 import P, ccmod, drive, loop
 from tools.i6nv3_bench.phase247_replay import write_results
 from tools.i6nv3_bench.phase268_bends import VARIANTS, measure, request
+from tools.i6nv3_bench.phase273_relief import LOW, study
+from tools.i6nv3_bench.phase275_unwind import OPTIONS, unwind_trial
 
 EVENTS = ('positive', 'negative', 'left', 'right')
 
@@ -28,6 +30,15 @@ def local_lead(previous, nominal, limit):
 
 @contextmanager
 def setting(mode):
+  if mode in OPTIONS:
+    with unwind_trial(mode):
+      yield
+    return
+  if mode in LOW:
+    # The Sim harness only supplies angle, effort and driver flags. No CAN validity input.
+    with study(mode, synthetic=True):
+      yield
+    return
   if mode not in ('retighten', 'gentle', 'local'):
     with patch.multiple(P, LETGO_LIFT=True, **VARIANTS[mode]):
       yield
@@ -130,7 +141,7 @@ def run(speed, stops, sign, profile, modes):
 if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('output', type=Path)
-  parser.add_argument('--modes', nargs='+', choices=('short', 'early', 'long', 'retighten', 'gentle', 'local'), default=['retighten'])
+  parser.add_argument('--modes', nargs='+', choices=('short', 'early', 'long', 'retighten', 'gentle', 'local', *LOW, *OPTIONS), default=['retighten'])
   args = parser.parse_args()
   cases = product((18., 27., 38., 52.), (False, True), (-1, 1), ('hold', 'exit', 'stair', 'resume'))
   results = [r for case in cases for r in run(*case, args.modes)]

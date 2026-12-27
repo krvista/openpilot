@@ -393,7 +393,7 @@ def head_controller(P):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, noise=True, model=None, init=None):
+def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, noise=True, model=None, init=None, *, wire_effect=None):
   """Run one scenario. scn: dict from synthetic() / log_scenarios() (keys v, k_road [, prob, usable, lane_shift, d,
   e0, psi0]). P: params(...) dict (controller + chain constants). controller: factory(P) -> step(o) -> k_cmd or
   (k_cmd, parts); default head_controller. ens / drive / model: the driving-model variant (ENSEMBLE, DRIVES, overrides).
@@ -508,7 +508,9 @@ def simulate(scn, P=None, controller=None, ens="nominal", drive="none", seed=0, 
         req = a_q
     else:
       req = ang
-    wire += a_cc * (req - wire)
+    # Optional sensitivity test after quantization and slew limiting. Preserve the requested angle and its history.
+    target = req if wire_effect is None else wire_effect(req, wheel, PARTS[i])
+    wire += a_cc * (target - wire)
     if mstep > 0.0:                         # Phase 146: the MDPS takes at most MDPS_STEP_DEG per frame
       if wire > drv + mstep:
         drv += mstep; n_step += 1

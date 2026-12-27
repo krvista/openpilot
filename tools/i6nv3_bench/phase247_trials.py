@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
 from tools.i6nv3_bench.phase241_grip import quiet_gap
+from tools.i6nv3_bench.phase273_relief import REPLAY, study
 
 
 def early(original, limits, frames, max_wheel, max_gap, follow=False):
@@ -59,6 +60,8 @@ def experiment(mode, chain):
       elif name in ('ramp', 'yield', 'both', 'soft'):
         fn = effort_trial(CarController._press_floor, name != 'yield', name != 'ramp', name == 'soft')
         stack.enter_context(patch.object(CarController, '_press_floor', fn))
+      elif name in REPLAY:
+        stack.enter_context(study(name))
       elif name in ('entry', 'upslope'):
         from tools.i6nv3_bench.phase267_entry import trim
         _, cd, _ = chain.rc.load_e184().mk_controls()
