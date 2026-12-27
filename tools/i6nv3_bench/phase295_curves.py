@@ -67,6 +67,9 @@ def score(case, trajectory, reference):
 
 
 def method_for(cd, mode, count):
+  from tools.i6nv3_bench.phase314_cue import MODES as CUES, method
+  if mode in CUES:
+    return method(cd, mode, count)
   if mode == 'legacy':
     return adaptive(cd, 'retime', CruisePreview(distance=True), count)
   if mode == 'rearm':
