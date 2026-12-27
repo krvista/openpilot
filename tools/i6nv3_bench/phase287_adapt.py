@@ -102,7 +102,7 @@ def adjust(state, cd, mode, seconds, speed, action, lead, weight=None):
   return lead + side * strength * max(-.18*kpd, -.4*abs(lead), min(.18*kpd, limit, delta))
 
 
-def adaptive(cd, mode, calibration, counts):
+def adaptive(cd, mode, calibration, counts, *, correction=adjust):
   original = cd.Controls._anticipate
   rearm_ticks = getattr(calibration, 'rearm_ticks', 0)
   if not isinstance(rearm_ticks, int) or rearm_ticks < 0:
@@ -129,7 +129,7 @@ def adaptive(cd, mode, calibration, counts):
     weight = calibration.speed_weight(speed)
     if rearm_ticks:
       weight *= smooth((self._timing_clear-100)/rearm_ticks)
-    value = adjust(self, cd, mode, delay, speed, action, lead, weight)
+    value = correction(self, cd, mode, delay, speed, action, lead, weight)
     if value != lead:
       self._ant_add_deg *= value/lead
       counts[0] += 1

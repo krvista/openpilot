@@ -89,7 +89,7 @@ def s_metrics(x, peak, ramp, hold):
           np.sqrt(np.mean(jerk**2)), max(abs(jerk)), np.count_nonzero(np.diff(signs))]
 
 
-def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_profile=None):
+def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_profile=None, message_loop=None, with_trace=False):
   speed, side, ensemble, ramp, seed, lat, scene = case
   _, cd, _ = replay_cc.load_e184().mk_controls()
   age = rs.model_params(ensemble, "none")["frame_age_s"]
@@ -115,6 +115,7 @@ def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_pro
     cs = NS(vEgo=speed/3.6, steeringTorque=0., steeringPressed=False, canValid=True)
 
     def step(o):
+      cs.steeringAngleDeg = -o.wheel_deg  # RoadSim right-positive, vehicle sensor left-positive.
       if speed_profile is not None:
         cs.vEgo = o.v
       if o.new_frame:
@@ -133,7 +134,13 @@ def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_pro
         model = NS(action=NS(desiredCurvature=o.k_action), position=NS(x=xs, y=y+o.plan_off),
                    laneLines=[None, *lines, None], laneLineProbs=[0., prob, prob, 0.], orientation=NS(z=psi),
                    timestampEof=round((o.t+1)*1e9))
-        state._mf = cd._ModelFrame(model, o.t)
+        if message_loop is None:
+          state._mf = cd._ModelFrame(model, o.t)
+        else:
+          state.sm["modelV2"] = model
+          state.sm.logMonoTime["modelV2"] = model.timestampEof
+      if message_loop is not None:
+        return message_loop(state, o, params)
       lane = state._lane_center(state._mf, cs, o.k_action, True)
       lead = state._anticipate(state._mf, cs, o.k_action, True)
       cmd = o.k_action + lane + lead
@@ -146,6 +153,12 @@ def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_pro
   if variants is None:
     variants = [(key, {}) for key in ((False, True, "reduced") if s_curve else (False, True))]
   params = rs.params(**cal.PRESETS["CAL_G097" if seed >= 2 else "CAL_G1"])
+  if (message_loop is not None or with_trace) and len(variants) != 1:
+    raise ValueError('one controller per trajectory')
+  if message_loop is not None:
+    if wire_effect is not None or with_trace:
+      raise ValueError('conflicting actuator models')
+    wire_effect = message_loop.target
   if wheel_lag is not None:
     params["WHEEL_TAU_S"] = wheel_lag
   for index, (enabled, overrides) in enumerate(variants):
@@ -153,13 +166,15 @@ def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_pro
     with patch.multiple(cd, CURVE_PROGRESSIVE_ENTRY=bool(enabled), _progressive_entry=entry, **overrides):
       x = rs.simulate(scenario, params.copy(), controller=factory,
                       ens=ensemble, seed=seed, noise=seed != 0, wire_effect=wire_effect)
+    if message_loop is not None:
+      return x
     if s_curve:
       row.extend(s_metrics(x, peak, ramp, hold))
       continue
     if index == 0:
       reference = np.mean(x["wheel"][300:350]), np.mean(x["wheel"][900:1000])
     row.extend(metrics(x, peak, ramp, reference))
-  return row
+  return (x, row) if with_trace else row
 
 
 def cases(holdout, validation):
