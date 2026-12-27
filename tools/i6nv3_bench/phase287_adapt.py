@@ -13,6 +13,10 @@ class Calibration:
   slow: float | None
   fast: float | None
 
+  @staticmethod
+  def speed_weight(speed):
+    return smooth(min((speed-75.)/5., (115.-speed)/5.))
+
   def seconds(self, speed):
     if not 75. < speed < 115.:
       return None
@@ -50,7 +54,7 @@ def fit(rows):
   return Calibration(*(delay(g) for g in groups))
 
 
-def adjust(state, cd, mode, seconds, speed, action, lead):
+def adjust(state, cd, mode, seconds, speed, action, lead, weight=None):
   """Reshape only the current preview contribution, never its nominal poles or firmness."""
   entry = getattr(state, '_ant_entry', None)
   if entry is None or not math.isfinite(action) or not math.isfinite(lead) or not all(math.isfinite(z) for z in entry):
@@ -72,7 +76,9 @@ def adjust(state, cd, mode, seconds, speed, action, lead):
   if not math.isfinite(slope) or slope <= 0.:
     return lead
   v = speed/3.6
-  strength = smooth((peak*v*v-.45)/.55) * smooth(min((speed-75.)/5., (115.-speed)/5.))
+  if weight is None:
+    weight = Calibration.speed_weight(speed)
+  strength = smooth((peak*v*v-.45)/.55) * weight
   strength *= smooth(slope*v*v/.4)
   kpd = abs(float(state.VM.calc_curvature(math.radians(1.), v, 0.)))
   if not math.isfinite(kpd) or kpd <= 0.:
@@ -98,6 +104,9 @@ def adjust(state, cd, mode, seconds, speed, action, lead):
 
 def adaptive(cd, mode, calibration, counts):
   original = cd.Controls._anticipate
+  rearm_ticks = getattr(calibration, 'rearm_ticks', 0)
+  if not isinstance(rearm_ticks, int) or rearm_ticks < 0:
+    raise ValueError('invalid rearming interval')
 
   def trial(self, mf, cs, action, usable):
     lead = original(self, mf, cs, action, usable)
@@ -114,10 +123,13 @@ def adaptive(cd, mode, calibration, counts):
         or not mf.width_consistent(cs.vEgo)):
       self._timing_lag, self._timing_clear = 0., 0
       return lead
-    self._timing_clear = min(100, getattr(self, '_timing_clear', 0)+1)
+    self._timing_clear = min(100+rearm_ticks, getattr(self, '_timing_clear', 0)+1)
     if self._timing_clear < 100:
       return lead
-    value = adjust(self, cd, mode, delay, speed, action, lead)
+    weight = calibration.speed_weight(speed)
+    if rearm_ticks:
+      weight *= smooth((self._timing_clear-100)/rearm_ticks)
+    value = adjust(self, cd, mode, delay, speed, action, lead, weight)
     if value != lead:
       self._ant_add_deg *= value/lead
       counts[0] += 1

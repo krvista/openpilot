@@ -25,20 +25,29 @@ def experiment(mode, replay, *, calibration):
     yield count
 
 
+def paired_replay(path, log_path, data, mode, calibration):
+  models = samples(str(log_path))
+  start, end = validate_source(data, models[0])
+
+  def play():
+    return chain.run(str(path), win=f'{start}:{end}', models=models, replay_can_valid=True)
+
+  chain.rc.load_e184()
+  base = play()
+  with experiment(mode, chain, calibration=calibration) as count:
+    trial = play()
+  if not np.array_equal(base['idx'], np.arange(start, end)) or not np.array_equal(trial['idx'], base['idx']):
+    raise ValueError('unpaired replay indices')
+  return base, trial, count[0]
+
+
 def compare(path, logs, mode, calibration):
-  models = samples(str(logs / (path.stem+'.zst')))
   with np.load(path) as data:
-    start, end = validate_source(data, models[0])
-    def play():
-      return chain.run(str(path), win=f'{start}:{end}', models=models, replay_can_valid=True)
-    chain.rc.load_e184()
-    base = play()
-    with experiment(mode, chain, calibration=calibration) as count:
-      trial = play()
+    base, trial, used = paired_replay(path, logs / (path.stem+'.zst'), data, mode, calibration)
     row = coverage(path.stem, mode, data['ang'], base, trial)
     delta = abs(base['bus']-trial['bus'])
     idx = base['idx']
-    row.update(used=count[0], max_angle_deg=round(float(delta.max()), 3),
+    row.update(used=used, max_angle_deg=round(float(delta.max()), 3),
                blinker_changed=int(((delta > .05) & (data['lb'][idx] | data['rb'][idx] | (data['lcs'][idx] != 0))).sum()),
                driver_changed=int(((delta > .05) & (data['pressed'][idx] | (abs(data['tq_s'][idx]) >= 180))).sum()))
     return row

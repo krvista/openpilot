@@ -89,7 +89,7 @@ def s_metrics(x, peak, ramp, hold):
           np.sqrt(np.mean(jerk**2)), max(abs(jerk)), np.count_nonzero(np.diff(signs))]
 
 
-def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None):
+def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None, speed_profile=None):
   speed, side, ensemble, ramp, seed, lat, scene = case
   _, cd, _ = replay_cc.load_e184().mk_controls()
   age = rs.model_params(ensemble, "none")["frame_age_s"]
@@ -100,6 +100,12 @@ def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None):
     scenario = rs.synthetic("s_curve", v_kph=speed, T=10.+4*ramp+2*hold, pre_s=5., k=peak, ramp_s=ramp, hold_s=hold)
   else:
     scenario = rs.synthetic("curve", v_kph=speed, T=12., pre_s=5., k=peak, ramp_s=ramp)
+  if speed_profile is not None:
+    times = np.arange(len(scenario["v"])) * rs.DT
+    kph = np.asarray(speed_profile(times), dtype=float)
+    if kph.shape != times.shape or not np.isfinite(kph).all() or np.any(kph <= 0):
+      raise ValueError('invalid speed trace')
+    scenario["v"] = kph / 3.6
   xs = np.array(cd._LANE_X)
 
   def factory(params):
@@ -109,6 +115,8 @@ def simulate(case, variants=None, wheel_lag=None, *, wire_effect=None):
     cs = NS(vEgo=speed/3.6, steeringTorque=0., steeringPressed=False, canValid=True)
 
     def step(o):
+      if speed_profile is not None:
+        cs.vEgo = o.v
       if o.new_frame:
         def integral(t, n):
           if s_curve:

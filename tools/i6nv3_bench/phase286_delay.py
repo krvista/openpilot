@@ -40,13 +40,18 @@ def estimate(t, sent, wheel, second):
   return int(tops[0])*10, int(tops[1])*10, round(quality, 5)
 
 
-def windows(d, name):
+def windows(d, name, *, speed_range=(75., 115.), cruise_only=False):
   t = d['T']
   v, tq, u, a, b = (d[k] for k in ('v', 'tq_s', 'tx_step_angle', 'ang', 'mdps_ang2_hold'))
-  valid = ((v >= 75.) & (v < 115.) & d['can_valid'] & d['lat'] & (d['tx_step_active'] == 2) & (d['tx_step_gain'] >= .9)
+  lo, hi = speed_range
+  if not 75. <= lo < hi <= 130.:
+    raise ValueError('invalid observation range')
+  valid = ((v >= lo) & (v < hi) & d['can_valid'] & d['lat'] & (d['tx_step_active'] == 2) & (d['tx_step_gain'] >= .9)
            & (abs(tq) < 60) & ~d['pressed'] & ((d['hand_flags'] & 3) == 0) & ~d['lb'] & ~d['rb'] & (d['lcs'] == 0)
            & (d['lane_min'] >= .8) & ~d['rain_act'] & (d['rain_w'] == 0.) & ~d['tx_reject'].astype(bool)
            & (d['mdps_ang2_age'] >= 0.) & (d['mdps_ang2_age'] < 35.) & (abs(a-b) < 1.5))
+  if cruise_only:
+    valid &= d['cruise'] & ~d['gas'] & ~d['brake']
   if t.ndim != 1 or not np.isfinite(t).all() or np.any(np.diff(t) <= 0):
     raise ValueError(f'{name}: invalid timeline')
   start = 0
