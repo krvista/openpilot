@@ -500,7 +500,7 @@ class CarControllerParams:
   # On at 2 frames by the owner's choice. Kill: ACIGAIN_PRESS_RAW_FRAMES = 0 (bit-identical).
   ACIGAIN_PRESS_RAW_NM = 350.0
   ACIGAIN_PRESS_RAW_FRAMES = 2
-  # Phase 350 (report §255): THE GAIN GOES DOWN AT THE GRAB, NOT AT THE FLAG. Of the effort (gain x deg x s) op still puts
+  # Phase 319 (report §255): THE GAIN GOES DOWN AT THE GRAB, NOT AT THE FLAG. Of the effort (gain x deg x s) op still puts
   # against a sudden grab, 86 % lies before the EPS flag: between raw 180 and 350 the gain falls 0.004-0.01 a frame.
   # The last step on the message (gain only): from raw GRAB_GAIN_FALL_NM, not falling, against op's side in both wheel
   # frames for GRAB_GAIN_FALL_FRAMES frames, the sent gain goes to the yield target of the gain block (the same curve, not

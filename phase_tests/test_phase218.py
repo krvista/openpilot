@@ -58,7 +58,7 @@ def test_after_a_hard_press_the_release_floor_comes_within_the_rise():
   assert all(g[i + 1] >= g[i] - 1e-9 for i in range(60))
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", range(20, 30))
 def test_bounds_of_phase217_hold(seed):
   rows = t.fuzz(seed, big=bool(seed % 2))

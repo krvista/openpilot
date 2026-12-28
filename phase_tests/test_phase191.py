@@ -177,7 +177,7 @@ def test_a_hand_against_the_share_and_a_hand_that_lets_go(shipped):
   assert rows[599][3] == 0
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", [191, 1910])
 def test_strict_frames_never_above_the_message_without_the_share_as_shipped(shipped, seed):
   X = t190._stream(seed, 6000)

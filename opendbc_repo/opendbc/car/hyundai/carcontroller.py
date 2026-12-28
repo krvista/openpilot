@@ -232,10 +232,10 @@ _P221_AF = frozenset(('af_c', 'af_b_c', 'af_cap'))
 # HAND_LANE_GAP_RELIEF; after Phase 221's, the last step on the message; nothing of the chain reads it, a clone never runs
 # it). Not in __init__: the attributes exist only while there is a gap, a shift, a cut or a blinker, so with the kill none does.
 _P263_HLG = frozenset(('hlg_c', 'hlg_b_c', 'hlg_cap', 'hlg_tq', 'hlg_open', 'hlg_run', 'hlg_blink'))
-# Phase 350: the state of the step that lowers the message gain at a sudden grab (values.py GRAB_GAIN_FALL; the last step on
+# Phase 319: the state of the step that lowers the message gain at a sudden grab (values.py GRAB_GAIN_FALL; the last step on
 # the message: nothing reads it, a clone never runs it). Not in __init__: the attributes exist only while there is a torque
 # run, a cap or a blinker within its wait, so with the kill none does.
-_P350_GGF = frozenset(('ggf_side', 'ggf_run', 'ggf_last', 'ggf_blink', 'ggf_cap', 'ggf_hand', 'ggf_floor', 'ggf_wait', 'ggf_low', 'ggf_ret'))
+_P319_GGF = frozenset(('ggf_side', 'ggf_run', 'ggf_last', 'ggf_blink', 'ggf_cap', 'ggf_hand', 'ggf_floor', 'ggf_wait', 'ggf_low', 'ggf_ret'))
 # Phase 201: the held lead of the avoidance add (values.py POST_STEP_BEYOND_RISE_FRAMES). Not set in __init__: the
 # attributes exist only once the step has run with POST_STEP_BEYOND_LIMIT on (the kill writes nothing); a clone never runs it.
 _P201_LA = frozenset(('la_ahead', 'la_ahead_run'))
@@ -3147,8 +3147,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     sh.p138_shadow, sh.dry_shadow, sh.p145_kind, sh.p138_diff, sh.p138_cap = None, None, kind, False, None
     for k in _P264_LGL:
       sh.__dict__.pop(k, None)     # (Phase 264: a clone runs without the lift)
-    for k in _P350_GGF:
-      sh.__dict__.pop(k, None)     # (Phase 350: a clone never runs that step)
+    for k in _P319_GGF:
+      sh.__dict__.pop(k, None)     # (Phase 319: a clone never runs that step)
     if kind == 'p138':
       sh.fr_episode, sh.mh_armed, sh.fr_restarts = self.p138_v
     return sh
@@ -3296,7 +3296,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P263_HLG:   # Phase 263: the hand-lane-gap step's own state (a clone never runs it)
         continue
-      if k in _P350_GGF:   # Phase 350: the sudden-grab step's own state (a clone never runs it)
+      if k in _P319_GGF:   # Phase 319: the sudden-grab step's own state (a clone never runs it)
         continue
       if k in _P217_PF:    # Phase 217: the press floor's own state (a clone never runs it)
         continue
@@ -3691,7 +3691,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
 
   def _grab_gain_fall(self, gain_tx, bus_tx: float, active: bool, yld, tq: float, wheel: float, s2, blink: bool, grip: bool):
-    """Phase 350 (values.py GRAB_GAIN_FALL): the message gain goes down to the yield target at once when the driver takes the
+    """Phase 319 (values.py GRAB_GAIN_FALL): the message gain goes down to the yield target at once when the driver takes the
     wheel against op, without waiting for the EPS flag - the last step on the message, on the gain only. gain_tx IS the
     message of the build with the switch off; everything above ran as with it off and none of it reads this step's state.
     The sent gain is min(gain_tx, cap) on every frame, so neither the gain nor gain x |bus - wheel| is ever above that build.
@@ -3722,7 +3722,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     else:
       d.pop('ggf_blink', None)
     if wait >= 0 or not active or gain_tx is None or not gain_tx > 0.0:
-      for k in _P350_GGF - {'ggf_blink'}:
+      for k in _P319_GGF - {'ggf_blink'}:
         d.pop(k, None)
       return gain_tx
     tqa, cap, last = abs(tq), d.get('ggf_cap'), d.get('ggf_last', gain_tx)
@@ -5422,7 +5422,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
     # ACIGain (reference 17-line compute_torque_reduction_gain).
     effective_aci_gain = None
-    _ggf_yield = None   # Phase 350: the arguments of this frame's yield target
+    _ggf_yield = None   # Phase 319: the arguments of this frame's yield target
     grip_start_dry = None
     sf = 0   # Phase 46 telemetry (SF_*)
     self.hod_touch_exempt = False   # Phase 51: only the block below may set it (no stale flag without a cam msg)
@@ -6439,7 +6439,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           CS, gain_tx, bus_tx, tx_angle, _hlg_wire, _press_fade, steer_torque_safe, steer_angle_safe, _mz_s2, _gov_can, fr_grip,
           bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
           bool(_pf_latch or getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
-      # Phase 350 (values.py GRAB_GAIN_FALL): the last step on the message, on the gain only - a driver who takes the wheel
+      # Phase 319 (values.py GRAB_GAIN_FALL): the last step on the message, on the gain only - a driver who takes the wheel
       # against op meets the yield target within a few frames instead of the slow fall before the EPS flag. Never above the
       # message it gets; a blinker / lane-change frame carries that message. Nothing above reads its state.
       if CarControllerParams.GRAB_GAIN_FALL:

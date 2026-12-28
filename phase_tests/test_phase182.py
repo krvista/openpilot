@@ -208,7 +208,7 @@ def _trace():
   return h.hexdigest()
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: a digest over every attribute of an earlier build)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
@@ -249,7 +249,7 @@ def test_kill_never_writes_the_new_state():
 
 
 # ====================================================================== 3. the chain is the build's
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the controller's whole state against a build without the floor's registers)
 @pytest.mark.parametrize("i", range(len(_kill_scenarios())))
 def test_every_chain_state_is_the_builds_every_frame(i):

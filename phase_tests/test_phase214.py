@@ -169,7 +169,7 @@ def test_shipped_values():
   assert ccmod._P214_LOG == frozenset(('hand_log',))
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: a digest of an earlier build over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)

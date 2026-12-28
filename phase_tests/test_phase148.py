@@ -152,7 +152,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the drives of this test let go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
@@ -162,7 +162,7 @@ def test_soft_off_is_phase148_bit_for_bit(monkeypatch):
   assert _trace() == P148_DIGEST                   # HOLD_CLIMB_SOFT = False (this file's fixture) = Phase 148 exactly
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the drives of this test let go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_switch_is_head_bit_for_bit(monkeypatch):
@@ -173,7 +173,7 @@ def test_kill_switch_is_head_bit_for_bit(monkeypatch):
 
 
 # ====================================================================== behaviour
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 def test_gain_never_rises_during_an_opposing_hold_then_decays_to_the_floor():
   sc = hold_sc()
   with cfg(HOLD_CLIMB_FREEZE=False):
@@ -205,7 +205,7 @@ def test_release_below_120_climbs_back_then_identical():
   assert (np.diff(g[rel:rel + 30]) <= 0.04 + 1e-6).all()
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: the drives of this test let go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 def test_release_ramp_switch(monkeypatch):
@@ -264,7 +264,7 @@ def test_no_freeze_when_the_hand_helps_or_is_light_or_pressing():
   assert not any(r[4] for r in new[200:500])
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 def test_hod_zero_stretches_the_onset_only():
   sc = hold_sc()
   sc0 = dict(sc, hod=np.zeros(len(sc['tq']), int))
@@ -333,7 +333,7 @@ def test_composes_as_the_final_min():
   # and it passes the message on as it is while the freeze holds (hcf_on)
   # Phase 220 (later): the way back after the car's own factory LFA is the seventh; it passes the message on as it is while
   # the freeze holds (hcf_on)
-  # Phase 350 (later): the sudden-grab step, the last one, is the eighth; one more min on the message
+  # Phase 319 (later): the sudden-grab step, the last one, is the eighth; one more min on the message
   assert "'hcf_on'" in s[s.index("def _lfa_return_rise("):s.index("def _zero_cut_hard_only(")]
   assert s[i_hold:i_send].count("gain_tx =") == 8 and "gain_tx = _g_norm" in s[i_hold:i_store]
   i_pcr = s.index("gain_tx = self._post_cut_rise(gain_tx, _cc_gain,")

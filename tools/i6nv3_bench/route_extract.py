@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phases 263, 352): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phases 263, 321): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -214,7 +214,7 @@ Saved (carState-rate grid, T relative to the first log message):
       same row. The table: first_drive_checks.py p214.
   v30 (Phase 263): cc_hand_gap = carControlSP.handGapCdeg (0.01 deg; the gap the hand-lane gap of Phase 115 allows between the
     wheel and the bus; 0 = none, and logs without the field). While it is > 0, mz_bus lacks the shift of Phase 263's step (wire - mz_bus is not the chain's angle there). Held like the other cc_* columns; replay_cc.py feeds it.
-    (Phase 352; the archive's version field reads 30 from here on, the archives with cc_hand_gap alone still say 29) What the
+    (Phase 321; the archive's version field reads 30 from here on, the archives with cc_hand_gap alone still say 29) What the
     factory camera and the model say about the road beside the own lane. All are the last message at or before the row,
     not interpolated (as model_frame); NaN before the first one and in logs without them.
     0x1B5, next to fcam_l / fcam_r / fcam_ql / fcam_qr, per side l / r: fcam_hd_* = heading (rad), fcam_k_* = curvature
@@ -914,7 +914,7 @@ class Extractor:
       sp_af_deg=res(sp, 33, kind="since"), sp_share_net_deg=res(sp, 34, kind="since"),
       sp_pf_active=res(sp, 35, kind="since") > 0.5, sp_pf_target=res(sp, 36, kind="since"),
       sp_pf_gain=res(sp, 37, kind="since"), cc_af_pct=res(self.ccsp, 22, kind="since"), cc_hand_gap=res(self.ccsp, 23, kind="since"),
-      # v30 (Phase 352)
+      # v30 (Phase 321)
       **{k: held(self.fshape, i) for i, k in enumerate(("fcam_hd_l", "fcam_hd_r", "fcam_k_l", "fcam_k_r", "fcam_dk_l", "fcam_dk_r"), 1)},
       fcam_dpt_l=held(self.fshape, 7, -1.0).astype(np.int8), fcam_dpt_r=held(self.fshape, 8, -1.0).astype(np.int8),
       **{k: held(self.road, i) for i, k in enumerate((

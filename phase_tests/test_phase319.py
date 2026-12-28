@@ -1,4 +1,4 @@
-"""Phase 350 (values.py GRAB_GAIN_FALL, report 255): at a sudden grab against op the message gain goes to the yield target
+"""Phase 319 (values.py GRAB_GAIN_FALL, report 255): at a sudden grab against op the message gain goes to the yield target
 at once instead of waiting for the EPS flag. Pinned here: the kill; the chain above does not see the step; on fuzzed drives the
 bus angle is the build's and the gain is on no frame above it; blinker and lane-change frames (and 25 after) carry the build's
 message, also when one starts while the cap stands; road shocks; a hand on op's side; the press floor; the way back by the
@@ -13,7 +13,7 @@ import pytest
 
 from phase_tests import test_phase217 as t217
 from phase_tests.harness import Sim, ccmod
-from tools.i6nv3_bench import phase350_grab as tool
+from tools.i6nv3_bench import phase319_grab as tool
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P = ccmod.CarControllerParams
@@ -61,7 +61,7 @@ def _pair(rows):
   assert np.array_equal(a[a[:, 5] > 0, 2], b[a[:, 5] > 0, 2])                  # the press floor's frames are its own
   cut = a[:, 2] < b[:, 2] - 1e-9
   assert np.all(a[cut, 2] >= P.GRAB_GAIN_FALL_FLOOR - 1e-9)
-  ka, kb = ({k: repr(v) for k, v in vars(s.cc).items() if k not in ccmod._P350_GGF and k not in TELEMETRY
+  ka, kb = ({k: repr(v) for k, v in vars(s.cc).items() if k not in ccmod._P319_GGF and k not in TELEMETRY
              and isinstance(v, (bool, int, float, str, tuple, list, type(None)))} for s in (sa, sb))
   assert ka == kb                                                              # nothing before the step reads it
   return a, b, cut
@@ -221,12 +221,12 @@ def test_the_way_back_takes_at_most_0p2_s(v, peak, held):
   up = np.diff(a[:, 2]) - np.maximum(np.diff(b[:, 2]), 0.0)
   assert up.max() <= 1.0 / (P.HOLD_CLIMB_RETURN_FRAMES - 2) + 0.0041                     # no step: the gap over the frames left
   _, s = _run(rows, True)
-  assert not [k for k in ccmod._P350_GGF if hasattr(s.cc, k)]
+  assert not [k for k in ccmod._P319_GGF if hasattr(s.cc, k)]
 
 
 def test_lateral_off_leaves_nothing():
   _, s = _run(_grab(_push(300.0), n=240) + [dict(x, lat=False) for x in _grab(lambda k: 0.0, n=30)], True)
-  assert not [k for k in ccmod._P350_GGF if hasattr(s.cc, k)]
+  assert not [k for k in ccmod._P319_GGF if hasattr(s.cc, k)]
 
 
 def test_let_go_just_below_120_as_phase_154():
@@ -273,11 +273,11 @@ def test_a_light_torque_on_the_fuzzed_drives_is_not_held_below_half():
 def test_the_clones_do_not_run_or_see_it():
   _, s = _run(_grab(_push(300.0), n=170), True)
   cc = s.cc
-  assert hasattr(cc, 'ggf_cap') and set(k for k in vars(cc) if k.startswith('ggf_')) <= ccmod._P350_GGF
+  assert hasattr(cc, 'ggf_cap') and set(k for k in vars(cc) if k.startswith('ggf_')) <= ccmod._P319_GGF
   sh = cc._p145_clone('p138')
   assert not [k for k in vars(sh) if k.startswith('ggf_')] and cc._p145_same(sh)
   src = inspect.getsource(ccmod.CarController._grab_gain_fall)
-  assert set(re.findall(r"ggf_[a-z]+", src)) == ccmod._P350_GGF
+  assert set(re.findall(r"ggf_[a-z]+", src)) == ccmod._P319_GGF
 
 
 # ---- the closed loop, the tool, the documents -------------------------------------------------------------------------------------------
@@ -312,6 +312,6 @@ def test_the_bench_tool():
 def test_docs():
   rd = lambda p: open(os.path.join(ROOT, p), encoding="utf-8").read()  # noqa: E731
   assert "`GRAB_GAIN_FALL = False`" in rd("tools/i6nv3_bench/STEERING_RULES.md")
-  assert "Phase 350" in rd("CHANGELOG.md")[:2500]
-  assert "§255 Phase 350" in rd("tools/i6nv3_bench/ROUTE8_REPORT.md")
-  assert "phase350_grab.py" in rd("tools/i6nv3_bench/README.md")
+  assert "Phase 319" in rd("CHANGELOG.md")[:2500]
+  assert "§255 Phase 319" in rd("tools/i6nv3_bench/ROUTE8_REPORT.md")
+  assert "phase319_grab.py" in rd("tools/i6nv3_bench/README.md")

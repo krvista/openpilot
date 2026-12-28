@@ -103,7 +103,7 @@ def test_shipped_values():
   assert P.FAST_RETURN_NM == 120.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("level", [140.0, 170.0, 195.0])
 def test_resting_hand_keeps_the_latch(level):
   prof, n = press_then(level, 3.0)

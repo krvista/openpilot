@@ -81,7 +81,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
@@ -97,7 +97,7 @@ def test_kill_switches(monkeypatch):
 
 
 # ====================================================================== behaviour
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("tq,v", [(-220.0, 30.0), (-160.0, 30.0), (-300.0, 55.0)])
 def test_hold_lowers_about_20_percent_quickly(tq, v):
   sc = hold_sc(tq=tq, v_kph=v)
@@ -122,7 +122,7 @@ def test_hold_lowers_about_20_percent_quickly(tq, v):
   assert any(r[4] for r in new[on:500]) and any(r[3] & ccmod.GF_HOLD_FREEZE for r in new[on:500])
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: compares two chains; the message as shipped in test_phase350.py)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: compares two chains; the message as shipped in test_phase319.py)
 @pytest.mark.parametrize("ramp", [0, 40])
 def test_back_within_0p2_s_then_identical(ramp):
   sc = hold_sc(tq=-250.0, length=300, ramp=ramp)
@@ -206,7 +206,7 @@ def test_angles_untouched_and_no_freeze_without_an_opposing_hold():
     assert [r[:4] for r in run(sc)] == [r[:4] for r in ref]
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: compares two chains; its cap waits for the freeze, so it differs too)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: compares two chains; its cap waits for the freeze, so it differs too)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(6))

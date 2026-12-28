@@ -1,8 +1,8 @@
-"""Phase 350 (values.py GRAB_GAIN_FALL): how much of op's effort a sudden grab meets, and a closed loop of wheel and hand.
+"""Phase 319 (values.py GRAB_GAIN_FALL): how much of op's effort a sudden grab meets, and a closed loop of wheel and hand.
 
-  python tools/i6nv3_bench/phase350_grab.py DRIVE.npz       per grab without a blinker: speed, peak effort, effort x time
+  python tools/i6nv3_bench/phase319_grab.py DRIVE.npz       per grab without a blinker: speed, peak effort, effort x time
                                                             until the hand is gone (at most 1 s), frames to the EPS flag
-  python tools/i6nv3_bench/phase350_grab.py --loop 40       the closed loop, step on and off
+  python tools/i6nv3_bench/phase319_grab.py --loop 40       the closed loop, step on and off
 
 Effort = gain x (bus angle - wheel) against the hand, the larger of the two wheel frames. A grab: the first frame with the
 EPS flag, driver_pressed or raw |torque| >= 180 after 0.5 s without one, from below 60 within 10 frames, and raw >= 120 on 8

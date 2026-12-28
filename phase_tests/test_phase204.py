@@ -167,7 +167,7 @@ def test_source_both_comparisons_and_the_last_min():
   i = s.index("    self.hcc_bound = False\n    if (CarControllerParams.HOLD_CLIMB_COUNTS and self.hcc_cap is not None")
   j = s.index("can_sends.extend(hyundaicanfd.create_steering_messages(", i)
   assert s.rindex("gain_tx, bus_tx = self._preturn_off_wire(") < i
-  # (Phase 350, later: its step is one more min after it; nothing else sets the gain in between)
+  # (Phase 319, later: its step is one more min after it; nothing else sets the gain in between)
   assert s[s.index("True\n", i):j].count("gain_tx =") == s[i:j].count("gain_tx = self._grab_gain_fall(") == 1
   assert "hod" not in s[i:s.index("True\n", i)]
   assert ccmod._P204_HCC == frozenset(('hcc_st', 'hcc_last', 'hcc_cap', 'hcc_bound'))
@@ -312,7 +312,7 @@ def both(seed):
   return off, on, inp
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", range(8))
 def test_property_never_above_and_the_count_form_decides(seed):
   off, on, inp = both(seed)
@@ -456,7 +456,7 @@ def spring_hand(on, feed=None, n=620, v_kph=80.0, base=-3.7, km=15.0, kh=5.0, ga
   return rows
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 def test_never_above_is_for_the_same_inputs():
   """the limit of 'never above the build without it': it holds frame by frame on the same inputs, not between two cars.
   A model, not the road: each build has its own wheel, which gives way to the force, and the hand is a spring. With
@@ -505,7 +505,7 @@ def _state_diff(a, b, path=""):
   return out
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the controller's whole state against a build without the floor's registers)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
 @pytest.mark.parametrize("seed", [0, 5])
@@ -554,7 +554,7 @@ def _trace(on):
   return h.hexdigest()
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 def test_kill_is_the_build_before():
   assert _trace(False) == KILL_DIGEST
   assert _trace(True) != KILL_DIGEST

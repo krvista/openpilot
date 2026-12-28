@@ -132,7 +132,7 @@ def test_constants():
   assert (P.POST_STEP_CUT_RISE, P.POST_STEP_CUT_QUIET_FRAMES) == (1.0, 3)
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: the digest covers every attribute of the controller; its log adds hand_log)
@@ -335,7 +335,7 @@ OWN_LIFTS = []
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase203")
 # (Phase 264, later: with its let-goes the last drive no longer reaches the zero-offset cut that n_cut asks for; the others run with it)
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_gain_record_with_the_step_on(tap, seed, request):
   """test_phase205.test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit, which asks for

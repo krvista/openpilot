@@ -72,7 +72,7 @@ DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_"
               "pto_",
               # Phase 264: the let-go lift's own state (constant with LETGO_LIFT = False; absent before it)
               "lgl_",
-              # Phase 350: the sudden-grab step's own state (absent with GRAB_GAIN_FALL = False; absent before it)
+              # Phase 319: the sudden-grab step's own state (absent with GRAB_GAIN_FALL = False; absent before it)
               "ggf_")
 DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "_lat_cmd_lp", "_klane_lp", "_absdc_slow",
                "_delay_match", "_delay_extra_eff",

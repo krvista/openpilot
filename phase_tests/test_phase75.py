@@ -826,7 +826,7 @@ def test_low_speed_raise_leaves_blinker_and_driver_paths_alone(params):
   assert f(0.0, 20.0, True, 0.0, 0.0) == f(0.0, 20.0, True, 0.0, 0.0, lowspeed_raise=False)   # default argument = off
 
 
-@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
+@pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 def test_low_speed_raise_keeps_the_yield_in_the_harness(params):
   # driver torque at 15 km/h in a queue: the gain still drops to the same floor at the same rate; blinker as before
   def trace(**kw):
