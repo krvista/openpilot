@@ -154,7 +154,9 @@ def test_the_step_is_the_last_thing_on_the_message_and_changes_the_gain_only():
   assert [x.strip() for x in sets] == ["gain_tx, self.hcc_bound = self.hcc_cap, True", 'gain_tx, bus_tx, wire_active = self._press_floor(', 'gain_tx, bus_tx = self._avoid_first_off_wire(',
                                        'gain_tx, bus_tx = self._hand_lane_gap_wire(',
                                        # (Phase 319, later: one more min on the gain, its bounds in test_phase319.py)
-                                       'gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,']
+                                       'gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,',
+                                       # (Phase 327, later: the output check's passive frame - gain 0 at the wheel angle; test_phase327.py)
+                                       '_oc_wire, gain_tx, bus_tx = False, 0.0, meas_angle_for_panda']
   assert re.search(r"and gain_tx is not None and gain_tx > self\.hcc_cap \+ 1e-9\):\n\s+gain_tx, self\.hcc_bound = self\.hcc_cap, True", tail)
   assert "apply_angle=bus_tx" in src[at:] and "effective_aci_gain=gain_tx" in src[at:]
 

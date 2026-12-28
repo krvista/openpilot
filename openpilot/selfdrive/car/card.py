@@ -41,6 +41,14 @@ REPLAY = "REPLAY" in os.environ
 FCAM_LANES_LOG = False
 MDPS_ZERO_LOG_ON_CHANGE = True
 MDPS_ZERO_LOG_REFRESH_FRAMES = 1000
+# i6n Phase 327: log-only work of the step (the carStateSP values that nothing but the log reads, _state_log; the final
+# bus record and its payload) cannot end the process. An exception there is counted (Car.log_faults) and the first one is
+# logged with its traceback; that frame's carStateSP carries none of the log-only values (the final bus record: not
+# valid). Outside of it and as before: CI.update / CI.apply / sendcan, and the carStateSP values another process reads
+# (_state_inputs: the hand flags, the paused state, the rain weight, the zero-offset steps, the soft push...) - blanking
+# those would let controlsd steer as with no hand on the wheel, so an exception there still ends card. Nothing changes
+# while nothing raises. Kill: False (the exception leaves the step and ends card, as before).
+FAULT_GUARD = True
 
 EventName = log.OnroadEvent.EventName
 
@@ -119,6 +127,7 @@ class Car:
   CP: car.CarParams
   CP_SP: structs.CarParamsSP
   CP_SP_capnp: custom.CarParamsSP
+  log_faults = 0   # Phase 327: exceptions caught in side work since the start (FAULT_GUARD)
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
@@ -246,15 +255,17 @@ class Car:
     # log fingerprint in sentry
     sunnypilot_interfaces.log_fingerprint(self.CP)
 
-  def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None]:
-    """carState update loop, driven by can"""
+  def _log_fault(self, what: str) -> None:
+    """Phase 327: called from an except block of side work. Counts the fault and logs the first one; the kill raises it."""
+    if not FAULT_GUARD:
+      raise  # noqa: PLE0704 - the exception being handled by the caller
+    self.log_faults += 1
+    if self.log_faults == 1:
+      cloudlog.exception(f"card: {what} failed, steering goes on (first fault; later ones are only counted)")
 
-    can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
-    can_list = can_capnp_to_list(can_strs)
-
-    # Update carState from CAN
-    CS, CS_SP = self.CI.update(can_list)
-    CS_SP = convert_to_capnp(CS_SP)
+  def _state_inputs(self, CS: car.CarState, CS_SP: custom.CarStateSP) -> None:
+    """The carStateSP values that controlsd, modeld, selfdrived, lagd or the driver monitoring read (Phase 327: out of
+    state_update, unchanged; not under FAULT_GUARD)."""
     # i6n Phase 27: surface the carcontroller's intentional-passive latches
     # (parking mode / low-speed passthrough / angle-passive) to the UI. Read
     # from the previous control step (10 ms stale — fine for display); brands
@@ -271,26 +282,8 @@ class Car:
     # uses that bit only to hold its learning states, never to gate or scale steering
     _hod = getattr(self.CI.CS, 'hod_state', -1)
     CS_SP.handFlags = (int(getattr(self.CI.CC, 'hand_flags', 0)) | ((1 << 2) if 1 <= _hod <= 4 else 0)) & 0xFF
-    # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), log only since Phase 137
-    CS_SP.escModeSta = max(-1, min(15, int(getattr(self.CI.CS, 'esc_mode', -1))))
     # i6n Phase 128: a soft push toward the blinker side at the carState rate, for the desire helper (20 Hz)
     CS_SP.laneChangeSoftPush = self.lc_soft_push.update(bool(CS.leftBlinker), bool(CS.rightBlinker), float(CS.steeringTorque))
-    # i6n Phase 130: the factory camera's lane lines (input only; qualities -1 = unknown), read by controlsd for its
-    # log-only one-sided mismatch flag. Phase 148: not written (FCAM_LANES_LOG; the route extractor reads the raw 0x1B5)
-    if FCAM_LANES_LOG:
-      _fl, _fr, _ql, _qr = getattr(self.CI.CS, 'fcam_lines', (0.0, 0.0, -1, -1))
-      CS_SP.fcamLaneLeftM, CS_SP.fcamLaneRightM = float(_fl), float(_fr)
-      CS_SP.fcamLaneQualLeft, CS_SP.fcamLaneQualRight = max(-1, min(7, int(_ql))), max(-1, min(7, int(_qr)))
-    # i6n Phase 131: the MDPS zero offset learned this ignition (log only). Phase 148: written only on the frames where
-    # the offset or its validity changed, and every MDPS_ZERO_LOG_REFRESH_FRAMES (MDPS_ZERO_LOG_ON_CHANGE; the learning
-    # itself is unchanged)
-    _b, _n, _ok = getattr(self.CI.CS, 'mdps_zero', (0.0, 0, False))
-    _mz = (float(_b), bool(_ok))
-    self._mz_age = getattr(self, "_mz_age", 0) + 1
-    if not MDPS_ZERO_LOG_ON_CHANGE or _mz != getattr(self, "_mz_logged", None) or self._mz_age >= MDPS_ZERO_LOG_REFRESH_FRAMES:
-      self._mz_logged, self._mz_age = _mz, 0
-      CS_SP.mdpsZeroOffsetDeg, CS_SP.mdpsZeroOffsetN = float(_b), max(0, min(int(_n), 2 ** 32 - 1))
-      CS_SP.mdpsZeroOffsetValid = bool(_ok)
     # i6n Phase 142 (ui-6): the rain-mode weight of the last control step, for the UI droplet (display only)
     _rw = float(getattr(self.CI.CC, 'rain_w', 0.0) or 0.0)
     CS_SP.rainWeight = min(1.0, max(0.0, _rw)) if math.isfinite(_rw) else 0.0
@@ -307,6 +300,31 @@ class Car:
     _bus = getattr(self.CI.CC, 'mdps_zero_bus_deg', None)   # review r1: the shift really on the bus
     _bd = float(_bus()) if _bus is not None else 0.0
     CS_SP.mdpsZeroBusDeg = _bd if math.isfinite(_bd) else 0.0
+    # i6n Phase 151: the wiper lever position for selfdrived's heavy-rain notice (display only); -1 = not known
+    _wm = getattr(self.CI.CS, 'wiper_mode', None)
+    _ws = bool(getattr(self.CI.CS, 'wiper_stale', True))
+    CS_SP.wiperMode = -1 if (_wm is None or _ws) else (int(_wm) & 3)
+
+  def _state_log(self, CS: car.CarState, CS_SP: custom.CarStateSP) -> None:
+    """The carStateSP values that only the log reads (Phase 327: out of state_update, unchanged; under FAULT_GUARD)."""
+    # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), log only since Phase 137
+    CS_SP.escModeSta = max(-1, min(15, int(getattr(self.CI.CS, 'esc_mode', -1))))
+    # i6n Phase 130: the factory camera's lane lines (input only; qualities -1 = unknown), read by controlsd for its
+    # log-only one-sided mismatch flag. Phase 148: not written (FCAM_LANES_LOG; the route extractor reads the raw 0x1B5)
+    if FCAM_LANES_LOG:
+      _fl, _fr, _ql, _qr = getattr(self.CI.CS, 'fcam_lines', (0.0, 0.0, -1, -1))
+      CS_SP.fcamLaneLeftM, CS_SP.fcamLaneRightM = float(_fl), float(_fr)
+      CS_SP.fcamLaneQualLeft, CS_SP.fcamLaneQualRight = max(-1, min(7, int(_ql))), max(-1, min(7, int(_qr)))
+    # i6n Phase 131: the MDPS zero offset learned this ignition (log only). Phase 148: written only on the frames where
+    # the offset or its validity changed, and every MDPS_ZERO_LOG_REFRESH_FRAMES (MDPS_ZERO_LOG_ON_CHANGE; the learning
+    # itself is unchanged)
+    _b, _n, _ok = getattr(self.CI.CS, 'mdps_zero', (0.0, 0, False))
+    _mz = (float(_b), bool(_ok))
+    self._mz_age = getattr(self, "_mz_age", 0) + 1
+    if not MDPS_ZERO_LOG_ON_CHANGE or _mz != getattr(self, "_mz_logged", None) or self._mz_age >= MDPS_ZERO_LOG_REFRESH_FRAMES:
+      self._mz_logged, self._mz_age = _mz, 0
+      CS_SP.mdpsZeroOffsetDeg, CS_SP.mdpsZeroOffsetN = float(_b), max(0, min(int(_n), 2 ** 32 - 1))
+      CS_SP.mdpsZeroOffsetValid = bool(_ok)
     _mzf = int(getattr(self.CI.CC, 'mdps_zero_flags', 0))   # review r2 (MZF_*; not in steerGuardFlags)
     CS_SP.mdpsZeroFlags = _mzf & 0xFF
     # i6n Phase 198 (log only): two of the steps in mdpsZeroBusDeg on their own (the lane share, the pre-turn removal) and
@@ -329,12 +347,28 @@ class Car:
     CS_SP.handTorqueEma, CS_SP.handHoldGain = (_hl >> 16) & 0xFF, (_hl >> 24) & 0xFF
     # i6n Phase 145: the clone guard (GF_* bits: bound / pre-138 clone / dry clone / clone failed), telemetry only
     CS_SP.steerGuardFlags = int(getattr(self.CI.CC, 'guard_flags', 0)) & 0xFF
-    # i6n Phase 151: the wiper lever position for selfdrived's heavy-rain notice (display only); -1 = not known
-    _wm = getattr(self.CI.CS, 'wiper_mode', None)
-    _ws = bool(getattr(self.CI.CS, 'wiper_stale', True))
-    CS_SP.wiperMode = -1 if (_wm is None or _ws) else (int(_wm) & 3)
 
-    publish_steering(CS_SP, self.CI.CC, self._lkas_payload)
+  def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None]:
+    """carState update loop, driven by can"""
+
+    can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
+    can_list = can_capnp_to_list(can_strs)
+
+    # Update carState from CAN
+    CS, _sp = self.CI.update(can_list)
+    CS_SP = convert_to_capnp(_sp)
+    try:
+      self._state_log(CS, CS_SP)
+    except Exception:  # Phase 327
+      self._log_fault("carStateSP log values")
+      CS_SP = convert_to_capnp(_sp)   # none of them this frame, not a half-written set
+    self._state_inputs(CS, CS_SP)
+
+    try:
+      publish_steering(CS_SP, self.CI.CC, self._lkas_payload)
+    except Exception:  # Phase 327
+      self._log_fault("final bus record")
+      CS_SP.finalBusValid = CS_SP.finalBusCounterValid = False
     self._lkas_payload = None  # do not repeat a packet when controls_update skips apply
 
     # Update radar tracks from CAN
@@ -421,7 +455,11 @@ class Car:
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
-      self._lkas_payload = lkas_payload(self.CI.CC, can_sends)
+      try:
+        self._lkas_payload = lkas_payload(self.CI.CC, can_sends)
+      except Exception:  # Phase 327
+        self._log_fault("final bus payload")
+        self._lkas_payload = None
       self.CC_prev = CC
 
   def step(self):

@@ -1793,6 +1793,20 @@ class CarControllerParams:
   # instead of a rejection cascade. Follow-up: count src-192 echoes in carstate.
   TX_GOVERNOR_RESYNC_FRAMES = 100   # 38-2 backup only: the rejected-echo detector (carstate, bus ACAN+192 — rlog-confirmed src 192) realigns exactly; each blind resync costs one dropped frame
   TX_GOVERNOR_RESYNC_DEG    = 1.0
+  # Phase 327: THE OUTPUT CHECK. Every step guards its own values, nothing looked at the two numbers of an active frame
+  # once more before the packer: a NaN or inf there raises in the packer (the car process ends, steering is gone until
+  # the next ignition), an angle of 900 deg goes out as -738.4 and a gain of 1.5 as 0.476 (the signals wrap). No step
+  # produces such a value today. With the check, an active frame whose bus angle is not finite or beyond
+  # ANGLE_LIMITS.STEER_ANGLE_MAX, or whose gain is not finite or outside 0..1, is sent as the passive frame instead (the
+  # wheel angle, gain 0, LKAS_ANGLE_ACTIVE 1) - never more authority than the frame it replaces. The frames are counted
+  # (CarController.oc_faults), the first one is logged, and that step reports lateralPausedReason 11 (PR_OUTPUT) with the
+  # paused flag, so the device shows 'Steering Paused' while it lasts. The controller's state is not touched: a later
+  # good frame is sent as it is, under the panda's usual reference rules. The wire fade's window (Phase 106) is left
+  # as it is: with the wheel beyond 360 deg at the first active frame it can ask for an angle past the limit, and those
+  # frames are held back by this check (clipping them to the limit instead would keep them active with more force than
+  # the build before). Messages and state are the same while every value is in range. Kill: OUTPUT_CHECK = False (the
+  # build before).
+  OUTPUT_CHECK              = True
   # Phase 172 (ROUTE8_REPORT 204): the reject loop at the lateral-acceleration envelope. When the panda's reference is
   # the wheel (after a rejected frame, a passive frame or an engagement) and the wheel is outside op's envelope by more
   # than the per-frame window, no active frame meets both: the governor clips to the window, then to the envelope, the

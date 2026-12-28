@@ -409,7 +409,7 @@ def _card_block():
   """the Phase 131 write block of card.py, runnable on a stand-in"""
   card = src("openpilot/selfdrive/car/card.py")
   i = card.index("    _b, _n, _ok = getattr(self.CI.CS, 'mdps_zero'")
-  j = card.index("    # i6n Phase 142", i)
+  j = card.index("\n", card.index("CS_SP.mdpsZeroOffsetValid = bool(_ok)", i)) + 1   # (Phase 327: the block is in _state_log)
   body = "\n".join(line[4:] for line in card[i:j].splitlines())
   return compile(body, "card_phase131", "exec")
 

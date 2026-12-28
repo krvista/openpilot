@@ -52,6 +52,11 @@ GPS_FIX_SEEN_MIN_FRAMES = 1500             # 15 s at 100 Hz
 # radarState message instead of field by field on every 100 Hz frame (~20 us per frame on x86); the message is built from
 # the cached values, so carControlSP is the same bytes (test_phase146). Kill: LEAD_CACHE = False.
 LEAD_CACHE = True
+# Phase 327: side work of the control loop (the 3 s param refresh, get_params_sp; controlsd's log-only step, Phase 205) cannot end
+# the process. An exception there is counted (Controls.log_faults) and the first one is logged with its traceback; the
+# params keep their last values, the log-only fields what that step last wrote. Nothing changes while nothing raises.
+# Kill: False (the exception leaves the loop and ends controlsd, as before).
+FAULT_GUARD = True
 # Phase 212 (log only: nothing reads it): the place memory (selfdrive/controls/lib/place_memory.py). The car keeps a
 # table of the places it drove through hands-free and of the driver interventions that began there, and publishes in
 # carControlSP what that memory knows about the place 2.5 s ahead and whether it would act there (placeId / placeFlags /
@@ -201,6 +206,8 @@ def _fresh(sm, service: str) -> bool:
 
 
 class ControlsExt(ModelStateBase):
+  log_faults = 0   # Phase 327: exceptions caught in side work since the start (FAULT_GUARD)
+
   def __init__(self, CP: structs.CarParams, params: Params):
     ModelStateBase.__init__(self)
     self.CP = CP
@@ -246,6 +253,17 @@ class ControlsExt(ModelStateBase):
       if PLACE_MEMORY_LOG:   # Phase 212 (log only): the table to its param, when it is time
         place_memory_save(self, sm)
 
+      self._param_update_time = time.monotonic()
+
+  def _log_fault(self, what: str, params: bool = False) -> None:
+    """Phase 327: called from an except block of side work. Counts the fault and logs the first one; the kill raises it.
+    params: the fault was in get_params_sp - its next try is a period later, the values it read before stay."""
+    if not FAULT_GUARD:
+      raise  # noqa: PLE0704 - the exception being handled by the caller
+    self.log_faults += 1
+    if self.log_faults == 1:
+      cloudlog.exception(f"controlsd: {what} failed, the control step goes on (first fault; later ones are only counted)")
+    if params:
       self._param_update_time = time.monotonic()
 
   def get_lat_active(self, sm: messaging.SubMaster) -> bool:

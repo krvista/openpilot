@@ -5,6 +5,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs
 from opendbc.car.scalar import interp as _interp, clip as _clip, sign as _sign   # bit-identical scalar np.interp/clip/sign (see scalar.py)
 from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance, get_max_angle_delta_vm, get_max_angle_vm
+from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
@@ -366,6 +367,7 @@ PR_SCENARIO     = 7    # low-speed scenario gate
 PR_VM_REJECT    = 8    # request outside the lateral envelope
 PR_NOT_GRANTED  = 9    # waiting for the panda's lateral permission
 PR_WHEEL_OUTRUN = 10   # wheel moving faster than an active frame may follow
+PR_OUTPUT       = 11   # Phase 327: the output check held an active frame back (a value the message cannot carry)
 
 
 def compute_hold_torque(v_ego, lat_acc):
@@ -672,6 +674,14 @@ def sp_smooth_angle(v_ego_raw: float, apply_angle: float, apply_angle_last: floa
   return (apply_angle * adjusted_alpha_limited) + (apply_angle_last * (1 - adjusted_alpha_limited))
 
 
+def _output_ok(angle, gain, angle_max):
+  """Phase 327: can an active LKAS_ALT carry this angle (deg) and gain? Finite, |angle| <= angle_max, 0 <= gain <= 1."""
+  try:
+    return bool(math.isfinite(angle) and abs(angle) <= angle_max and math.isfinite(gain) and 0.0 <= gain <= 1.0)
+  except TypeError:   # not a number at all
+    return False
+
+
 def _after_cap_step(gain_tx, cap, open_, strict_hand):
   """Phase 165: the message-gain cap of the Phase 121 / 140 / 124 aftermath windows (one rule, three states): 0 on a strict
   hand frame while the window is open, back up at the 37a rise cap on the 0.004 grid, dropped once the gain is at or
@@ -767,6 +777,9 @@ def process_hud_alert(enabled, fingerprint, hud_control):
 
 class CarController(CarControllerBase, EsccCarController, LeadDataCarController, LongitudinalController, MadsCarController,
                     IntelligentCruiseButtonManagementInterface):
+  # Phase 327 (values.py OUTPUT_CHECK): active frames the output check sent passive this ignition. On the class: no
+  # instance holds it until the check fires, its state is the build before's
+  oc_faults = 0
   # Phase 264: the same lift from the PRESENT wheel, for both let-go latches below 60 km/h (values.py LETGO_LIFT_*).
   # Defaults on the class: with LETGO_LIFT = False no instance ever holds them, its state is the build before's
   lgl_on = False           # a latch is held but op steers from the wheel (every frame since the lift was a let-go)
@@ -6470,6 +6483,19 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,
                                        bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active), fr_grip,
                                        int(bool(CS.out.leftBlinker or CC.leftBlinker)) - int(bool(CS.out.rightBlinker or CC.rightBlinker)))
+    # Phase 327 (values.py OUTPUT_CHECK): after the last step, the last look at the two values of an active frame before
+    # the log lines below and the packer read them. A value the message cannot carry (not a number, an angle beyond the
+    # limit, a gain outside 0..1) sends this frame passive at the wheel angle with gain 0; the device shows the request
+    # as paused (PR_OUTPUT). No state of the chain is written. Not in a Phase 145 clone (its own test is below).
+    _oc_wire = wire_active and not self.txl_passive
+    if (CarControllerParams.OUTPUT_CHECK and self.p145_kind is None and ccnc_lka_alt and lkas_alt_cam_msg is not None and _oc_wire
+        and not _output_ok(bus_tx, gain_tx if gain_tx is not None else lkas_alt_cam_msg["ADAS_ACIAnglTqRedcGainVal"],
+                           self.params.ANGLE_LIMITS.STEER_ANGLE_MAX)):
+      self.oc_faults += 1
+      if self.oc_faults == 1:
+        carlog.error(f"LKAS_ALT output check: angle {bus_tx!r} gain {gain_tx!r} not sent, passive frame (first; later ones are only counted)")
+      _oc_wire, gain_tx, bus_tx = False, 0.0, meas_angle_for_panda
+      self.lat_passive_indicated, self.lat_passive_reason = True, PR_OUTPUT
     if self.p145_kind is None:
       # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
       # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two
@@ -6533,7 +6559,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     else:
       can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, bool(effective_lat_active or _pf_latch), apply_torque, self.lkas_icon,
                                                            apply_angle=bus_tx, lkas_alt_cam_msg=lkas_alt_cam_msg,
-                                                           wire_active=wire_active and not self.txl_passive,
+                                                           wire_active=_oc_wire,
                                                            mads_lka_icon=mads_lka_icon,
                                                            effective_aci_gain=gain_tx,
                                                            mads_force_assist=bool(mads_enabled and ccnc_lka_alt),

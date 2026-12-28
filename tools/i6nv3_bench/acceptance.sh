@@ -13,7 +13,8 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
 fail=0
 echo "=== [1+3] phase_tests (incl. test_dbc_frames)"
-python3 -m pytest phase_tests --noconftest -c phase_tests/pytest.ini -q 2>&1 | tail -1 | tee /tmp/acc1; grep -q " passed" /tmp/acc1 && ! grep -q "failed\|error" /tmp/acc1 || fail=1
+ACC1=$(mktemp)
+PHASE_TESTS_STRICT=1 python3 -m pytest phase_tests -c phase_tests/pytest.ini -q -p no:cacheprovider 2>&1 | tail -1 | tee "$ACC1"; grep -q " passed" "$ACC1" && ! grep -q "failed\|error" "$ACC1" || fail=1
 echo "=== [2] opendbc safety suite: hyundai canfd (upstream)"
 ( cd opendbc_repo && PYTHONPATH=$PWD python3 -m pytest opendbc/safety/tests/test_hyundai_canfd.py -q 2>&1 | tail -1 ) | tee /tmp/acc2; grep -q " passed" /tmp/acc2 && ! grep -q "failed\|error" /tmp/acc2 || fail=1
 echo "=== [2] opendbc safety suite: i6n CCNC (angle enforcement + model-id falsification)"

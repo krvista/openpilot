@@ -21,6 +21,10 @@ LKAS_ALT (0x110) frame. Tests only - no product code.
              shipped message gain and gain x |bus angle - wheel| (SAS frame and STEERING_ANGLE_2 frame) are not above
              the same scenario run with one feature at its kill value (KILLS). A kill of KILL_LIVE has to change
              frames of its scenarios (a run compared with itself says nothing).
+  ceiling  : the shipped configuration with no feature held off: once the raw torque has been above the press level
+             for PRESS_SETTLED frames (no blinker / lane change), the message gain is at most press_ceiling(v), a table
+             from the yield and press-floor constants (Phase 327; the strict rule above is relative and runs with the
+             three newest message steps off).
   rain     : rain gain above dry only on frames where the dry run is under the zero-offset shift's lag cut, by at most
              RAIN_OVER_DRY_MAX; never with MDPS_ZERO_COMP = False. The same runs are the shift against its kill where
              a hand meets a learned offset (the force cut of a hand frame the panda window cannot clear). The dry
@@ -78,6 +82,7 @@ KILLS = {
 FORCE_TOL = 0.004 * 0.05 + 1e-6    # one gain step x half a CAN unit of the bus angle (deg x gain)
 RAIN_OVER_DRY_MAX = 0.06           # measured 0.052 (the normal press floor against the lag-cut dry gain)
 
+PRESS_SETTLED = 30                 # frames of raw torque above the press level before the absolute ceiling is asked
 LEAK_OFF_FRAMES = 7000             # 70 s
 LEAK_EPS = 1e-12
 # what a lateral-off period does not bring back to a fresh controller's value. A new name here is a decision, not a fix.
@@ -527,6 +532,54 @@ def _reengage_with_hand(seed):
   sc["lat"][400:600] = False
   sc["tq"][900:1000] = np.linspace(tq, 0.0, 100)
   return sc
+
+
+def press_ceiling(v):
+  """Phase 327: the most the message gain may be once a press has stood PRESS_SETTLED frames, by speed (m/s): the highest
+  level any rule leaves under a pressed wheel - the hands-off yield floor of that speed, or the press floor's highest
+  value - plus one gain step. From the constants, not from a run."""
+  return max(float(np.interp(v / KPH, P.ACIGAIN_FLOOR_SPEEDS_KPH, P.ACIGAIN_HANDSOFF_FLOOR_V)),
+             max(P.PRESS_FLOOR_RELEASE_V), max(P.PRESS_FLOOR_V)) + 0.004 + 1e-9
+
+
+def _press_settled(sc):
+  """frames whose raw torque has been above the press level for PRESS_SETTLED frames, no blinker or lane change on them
+  or in the PRESS_FLOOR_BLINKER_FRAMES before (those frames carry their own message: the subject of Phase 326)"""
+  hard, turn = np.abs(sc["tq"]) > P.ACIGAIN_PRESS_RAW_NM, sc["bl"] | sc["br"] | sc["cbl"] | sc["cbr"] | sc["lc"]
+  n, m, run_p, since = sc["n"], np.zeros(sc["n"], bool), 0, 10 ** 6
+  for k in range(n):
+    run_p = run_p + 1 if hard[k] else 0
+    since = 0 if turn[k] else since + 1
+    m[k] = run_p >= PRESS_SETTLED and since > P.PRESS_FLOOR_BLINKER_FRAMES
+  return m
+
+
+def test_absolute_gain_ceiling_under_a_standing_press(base):
+  """Phase 327. The strict-frame rule above compares two builds and holds the three newest steps off; this one is an
+  absolute bound on the shipped configuration, with no fixture: under a press that has stood PRESS_SETTLED frames the
+  message gain is at most press_ceiling(v). Not here: gain x |bus - wheel| (no constant bounds the gap a driver can
+  open), and the frame-to-frame rule with blinker frames (Phase 326)."""
+  assert (P.PRESS_FLOOR, P.GRAB_GAIN_FALL, P.PULL_AWAY_CUT) == (True, True, True)      # the shipped switches, none held off
+  frames = 0
+  for seed, (sc, o) in base.items():
+    m = _press_settled(sc) & o["act"]
+    over = np.flatnonzero(m & (o["gain"] > np.array([press_ceiling(v) for v in sc["v"]])))
+    assert not len(over), (seed, sc["profile"], [(int(k), float(o["gain"][k]), float(sc["v"][k] / KPH), float(sc["tq"][k])) for k in over[:5]])
+    frames += int(m.sum())
+  assert frames >= 300
+  # directed: a press that starts on a steady bend and stays, on op's side and against it, the wheel pulled a degree away
+  for v_kph in (35.0, 70.0, 110.0):
+    for tq in (360.0, 800.0):
+      for side in (-1.0, 1.0):
+        sc = quiet(450, v_kph, 2.0)
+        sc["tq"][150:] = side * tq
+        w = np.full(450, 2.0)
+        w[150:190] = np.linspace(2.0, 2.0 + side, 40)
+        w[190:] = 2.0 + side
+        o = run(sc, wheel=w)
+        m = _press_settled(sc)
+        assert m.sum() == 300 - PRESS_SETTLED + 1 and o["gain"][m].max() <= press_ceiling(v_kph * KPH), (v_kph, tq, side, o["gain"][m].max())
+        assert o["gain"][:150].min() > press_ceiling(v_kph * KPH)                      # (hands-off it steers above the bound)
 
 
 def test_p138_shadow_kill_on_a_reengage_with_a_hand():

@@ -826,6 +826,17 @@ MODEL_NONFINITE_STATE_RESET = True
 # these values, and on finite inputs nothing is changed or written. Not covered: an infinite vEgo still raises in the angle
 # controller's vehicle model, as before. Kill: CURVATURE_STATE_FINITE_GUARD = False (= Phase 161).
 CURVATURE_STATE_FINITE_GUARD = True
+# Phase 327: two inputs that today's publishers cannot send and the Phase 163 guard does not cover.
+# VEHICLE_PARAMS_LAST_FINITE: a NaN / inf in vehicleParameters.stiffnessFactor, steerRatio or angleOffsetDeg made the angle
+#   request NaN, and the actuator finite-guard then sent 0 deg with latActive True for as long as the value stayed bad (the
+#   car straightens in a bend, no alert). Each of the three now keeps its last finite value on such a frame, so the request
+#   goes on with the vehicle parameters of the frame before. With finite values the message is used as it is, nothing else
+#   is computed from it. Kill: False (= the build before).
+# LAT_OFF_INFINITE_SPEED: carState.vEgo = +-inf with lateral on raised ZeroDivisionError in the angle controller's
+#   vehicle model and ended controlsd (noted under Phase 163). latActive is now False on such a frame: the car controller
+#   sends its passive frame. A NaN speed stays with the Phase 163 rule. Kill: False (= the build before).
+VEHICLE_PARAMS_LAST_FINITE = True
+LAT_OFF_INFINITE_SPEED = True
 # Phase 130 (report §152, t173 lens r2_lineswap gate F; c7 12-05 00:49:12-21): FACTORY-CAMERA ONE-SIDED MISMATCH FLAG.
 # The model's left inner line migrated 0.4-1.2 m outward while the factory camera's (FR_CMR_03_50ms,
 # carStateSP.fcamLane*) right line agreed with the model's within 0.06 m; the lane-centre terms steered to the wrong
@@ -1229,6 +1240,40 @@ def _log_step(self, mf, lat_cap: bool) -> None:
       lg.ph.append(x)
       d = math.degrees(x - lg.ph[0]) / PITCH_LOG_UNIT_DEG if len(lg.ph) == lg.ph.maxlen else 0.0
       lg.pitch = int(_clip(round(d), -127, 127))
+
+
+class _HeldParams:
+  """Phase 327: vehicleParameters with the three values of _vehicle_params_finite replaced; the rest is the message's."""
+  __slots__ = ("_m", "stiffnessFactor", "steerRatio", "angleOffsetDeg")
+
+  def __init__(self, m, x, sr, ao):
+    self._m, self.stiffnessFactor, self.steerRatio, self.angleOffsetDeg = m, x, sr, ao
+
+  def __getattr__(self, name):
+    return getattr(self._m, name)
+
+
+class _LastParams:
+  """Phase 327: the last finite three (an object, so that the control object's plain state stays the build before's)"""
+  __slots__ = ("v",)
+
+
+def _vehicle_params_finite(self, lp):
+  """Phase 327 (VEHICLE_PARAMS_LAST_FINITE): the message itself while its stiffnessFactor, steerRatio and angleOffsetDeg
+  are finite; else the same message with each non-finite one of the three at its last finite value (before any: 1.0, the
+  car's steer ratio, 0 deg). The frames are counted, the first one is logged."""
+  last = getattr(self, "_lp_last", None)
+  v = (lp.stiffnessFactor, lp.steerRatio, lp.angleOffsetDeg)
+  if math.isfinite(v[0]) and math.isfinite(v[1]) and math.isfinite(v[2]):
+    if last is None:
+      last = self._lp_last = _LastParams()
+    last.v = v
+    return lp
+  n = self.lp_nonfinite_frames = getattr(self, "lp_nonfinite_frames", 0) + 1
+  if n == 1:
+    cloudlog.error(f"vehicleParameters not finite {v}: the last finite values stay in use")
+  old = last.v if last is not None else (1.0, float(self.CP.steerRatio), 0.0)
+  return _HeldParams(lp, *(a if math.isfinite(a) else b for a, b in zip(v, old, strict=True)))
 
 
 def _lcb_hand_update(self, hand: bool) -> None:
@@ -1821,6 +1866,8 @@ class Controls(ControlsExt):
 
     # Update VehicleModel
     lp = self.sm['vehicleParameters']
+    if VEHICLE_PARAMS_LAST_FINITE:   # Phase 327
+      lp = _vehicle_params_finite(self, lp)
     x = max(lp.stiffnessFactor, 0.1)
     sr = max(lp.steerRatio, 0.1)
     self.VM.update_params(x, sr)
@@ -1869,7 +1916,8 @@ class Controls(ControlsExt):
     self._lat_active_raw = _lat_active   # Phase 138 (audit ctl-1): publish reuses it (get_lat_active ticks the blinker timer)
 
     CC.latActive = _lat_active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
-                   (not standstill or self.CP.steerAtStandstill)
+                   (not standstill or self.CP.steerAtStandstill) and \
+                   not (LAT_OFF_INFINITE_SPEED and math.isinf(CS.vEgo))   # Phase 327
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and \
                     (self.CP.openpilotLongitudinalControl or not self.CP_SP.pcmCruiseSpeed)
 
@@ -2249,8 +2297,11 @@ class Controls(ControlsExt):
         self.__dict__.pop("hand_gap_deg", None)   # (the attribute exists only while there is a gap)
     self._slip_guard_step(CS, CC, mf, pressed_now)   # Phase 151 (on the request, before the actuator conversion)
     # Phase 205 (log only): is the request on the lateral-acceleration limit, does the lane open, the pitch change
-    _log_step(self, mf, bool(CC.latActive and curvature_limited and abs(self.desired_curvature) < MAX_CURVATURE
-                             and not self._kstate_nonfinite_frames))
+    try:
+      _log_step(self, mf, bool(CC.latActive and curvature_limited and abs(self.desired_curvature) < MAX_CURVATURE
+                               and not self._kstate_nonfinite_frames))
+    except Exception:  # noqa: BLE001 - Phase 327: log only, never takes the control step down
+      self._log_fault("log step")
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)
@@ -2362,7 +2413,10 @@ class Controls(ControlsExt):
       self.update()
       CC, lac_log = self.state_control()
       self.publish(CC, lac_log)
-      self.get_params_sp(self.sm)
+      try:
+        self.get_params_sp(self.sm)
+      except Exception:  # noqa: BLE001 - Phase 327: a param read must never take controls down
+        self._log_fault("param refresh", params=True)
       self.run_ext(self.sm, self.pm)
       rk.monitor_time()
 
