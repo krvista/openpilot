@@ -66,16 +66,18 @@ TAU = 0.5                   # s, smoothing of the correction
 YIELD_TAU = 0.3             # s
 YIELD_RAMP = 2.0            # s, 0 -> 1 after release
 # Keep the driver's line for the rest of the curve. With the 0.01 m allowance (695de15) the ramp back after an inward
-# press pushed the car out of the line the driver had just chosen: replay of b4-b9 (2d37b43, 5928801), 63 inward
-# presses in curves, outward correction in the 3 s after release 0.064 (0.08 - CameraOffset) -> 0.082 m/s^2*s, and the
-# driver pressed again (b9_7: inward 3-4 times in one left curve). After an inward press the allowance becomes the
-# inside offset the car was released at, until the curve ends (straight or the other direction for CURVE_END_S).
-# Corrections still come back beyond that line, and hands-off curves are untouched. Steering out of the curve
-# clears the line at once, and the correction is back with the next model frame. Real-controller replay (CAN units,
-# 221 presses): inward presses torque against the driver 837 -> 798, after release 3098 -> 2679; outward presses and
-# straights unchanged (3748 -> 3748, 2843 -> 2851). Holding off curve exit lead as well was tried and dropped: inward
-# a little better again, outward presses +1.6% torque against the driver.
-DRIVER_LINE_MAX = 0.30      # m, largest allowance taken from the driver
+# press pushed the car out of the line the driver had just chosen. After an inward press that openpilot's torque
+# worked against, the allowance grows by the inside offset the car was released at, until the curve ends (straight
+# or the other direction for CURVE_END_S). Corrections still come back beyond that line, and hands-off curves are
+# untouched. Steering out of the curve clears the line at once, and the correction is back with the next model frame.
+# c4cb803 kept up to 0.30 m after any inward press: in b8_2 the driver and openpilot steered the same way and the car
+# then stayed inside. Replay of b4-b9 (229 segments, 221 presses), 695de15 / c4cb803 / this:
+#   more than 0.30 m inside in curves, b6-b9      10.48 / 14.22 / 10.76 s
+#   inward presses, torque back after release     2695 / 2436 / 2528 CAN*s in 3 s
+# Outward presses as 695de15. b9_7 is not changed by any of them. Holding off curve exit lead as well was tried and
+# dropped: outward presses +1.6% torque against the driver.
+DRIVER_LINE_MAX = 0.10      # m, largest allowance taken from the driver
+DRIVER_LINE_MIN_TORQUE = 0.02  # openpilot torque (of full scale) that counts as working against the driver
 CURVE_END_S = 0.5           # s
 PARAM = "CurveLaneCentering"
 
@@ -131,6 +133,7 @@ class CurveCentering:
     self.driver_direction = 0.0  # curve whose line the driver set (+ = right), 0 = none
     self.driver_line = 0.0   # extra allowance in that curve (m, CameraOffset frame)
     self.driver_pressing = False
+    self.driver_conflict = False  # openpilot's torque worked against the driver during this press
     self.press_line = 0.0
     self.curve_end_frames = 0
     self.snap_back = False
@@ -147,6 +150,7 @@ class CurveCentering:
     self.driver_direction = 0.0
     self.driver_line = 0.0
     self.driver_pressing = False
+    self.driver_conflict = False
     self.curve_end_frames = 0
 
   def _driver_opposes(self, CS) -> bool:
@@ -222,8 +226,9 @@ class CurveCentering:
     outward = min(GAIN * err * curve, MAX_LAT_ACCEL, MAX_FRACTION * abs(model_lat_accel))
     return -direction * outward
 
-  def update(self, lat_active: bool, model, model_updated: bool, CS) -> float:
-    """Returns the curvature (1/m) to add to the model's desired curvature."""
+  def update(self, lat_active: bool, model, model_updated: bool, CS, op_torque: float = 0.) -> float:
+    """Returns the curvature (1/m) to add to the model's desired curvature.
+    op_torque: last torque sent to the car (carOutput, -1..1, + = left as steeringTorque)."""
     if not self.enabled or not lat_active or not math.isfinite(CS.vEgo):
       self.reset()
       return 0.0
@@ -251,13 +256,17 @@ class CurveCentering:
         if self.driver_direction != self.direction:
           self.driver_line = 0.0
         self.driver_direction = self.direction
+        if not self.driver_pressing:
+          self.driver_conflict = False
         self.driver_pressing = True
+        if abs(op_torque) > DRIVER_LINE_MIN_TORQUE and op_torque * CS.steeringTorque < 0.:
+          self.driver_conflict = True
         self.curve_end_frames = 0
         # the car's inside offset while the driver holds it, in the CameraOffset frame
         self.press_line = self.car_inside - DEADBAND - self.direction * self.adaptive_shift
     else:
-      if self.driver_pressing:
-        # released: the last position the driver held in this curve is their line
+      if self.driver_pressing and self.driver_conflict:
+        # released after steering against openpilot: the last position the driver held in this curve is their line
         self.driver_line = float(np.clip(max(self.driver_line, self.press_line), 0., DRIVER_LINE_MAX))
       self.driver_pressing = False
       if self.driver_direction:

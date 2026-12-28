@@ -1,7 +1,7 @@
 import numpy as np
 
 from cereal import car, log
-from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, MAX_LAT_ACCEL, PARAM, TOGGLE_DIR, read_camera_offset, read_enabled
+from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, DRIVER_LINE_MAX, MAX_LAT_ACCEL, PARAM, TOGGLE_DIR, read_camera_offset, read_enabled
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 
@@ -172,31 +172,31 @@ class TestCurveCentering:
     assert settle(cc, make_model(25., 1.2, 0.3, car_offset=0.2), make_cs(25.)) < 0.
     assert abs(cc.inside - 0.2) < 0.02
 
-  def _run(self, cc, md, cs, n):
+  def _run(self, cc, md, cs, n, op_torque=0.3):  # op_torque + = left: against a driver steering right
     k = 0.
     for i in range(n):
-      k = cc.update(True, md, i % 5 == 0, cs)
+      k = cc.update(True, md, i % 5 == 0, cs, op_torque)
     return k * cs.vEgo ** 2
 
   def test_yields_to_driver_steering_inward(self):
     # right-hand curve, car inside: the correction pushes left (-); the driver steers right (- torque) against it
-    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.1)
     full = self._run(cc, md, make_cs(25.), 500)
-    assert full < -0.2
+    assert full < -0.15
     press = make_cs(25.)
     press.steeringPressed, press.steeringTorque = True, -200.
     assert abs(self._run(cc, md, press, 150)) < 0.1 * abs(full)
-    # released 0.3 m inside: that is the driver's line for the rest of the curve, no push back out of it
+    # released 0.1 m inside: that is the driver's line for the rest of the curve, no push back out of it
     assert abs(self._run(cc, md, make_cs(25.), 300)) < 0.01
     # the plan going deeper than the driver's line is still corrected, by the excess only
-    deeper = self._run(cc, make_model(25., 1.2, 0.45), make_cs(25.), 500)
-    assert full < deeper < -0.05
+    deeper = self._run(cc, make_model(25., 1.2, 0.16), make_cs(25.), 500)
+    assert full < deeper < -0.1
     # the curve ends (straight for CURVE_END_S): the next curve starts from the normal allowance
     self._run(cc, make_model(25., 0.1, 0.0), make_cs(25.), 60)
     assert abs(self._run(cc, md, make_cs(25.), 500) - full) < 0.01
 
   def test_driver_line_needs_the_curve_to_end(self):
-    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.1)
     press = make_cs(25.)
     press.steeringPressed, press.steeringTorque = True, -200.
     self._run(cc, md, press, 100)
@@ -204,14 +204,14 @@ class TestCurveCentering:
     self._run(cc, make_model(25., 0.1, 0.0), make_cs(25.), 30)
     assert abs(self._run(cc, md, make_cs(25.), 300)) < 0.01
     self._run(cc, make_model(25., -1.2, 0.0), make_cs(25.), 60)
-    assert self._run(cc, md, make_cs(25.), 500) < -0.2
+    assert self._run(cc, md, make_cs(25.), 500) < -0.15
     # lateral off clears it too
     self._run(cc, md, press, 100)
     cc.update(False, md, True, make_cs(25.))
-    assert self._run(cc, md, make_cs(25.), 500) < -0.2
+    assert self._run(cc, md, make_cs(25.), 500) < -0.15
 
   def test_driver_steering_out_clears_the_line(self):
-    cc, md = CurveCentering(), make_model(25., 1.2, 0.3)
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.1)
     full = self._run(cc, md, make_cs(25.), 500)
     press = make_cs(25.)
     press.steeringPressed, press.steeringTorque = True, -200.
@@ -223,6 +223,23 @@ class TestCurveCentering:
     assert abs(self._run(cc, md, out, 6) - full) < 0.01
     assert abs(self._run(cc, md, make_cs(25.), 500) - full) < 0.01
 
+  def test_press_with_openpilot_sets_no_line(self):
+    # driver and openpilot both steering into the curve (b8_2): no conflict, the normal correction comes back
+    cc, md = CurveCentering(), make_model(25., 1.2, 0.1)
+    full = self._run(cc, md, make_cs(25.), 500)
+    press = make_cs(25.)
+    press.steeringPressed, press.steeringTorque = True, -200.
+    self._run(cc, md, press, 100, op_torque=-0.3)
+    assert abs(self._run(cc, md, make_cs(25.), 500) - full) < 0.01
+    # a line from an earlier press against openpilot survives a later one with it, a conflict does not carry over
+    self._run(cc, md, press, 100)
+    self._run(cc, md, make_cs(25.), 100)
+    line = cc.driver_line
+    assert line > 0.05
+    self._run(cc, make_model(25., 1.2, 0.2), press, 100, op_torque=-0.3)
+    self._run(cc, md, make_cs(25.), 100)
+    assert cc.driver_line == line
+
   def test_driver_line_is_bounded(self):
     # released far inside: the allowance taken from the driver is capped, so the correction comes back beyond it
     cc = CurveCentering()
@@ -230,6 +247,7 @@ class TestCurveCentering:
     press.steeringPressed, press.steeringTorque = True, -200.
     self._run(cc, make_model(25., 1.2, 0.8), press, 100)
     assert self._run(cc, make_model(25., 1.2, 0.8), make_cs(25.), 500) < -0.2
+    assert cc.driver_line == DRIVER_LINE_MAX
 
   def test_driver_outward_press_sets_no_line(self):
     cc, md = CurveCentering(), make_model(25., 1.2, 0.3)

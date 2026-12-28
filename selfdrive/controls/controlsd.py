@@ -182,7 +182,8 @@ class Controls(ControlsExt):
     if self.sm.valid['lateralManeuverPlan']:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
-      curve_centering = self.curve_centering.update(CC.latActive, model_v2, self.sm.updated['modelV2'], CS)
+      curve_centering = self.curve_centering.update(CC.latActive, model_v2, self.sm.updated['modelV2'], CS,
+                                                    self.sm['carOutput'].actuatorsOutput.torque)
       model_curvature = self.curve_exit_lead.update(model_v2, CS.vEgo, model_v2.action.desiredCurvature,
                                                     self.lat_delay + get_model_lat_lead(self.car_fingerprint, CS.vEgo))  # as modeld
       exit_delta = model_curvature - model_v2.action.desiredCurvature
