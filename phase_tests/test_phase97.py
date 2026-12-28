@@ -58,6 +58,7 @@ def test_shipped_value():
   assert P.ACIGAIN_PRESS_RATE_DN == 0.10
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 def test_press_reaches_the_target_faster():
   for v in (50.0, 110.0):                                    # no speed gate
     new, old = run(CAND, push(), v), run(0.0, push(), v)

@@ -177,3 +177,12 @@ def before_phase264(monkeypatch):
   drives; no assertion of a test that asks for it is changed. The new frames are pinned in test_phase264.py."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "LETGO_LIFT", False)
+
+
+@pytest.fixture
+def before_phase350(monkeypatch):
+  """Phase 350 (values.py GRAB_GAIN_FALL) held off for one test: the message gain falls at a sudden grab only as fast as the
+  gain path does. Asked for by tests that compare the message with an earlier build or read the chain's gain from it; no
+  assertion of a test that asks for it is changed. The new behaviour is pinned in test_phase350.py."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "GRAB_GAIN_FALL", False)

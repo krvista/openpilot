@@ -114,6 +114,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
@@ -334,6 +335,7 @@ def test_short_dip_keeps_the_freeze(dip_nm, dip, stays):
     assert g[back] <= g[back - 1] + 1e-9
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("tq,v", [(-220.0, 30.0), (-160.0, 30.0), (-300.0, 55.0)])
 def test_onset_then_never_rises_and_floor(tq, v):
   sc = hold_sc(tq=tq, v_kph=v)
@@ -374,6 +376,7 @@ def test_back_within_0p2_s_after_the_release_then_identical(ramp, rain):
     assert new[r0 + P.HOLD_CLIMB_RETURN_FRAMES][6] is None
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: a grab's cap comes off after the freeze ends; the freeze alone here)
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(8))
 def test_fuzz(seed):

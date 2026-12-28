@@ -302,6 +302,7 @@ def test_remaining_kills_and_values():
   assert P.RAIN_POSTFILTER is True and P.LFA_HOLD_OFF_CONFIRM_FRAMES == 30
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule this test pins)
 @pytest.mark.usefixtures("before_phase204")   # (Phase 204, later: the count-form freeze cap held off)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go under a blinker)
@@ -310,6 +311,7 @@ def test_identical_to_the_base_build(kill):
   assert digest(kill, (_lfa, _rain, _lc, _curve)) == BASE[kill]
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("kill", list(RAIN2_BASE))

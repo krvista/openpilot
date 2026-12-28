@@ -97,6 +97,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
@@ -113,6 +114,7 @@ def test_kill_switches(monkeypatch):
 
 
 # ====================================================================== behaviour
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("tq,v", [(-220.0, 30.0), (-160.0, 30.0), (-300.0, 55.0)])
 def test_onset_to_80_percent_then_fixed(tq, v):
   sc = hold_sc(tq=tq, v_kph=v)

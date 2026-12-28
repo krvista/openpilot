@@ -194,6 +194,7 @@ def test_constants():
   assert ccmod._P184_PCR == frozenset(('pcr_last', 'pcr_lifted', 'pcr_quiet'))
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_is_the_road_build():
   with cfg(**KILL):

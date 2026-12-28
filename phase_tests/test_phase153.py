@@ -92,6 +92,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
@@ -162,6 +163,7 @@ def test_cap_never_below_a_grid_floor_of_the_gain():
 
 
 # ====================================================================== behaviour (controller)
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("tq,v", [(-220.0, 30.0), (-160.0, 30.0), (-300.0, 55.0)])
 def test_onset_then_never_rises(tq, v):
   sc = hold_sc(tq=tq, v_kph=v)
@@ -182,6 +184,7 @@ def test_onset_then_never_rises(tq, v):
   assert all(bool(new[k][3] & ccmod.GF_HOLD_FREEZE) == new[k][4] for k in range(on, rel))
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 def test_dip_and_return_no_longer_rises():
   """fuzz 6 (a 1.8 s hold while the gain without the freeze moves a lot): Phase 152 rose back to the level after the
   gain without it dipped below it; the ratchet does not"""
@@ -200,6 +203,7 @@ def test_dip_and_return_no_longer_rises():
   assert sum(int((np.diff(g[s0:s1 + 1]) > 1e-9).sum()) for s0, s1 in on_runs(new)) == 0
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.parametrize("ramp,rain", [(0, None), (40, None), (0, 1.0)])
 def test_back_within_0p2_s_then_identical(ramp, rain):
   for sc in (hold_sc(tq=-250.0, length=300, ramp=ramp), hold_sc(tq=-200.0, length=500, ramp=ramp, v_kph=55.0)):
@@ -218,6 +222,7 @@ def test_back_within_0p2_s_then_identical(ramp, rain):
     assert new[r0 + P.HOLD_CLIMB_RETURN_FRAMES][6] is None
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.usefixtures("before_phase204")   # the float-form freeze alone (Phase 204 held off)
 @pytest.mark.parametrize("seed", range(8))

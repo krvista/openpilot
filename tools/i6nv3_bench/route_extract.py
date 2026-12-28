@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phase 263): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phases 263, 352): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -214,6 +214,16 @@ Saved (carState-rate grid, T relative to the first log message):
       same row. The table: first_drive_checks.py p214.
   v30 (Phase 263): cc_hand_gap = carControlSP.handGapCdeg (0.01 deg; the gap the hand-lane gap of Phase 115 allows between the
     wheel and the bus; 0 = none, and logs without the field). While it is > 0, mz_bus lacks the shift of Phase 263's step (wire - mz_bus is not the chain's angle there). Held like the other cc_* columns; replay_cc.py feeds it.
+    (Phase 352; the archive's version field reads 30 from here on, the archives with cc_hand_gap alone still say 29) What the
+    factory camera and the model say about the road beside the own lane. All are the last message at or before the row,
+    not interpolated (as model_frame); NaN before the first one and in logs without them.
+    0x1B5, next to fcam_l / fcam_r / fcam_ql / fcam_qr, per side l / r: fcam_hd_* = heading (rad), fcam_k_* = curvature
+      (1/m), fcam_dk_* = curvature rate (1/m2, clips at +-1.31e-4), all + = right, the sign of k_model;
+      fcam_dpt_* = lane departure state (0-3; 1 = that line within about 1 m; -1 = no message). Valid at quality 2 / 3 only; the position clips at +-2.0248 m.
+    modelV2, m, + = right, at 0 / 12 / 18.75 m ahead (points 0 / 8 / 10 of the model's grid; suffix 0, 12, 18): ol_y_l* /
+      ol_y_r* = the outer lane lines (laneLines[0] / [3]) with ol_p_l / ol_p_r (their probability), re_y_l12 / 18 and
+      re_y_r12 / 18 = the road edges (0 m: re_y_l / re_y_r; std: re_std_l / re_std_r), ll_y_l12 / 18 and ll_y_r12 / 18 =
+      the own lines (0 m: ll_y_l / ll_y_r). A road edge is no proof of a curb.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
@@ -227,7 +237,8 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 29
+VERSION = 30
+ROAD_PTS = (0, 8, 10)   # v30: points of the model's distance grid (192 m x (i / 32)^2) at 0 / 12 / 18.75 m
 # Same previous-step timebase as sp_gain_sent. Mask all measurements with sp_final_valid.
 FINAL_FIELDS = ("finalBusValid", "finalBusActive", "finalBusAngleDeg", "finalBusGain", "laneAvoidFirstAppliedDeg",
                 "laneShareNetDeg", "pressFloorActive", "pressFloorTarget", "pressFloorGain")
@@ -306,6 +317,18 @@ def b10b_events(rows):
 def parse_fcam(dd):
   """FR_CMR_03_50ms (0x1B5): left / right lane-line position (m), left / right quality."""
   return _sbits(dd, 29, 14) * 0.0039625, _sbits(dd, 101, 14) * 0.0039625, dd[3] & 7, dd[12] & 7
+
+
+def parse_fcam_shape(dd):
+  """v30: FR_CMR_03_50ms (0x1B5): left / right heading (rad), curvature (1/m), curvature rate (1/m2), departure state."""
+  return (_sbits(dd, 43, 10) * 0.000976563, _sbits(dd, 115, 10) * 0.000976563, _sbits(dd, 64, 16) * 1e-6, _sbits(dd, 128, 16) * 1e-6,
+          _sbits(dd, 80, 16) * 4e-9, _sbits(dd, 144, 16) * 4e-9, (dd[3] >> 3) & 3, (dd[12] >> 3) & 3)
+
+
+def road_points(line):
+  """v30: y of a modelV2 lane line / road edge at 0 / 12 / 18.75 m; NaN when it lacks the full grid."""
+  y = line.y
+  return tuple(y[i] for i in ROAD_PTS) if len(y) == 33 else (float("nan"),) * len(ROAD_PTS)
 
 
 def parse_cb(dd):
@@ -462,6 +485,7 @@ class Extractor:
     self.invalid = {}; self.commits = []; self.build = dict(commit_full="", branch="", dirty=-1, git_diff_len=-1, build_desc="", lane_turn="")
     self.segs, self.seg_err = [], []
     self.pose, self.lln, self.enc = [], [], []   # v9
+    self.fshape, self.road = [], []   # v30
     self.hod = []   # v10
     self.wiper = []   # v12
     self.wip3d7 = []  # v15
@@ -560,6 +584,10 @@ class Extractor:
         self.lln.append((t, ll[1].y[0], ll[2].y[0], *(sd_[1:3] if len(sd_) >= 4 else (0.0, 0.0)), *(pb[1:3] if len(pb) >= 4 else (0.0, 0.0)),
                          re[0].y[0] if ok_re else 0.0, re[1].y[0] if ok_re else 0.0, *(rs[:2] if len(rs) >= 2 else (0.0, 0.0)),
                          int(d.frameId)))
+        if len(ll[0].y) == 33:   # v30
+          edges = (*road_points(re[0]), *road_points(re[1])) if ok_re else (float("nan"),) * 6
+          self.road.append((t, *road_points(ll[0]), *road_points(ll[3]), *(pb[0:4:3] if len(pb) >= 4 else (float("nan"),) * 2),
+                            *road_points(ll[1])[1:], *road_points(ll[2])[1:], *edges[1:3], *edges[4:]))
     elif w == "liveLocationKalman":   # this fork's locationd message (yaw was read from livePose only up to v8: all zeros)
       k = m.liveLocationKalman; av = list(k.angularVelocityCalibrated.value); orn = list(k.calibratedOrientationNED.value)
       if len(av) >= 3:
@@ -652,6 +680,7 @@ class Extractor:
           if c.src == 1 or not self.fcam_bus1:
             self.fcam_bus1 = self.fcam_bus1 or c.src == 1
             self.fcam.append((t, *parse_fcam(bytes(c.dat))))
+            self.fshape.append((t, *parse_fcam_shape(bytes(c.dat))))
         elif c.address == 866 and c.src == 2 and len(c.dat) >= 8:
           self.lnc.append((t, c.dat[7] & 3, (c.dat[7] >> 4) & 3))
         elif c.address == 0x400 and c.src in (0, 1) and len(c.dat) >= 5:
@@ -774,6 +803,9 @@ class Extractor:
       RJ = np.array(self.rj, float); idx = np.clip(np.searchsorted(T, RJ[:, 0]), 0, len(T) - 1); np.add.at(rej, idx, RJ[:, 1])
     cc, wr, ct, md, lp, gp, mp, sd, sp = self.cc, self.wr, self.ct, self.md, self.lp, self.gp, self.mp, self.sd, self.sp
     cam, cbm, e0m, lnc, lnt = self.cam, self.cbm, self.e0m, self.lnc, self.lnt
+
+    def held(a, col, default=np.nan):   # v30
+      return res(a, col, default, kind="since").astype(np.float32)
     txs = self._tx_step(T)
     mh = self._mdps_hold(T)
     angle2, age2, step = self._mdps2_samples(T)
@@ -882,6 +914,12 @@ class Extractor:
       sp_af_deg=res(sp, 33, kind="since"), sp_share_net_deg=res(sp, 34, kind="since"),
       sp_pf_active=res(sp, 35, kind="since") > 0.5, sp_pf_target=res(sp, 36, kind="since"),
       sp_pf_gain=res(sp, 37, kind="since"), cc_af_pct=res(self.ccsp, 22, kind="since"), cc_hand_gap=res(self.ccsp, 23, kind="since"),
+      # v30 (Phase 352)
+      **{k: held(self.fshape, i) for i, k in enumerate(("fcam_hd_l", "fcam_hd_r", "fcam_k_l", "fcam_k_r", "fcam_dk_l", "fcam_dk_r"), 1)},
+      fcam_dpt_l=held(self.fshape, 7, -1.0).astype(np.int8), fcam_dpt_r=held(self.fshape, 8, -1.0).astype(np.int8),
+      **{k: held(self.road, i) for i, k in enumerate((
+        "ol_y_l0", "ol_y_l12", "ol_y_l18", "ol_y_r0", "ol_y_r12", "ol_y_r18", "ol_p_l", "ol_p_r", "ll_y_l12", "ll_y_l18",
+        "ll_y_r12", "ll_y_r18", "re_y_l12", "re_y_l18", "re_y_r12", "re_y_r18"), 1)},
       # v27
       pm_id=res(self.ccsp, 15, kind="since").astype(np.int64), pm_flags=res(self.ccsp, 16, kind="since").astype(np.int64),
       pm_passes=res(self.ccsp, 17, kind="since").astype(np.int64), pm_iv_l=res(self.ccsp, 18, kind="since").astype(np.int64),

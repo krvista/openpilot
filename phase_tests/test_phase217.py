@@ -192,6 +192,7 @@ def test_shipped_values():
   assert P.RAW_PRESS_NM == 180.0 and P.FAST_RETURN_NM == 120.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase263", "before_phase264")   # (Phase 263, later: its blinker register is an attribute of the controller; Phase 264: drives with a let-go below 60 km/h)
 def test_kill_is_the_build_before():
   assert trace() == BASE_DIGEST
@@ -216,6 +217,7 @@ def test_kill_leaves_no_state_and_one_switch():
 
 
 # ---------------------------------------------------------------- the exception's bounds
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", range(20, 44))
 def test_bounds_on_fuzzed_drives(seed):
   rows = fuzz(seed)

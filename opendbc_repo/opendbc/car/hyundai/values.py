@@ -500,6 +500,38 @@ class CarControllerParams:
   # On at 2 frames by the owner's choice. Kill: ACIGAIN_PRESS_RAW_FRAMES = 0 (bit-identical).
   ACIGAIN_PRESS_RAW_NM = 350.0
   ACIGAIN_PRESS_RAW_FRAMES = 2
+  # Phase 350 (report §255): THE GAIN GOES DOWN AT THE GRAB, NOT AT THE FLAG. Of the effort (gain x deg x s) op still puts
+  # against a sudden grab, 86 % lies before the EPS flag: between raw 180 and 350 the gain falls 0.004-0.01 a frame.
+  # The last step on the message (gain only): from raw GRAB_GAIN_FALL_NM, not falling, against op's side in both wheel
+  # frames for GRAB_GAIN_FALL_FRAMES frames, the sent gain goes to the yield target of the gain block (the same curve, not
+  # a new one) by GRAB_GAIN_FALL_RATE a frame (= the Phase 97 / 42b rate), not below GRAB_GAIN_FALL_FLOOR. It is only
+  # ever min(message, cap): never more gain or effort than with the switch off, and the gain path does not know of it.
+  # Why this is not Phase 42a again (a fast fall from a torque level, undone in 43a because a resting hand pumped the gain
+  # at 20-40 km/h): below GRAB_GAIN_FALL_CITY_KPH it takes GRAB_GAIN_FALL_FRAMES_CITY frames, so the 30 ms bumps of a
+  # resting hand (the case Phase 43a pins) do not start it; the torque has to stand against op; the cap does not rise while
+  # that hand stays at 180 or above; and the torque must have been on that side with GRAB_GAIN_FALL_SIDE_NM or more for
+  # GRAB_GAIN_FALL_SIDE_FRAMES frames before: road shocks reach 180-430 for a few frames with changing sign, and that test
+  # leaves out four of five of them.
+  # The way back keeps the rules of Phase 150 / 154: after the let-go (HOLD_CLIMB_RELEASE_*, here by the torque on the side
+  # of the hand that set the cap: a shock that swings over is no hand) the message is the one of the switch off within
+  # HOLD_CLIMB_RETURN_FRAMES. A hand that only eases off below 180 gets HOLD_CLIMB_RATCHET_FLOOR x the gain before the grab,
+  # GRAB_GAIN_FALL_WAIT_FRAMES later (GRAB_GAIN_FALL_WAIT_RUN such frames in a row = a hand). A shorter knock gets it all
+  # back at once.
+  # A blinker or lane change ends it in the same frame (that message IS the switch-off message, so the way back is no
+  # step above it) and for GRAB_GAIN_FALL_BLINKER_FRAMES after. The press thresholds 350/280/5 are not read or changed.
+  # Kill: GRAB_GAIN_FALL = False (messages and controller state as before).
+  GRAB_GAIN_FALL                = True
+  GRAB_GAIN_FALL_NM             = 180.0
+  GRAB_GAIN_FALL_FRAMES         = 2
+  GRAB_GAIN_FALL_FRAMES_CITY    = 4
+  GRAB_GAIN_FALL_CITY_KPH       = 60.0
+  GRAB_GAIN_FALL_SIDE_NM        = 60.0
+  GRAB_GAIN_FALL_SIDE_FRAMES    = 4
+  GRAB_GAIN_FALL_RATE           = 0.10
+  GRAB_GAIN_FALL_FLOOR          = 0.08
+  GRAB_GAIN_FALL_WAIT_RUN       = 6
+  GRAB_GAIN_FALL_WAIT_FRAMES    = 10
+  GRAB_GAIN_FALL_BLINKER_FRAMES = 25
   ACIGAIN_SHOVE_NM                = 700.0    # driver-torque domain
   ACIGAIN_SHOVE_RATE_DN           = 0.10     # gain quanta per frame (0.65 -> 0.08 in 6 frames)
   # The fast-descent floor must NOT engage on a resting hand: hands-off

@@ -237,6 +237,7 @@ def test_a_road_shock_costs_the_gain_on_its_own_frames_only(nm, n):
     assert a[380:380 + n, 2].max() <= 0.12
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("nm", [80.0, 100.0, 150.0, 170.0, 200.0, 300.0, 500.0])
 def test_a_hand_that_opposes_gets_the_build(nm):
   rows = _bend(560, tq=lambda k: nm if k >= 380 else 0.0)                      # the request goes right (-), the hand pushes left (+)
@@ -298,6 +299,7 @@ def test_a_hand_that_helps_or_a_light_one_keeps_the_bend():
     assert a[400, 1] < -30.0 and np.abs(b[400, 1] + 10.0) < 1.2
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed,kw", [(s, {}) for s in range(10)] + [(20, dict(rain=True)), (21, dict(big=True)), (22, dict(v=105.0)), (23, dict(v=35.0)), (24, dict(v=35.0))])
 def test_no_strict_frame_is_above_the_build(seed, kw):
   for part in ({}, dict(HAND_LANE_GAP_RELIEF=False), dict(HAND_LANE_GAP_ON_WIRE=False)):

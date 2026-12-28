@@ -232,6 +232,10 @@ _P221_AF = frozenset(('af_c', 'af_b_c', 'af_cap'))
 # HAND_LANE_GAP_RELIEF; after Phase 221's, the last step on the message; nothing of the chain reads it, a clone never runs
 # it). Not in __init__: the attributes exist only while there is a gap, a shift, a cut or a blinker, so with the kill none does.
 _P263_HLG = frozenset(('hlg_c', 'hlg_b_c', 'hlg_cap', 'hlg_tq', 'hlg_open', 'hlg_run', 'hlg_blink'))
+# Phase 350: the state of the step that lowers the message gain at a sudden grab (values.py GRAB_GAIN_FALL; the last step on
+# the message: nothing reads it, a clone never runs it). Not in __init__: the attributes exist only while there is a torque
+# run, a cap or a blinker within its wait, so with the kill none does.
+_P350_GGF = frozenset(('ggf_side', 'ggf_run', 'ggf_last', 'ggf_blink', 'ggf_cap', 'ggf_hand', 'ggf_floor', 'ggf_wait', 'ggf_low', 'ggf_ret'))
 # Phase 201: the held lead of the avoidance add (values.py POST_STEP_BEYOND_RISE_FRAMES). Not set in __init__: the
 # attributes exist only once the step has run with POST_STEP_BEYOND_LIMIT on (the kill writes nothing); a clone never runs it.
 _P201_LA = frozenset(('la_ahead', 'la_ahead_run'))
@@ -3143,6 +3147,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     sh.p138_shadow, sh.dry_shadow, sh.p145_kind, sh.p138_diff, sh.p138_cap = None, None, kind, False, None
     for k in _P264_LGL:
       sh.__dict__.pop(k, None)     # (Phase 264: a clone runs without the lift)
+    for k in _P350_GGF:
+      sh.__dict__.pop(k, None)     # (Phase 350: a clone never runs that step)
     if kind == 'p138':
       sh.fr_episode, sh.mh_armed, sh.fr_restarts = self.p138_v
     return sh
@@ -3289,6 +3295,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if k in _P221_AF:    # Phase 221: the state of the step after it (a clone never runs it)
         continue
       if k in _P263_HLG:   # Phase 263: the hand-lane-gap step's own state (a clone never runs it)
+        continue
+      if k in _P350_GGF:   # Phase 350: the sudden-grab step's own state (a clone never runs it)
         continue
       if k in _P217_PF:    # Phase 217: the press floor's own state (a clone never runs it)
         continue
@@ -3681,6 +3689,113 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if allow <= 0.0 and n_c == b_c and self.hlg_cap is None:
       del self.hlg_c, self.hlg_b_c, self.hlg_cap, self.hlg_tq, self.hlg_open, self.hlg_run
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
+
+  def _grab_gain_fall(self, gain_tx, bus_tx: float, active: bool, yld, tq: float, wheel: float, s2, blink: bool, grip: bool):
+    """Phase 350 (values.py GRAB_GAIN_FALL): the message gain goes down to the yield target at once when the driver takes the
+    wheel against op, without waiting for the EPS flag - the last step on the message, on the gain only. gain_tx IS the
+    message of the build with the switch off; everything above ran as with it off and none of it reads this step's state.
+    The sent gain is min(gain_tx, cap) on every frame, so neither the gain nor gain x |bus - wheel| is ever above that build.
+
+    Start: raw |torque| >= GRAB_GAIN_FALL_NM and not falling, against op's side in both wheel frames (steeringAngleDeg,
+    STEERING_ANGLE_2), GRAB_GAIN_FALL_FRAMES frames in a row (GRAB_GAIN_FALL_FRAMES_CITY below GRAB_GAIN_FALL_CITY_KPH),
+    and the torque on that side with at least GRAB_GAIN_FALL_SIDE_NM in the GRAB_GAIN_FALL_SIDE_FRAMES frames before (a road
+    shock changes its sign, a hand does not).
+    The cap goes from the gain sent last toward the yield target of this frame (the gain block's own curve at the
+    hold-compensated torque; yld = its arguments) by GRAB_GAIN_FALL_RATE a frame, not below GRAB_GAIN_FALL_FLOOR, and does
+    not rise on such a frame.
+    The way back goes by the torque on the side of the hand that set the cap (a road shock changes its side: no hand). The
+    let-go is Phase 154's: below HOLD_CLIMB_RELEASE_HARD_NM once, or HOLD_CLIMB_RELEASE_FRAMES frames below
+    HOLD_CLIMB_RELEASE_NM or not against op; from there the message is that build's again within HOLD_CLIMB_RETURN_FRAMES.
+    While the Phase 148 freeze holds against the torque of the frame there is no let-go. Before it the cap stays while a
+    press flag is up or the torque holds at GRAB_GAIN_FALL_NM. With a hand that has eased off below that
+    (GRAB_GAIN_FALL_WAIT_RUN grab frames in a row, or the freeze is on) it waits GRAB_GAIN_FALL_WAIT_FRAMES and climbs by
+    the 37a rise cap to HOLD_CLIMB_RATCHET_FLOOR x the gain sent before the grab; while the freeze is on to that one's own
+    floor (in rain the lower of its two), so no gain rises in a hold beyond what Phase 154 allows. After a shorter knock it
+    climbs at once and all the way.
+    Not at all with a blinker / lane-change hold / op lane change and GRAB_GAIN_FALL_BLINKER_FRAMES after: a cap that stands
+    when one starts is dropped in that frame, the message is that build's at once. A frame of the press floor keeps that
+    step's gain. The Phase 145 clones do not run it."""
+    P, d = CarControllerParams, self.__dict__
+    wait = int(P.GRAB_GAIN_FALL_BLINKER_FRAMES) if blink else d.get('ggf_blink', 0) - 1
+    if wait >= 0:
+      d['ggf_blink'] = wait
+    else:
+      d.pop('ggf_blink', None)
+    if wait >= 0 or not active or gain_tx is None or not gain_tx > 0.0:
+      for k in _P350_GGF - {'ggf_blink'}:
+        d.pop(k, None)
+      return gain_tx
+    tqa, cap, last = abs(tq), d.get('ggf_cap'), d.get('ggf_last', gain_tx)
+    # the torque run on one side: + / - the frames in a row at GRAB_GAIN_FALL_SIDE_NM or more
+    side = d.get('ggf_side', 0)
+    if tqa < P.GRAB_GAIN_FALL_SIDE_NM:
+      side = 0
+    elif tq > 0.0:
+      side = min(max(side, 0) + 1, 10 ** 6)
+    else:
+      side = max(min(side, 0) - 1, -10 ** 6)
+    floor_on = bool(getattr(self, 'pf_on', False))
+    against = s2 is not None and tq * (bus_tx - wheel) < 0.0 and tq * (bus_tx - s2) < 0.0   # (False on a non-finite value)
+    grab = tqa >= P.GRAB_GAIN_FALL_NM and not self.fr_falling and yld is not None and not floor_on and against
+    run = min(d.get('ggf_run', 0) + 1, 10 ** 6) if grab else 0
+    need = P.GRAB_GAIN_FALL_FRAMES if yld is not None and yld[1] >= P.GRAB_GAIN_FALL_CITY_KPH else P.GRAB_GAIN_FALL_FRAMES_CITY
+    h = tq * d.get('ggf_hand', 0.0)                      # the torque on the side of the hand that set the cap
+    if grab and run >= need and abs(side) > P.GRAB_GAIN_FALL_SIDE_FRAMES:
+      if cap is None:
+        d['ggf_floor'] = P.HOLD_CLIMB_RATCHET_FLOOR * last
+      ref = last if cap is None else min(cap, last)
+      tgt = max(compute_torque_reduction_gain(yld[0], yld[1], True, 1.0, yld[2], rate_dn_floor=2.0, **yld[3]), P.GRAB_GAIN_FALL_FLOOR)
+      if tgt < ref:
+        cap = max(tgt, ref - P.GRAB_GAIN_FALL_RATE)
+      elif cap is None:
+        cap = max(ref, P.GRAB_GAIN_FALL_FLOOR)
+      d['ggf_hand'] = 1.0 if tq > 0.0 else -1.0
+      d.pop('ggf_low', None)
+      d.pop('ggf_ret', None)
+      if run >= P.GRAB_GAIN_FALL_WAIT_RUN:
+        d['ggf_wait'] = int(P.GRAB_GAIN_FALL_WAIT_FRAMES)
+    elif cap is not None and not (grab and h > 0.0):
+      ret = d.get('ggf_ret')
+      held = self.hcf_on and tq * self.hcf_sgn >= P.HOLD_CLIMB_RELEASE_NM   # the Phase 148 freeze holds against this torque
+      if ret is None:
+        low = 0 if h >= P.HOLD_CLIMB_RELEASE_NM and (against or grip or held) else d.get('ggf_low', 0) + 1
+        d['ggf_low'] = low
+        if h < P.HOLD_CLIMB_RELEASE_HARD_NM or low >= P.HOLD_CLIMB_RELEASE_FRAMES:
+          ret = 0
+      if ret is not None and not held:                   # let go: back within HOLD_CLIMB_RETURN_FRAMES (as Phase 150)
+        d['ggf_ret'] = ret + 1
+        cap += max(P.ACIGAIN_RATE_UP_CAP_V[0], (gain_tx - cap) / max(1, P.HOLD_CLIMB_RETURN_FRAMES - 2 - ret))
+      elif grip or (h >= P.GRAB_GAIN_FALL_NM and against):
+        pass
+      elif d.get('ggf_wait', 0) > 0:
+        d['ggf_wait'] -= 1
+      elif 'ggf_wait' in d or self.hcf_on:               # an eased hand: up to half of the gain before the grab, or
+        half = d['ggf_floor']                            # to the freeze's own floor(s) while one is on
+        if self.hcf_on and self.hcf_floor is not None:
+          half = self.hcf_floor if self.rpf_hcf_r is None else min(self.hcf_floor, self.rpf_hcf_floor)
+        cap = max(cap, min(cap + P.ACIGAIN_RATE_UP_CAP_V[0], half))
+      else:
+        cap += P.ACIGAIN_RATE_UP_CAP_V[0]
+      if cap >= gain_tx:
+        cap = None
+    g = gain_tx
+    if cap is not None and not floor_on:
+      g = min(g, math.floor(cap / 0.004 + 1e-6) * 0.004)
+    for k, x in (('ggf_side', side), ('ggf_run', run)):
+      if x:
+        d[k] = x
+      else:
+        d.pop(k, None)
+    if cap is None:
+      for k in ('ggf_cap', 'ggf_hand', 'ggf_floor', 'ggf_wait', 'ggf_low', 'ggf_ret'):
+        d.pop(k, None)
+    else:
+      d['ggf_cap'] = cap
+    if run or cap is not None:
+      d['ggf_last'] = g
+    else:
+      d.pop('ggf_last', None)
+    return g
 
   def _press_floor_window(self, v_ego: float):
     """Phase 219: the governor's (delta, max, last) in CAN units on a frame the angle latch holds passive - the governor
@@ -5307,6 +5422,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
     # ACIGain (reference 17-line compute_torque_reduction_gain).
     effective_aci_gain = None
+    _ggf_yield = None   # Phase 350: the arguments of this frame's yield target
     grip_start_dry = None
     sf = 0   # Phase 46 telemetry (SF_*)
     self.hod_touch_exempt = False   # Phase 51: only the block below may set it (no stale flag without a cam msg)
@@ -5491,6 +5607,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                    # points at an occupied adjacent lane
                    or blind_caution),
       )
+      _ggf_yield = (driver_tq, v_kph_aci, steering_error, gain_kw)
       # Phase 35a: fast descent only on grip evidence (see values.py GATE_NM)
       # Phase 43a: a debounced press gets the 42a table; the torque arm keeps the 35a schedule (resting-hand pumping)
       # Phase 44a: the EPS pressed flag (raw >= 350 Nm, 5-frame debounce) also counts as a press — a 350-400 Nm
@@ -6322,6 +6439,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           CS, gain_tx, bus_tx, tx_angle, _hlg_wire, _press_fade, steer_torque_safe, steer_angle_safe, _mz_s2, _gov_can, fr_grip,
           bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
           bool(_pf_latch or getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
+      # Phase 350 (values.py GRAB_GAIN_FALL): the last step on the message, on the gain only - a driver who takes the wheel
+      # against op meets the yield target within a few frames instead of the slow fall before the EPS flag. Never above the
+      # message it gets; a blinker / lane-change frame carries that message. Nothing above reads its state.
+      if CarControllerParams.GRAB_GAIN_FALL:
+        gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,
+                                       bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active), fr_grip)
     if self.p145_kind is None:
       # Phase 205 (log only, card.py -> carStateSP): the gain entering the post-steps (the controller's own, after the
       # Phase 107 / 120 ratio, the handover and the freeze), after the zero-offset and catch-up steps, entering the two

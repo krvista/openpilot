@@ -196,6 +196,7 @@ def test_reproA_engage_with_the_wheel_outside(panda, v_kph, wheel, cmd):   # noq
   kill, on = _loop(panda, _engage_outside(v_kph, wheel, cmd), 1)
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("trig,wheel_out,v_kph,drops", [("rej", 27.0, 80.0, 200), ("blip", 27.0, 80.0, 4),
                                                         ("rej", 42.0, 60.0, 200), ("rej", 24.5, 80.0, 200)])
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
@@ -209,6 +210,7 @@ def test_reproB_held_outside(panda, trig, wheel_out, v_kph, drops):   # noqa: F8
   assert on["msg"][last + 1:] == kill["msg"][last + 1:] and on["msg"][nxt]["ADAS_ACIAnglTqRedcGainVal"] <= 0.04
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_reproB_in_rain(panda):   # noqa: F811
   # the Phase 151 rain output stage (slew, gain limit) between the governor and the bus: the same loop, the same fix
@@ -218,6 +220,7 @@ def test_reproB_in_rain(panda):   # noqa: F811
   assert on["cc"].rain_active
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.parametrize("b", [1.0, -0.6])
 def test_reproB_with_the_zero_offset_shift(panda, b):   # noqa: F811
@@ -229,6 +232,7 @@ def test_reproB_with_the_zero_offset_shift(panda, b):   # noqa: F811
   assert shifted > 100   # (the bus carries the shift before the loop: the scenario reaches the shift)
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 def test_a_press_during_the_loop(panda):   # noqa: F811
   # a press (EPS flag, driver_pressed) in the middle of the loop and a hand ramp at its end: strict frames in the loop
@@ -240,6 +244,7 @@ def test_a_press_during_the_loop(panda):   # noqa: F811
   assert (on["strict"] & on["txl"]).sum() > 40
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("top,outside", [(500.0, False), (360.0, False), (500.0, True), (200.0, True)])
@@ -338,6 +343,7 @@ def _kill_digest(pnd):
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)
@@ -351,6 +357,7 @@ def test_kill_digest_is_the_build_without_the_phase(panda, monkeypatch):   # noq
   assert _kill_digest(panda) == KILL_DIGEST
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: the digest covers every attribute of the controller; the step adds two)

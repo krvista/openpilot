@@ -221,6 +221,7 @@ def _stream(seed, n):
   return out
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed,play_,ahead_", [(190, 0, 1000), (1900, 1, 3), (19000, 2, 3), (190, 1, 3)])
 def test_strict_frames_never_above_the_message_without_the_share(sw, seed, play_, ahead_):
   # with the wheel of the run with the share fed to both runs: the same inputs, the rule of Phase 183
@@ -260,6 +261,7 @@ def _digest(seeds, gentle=False):
   return h.hexdigest()[:24]
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
@@ -363,6 +365,7 @@ def test_play_needs_the_bus_of_last_frame(play):
 NOPLAY_DIGEST = "1c28b346150c0073cea3fcd7"
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: digests of earlier builds over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)

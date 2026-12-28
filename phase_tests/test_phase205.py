@@ -133,6 +133,7 @@ def _before_phase203():
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: its lift carries GC_LIFT too; test_phase213 runs these statements with it on)
 @pytest.mark.usefixtures("_before_phase203")
 # (Phase 264, later: with its let-goes the last drive no longer reaches the zero-offset cut that n_cut asks for; the others run with it)
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_stages_are_the_gains_of_the_chain_and_every_cut_has_its_bit(tap, seed, request):
   if seed == SEEDS[-1]:
@@ -285,6 +286,7 @@ def test_with_the_pull_away_cut_a_fall_to_the_gain_sent_has_a_bit(tap_pull, seed
   assert n["pull"] >= n["lower"] > 0 and n["pull_only_bit"] > 0, n
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 def test_where_the_pull_away_cut_and_the_count_form_cap_both_lower_the_gain_both_bits_are_set(watch, monkeypatch):
   """the order is the pull-away cut, then the count-form cap (the last min). Phase 204's own hold scene (a hand 5 counts
   from the wire for 1 s: the cap binds from the tenth frame) with a stand-in for the Phase 203 step that lowers the gain
@@ -503,6 +505,7 @@ def _count_cap_rows(off, on):
   return n
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 def test_the_count_form_freeze_cap_is_the_gain_sent_and_has_its_own_bit(watch):
   import phase_tests.test_phase204 as t204
   # Phase 204's own scenes through its own runner: a hand holds the wheel exactly 5 counts from the wire for 1 s. On a
@@ -994,7 +997,7 @@ def test_v24_columns_through_the_extractor_and_the_sidecar():
   i = np.arange(n - 1)
   msgs = _log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 29 and "v24 " in rx.__doc__.splitlines()[0]   # (Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
+  assert int(r["version"]) == rx.VERSION == 30 and "v24 " in rx.__doc__.splitlines()[0]   # (Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
   # row k holds the last message before its carState: the one of frame k - 1, itself, not interpolated
   want = dict(sp_gain_own=(i % 251) * 0.004, sp_gain_shift=((i * 3) % 251) * 0.004, sp_gain_last=((i * 5) % 251) * 0.004,
               sp_gain_sent=((i * 7) % 251) * 0.004, sp_gain_why=(i * 331) % 65536, cc_lat_cap=(i // 3) % 2 == 1,

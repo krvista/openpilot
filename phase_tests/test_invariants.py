@@ -475,6 +475,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: compares two chains; the cap starts at the gain sent, so it differs too)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")
 @pytest.mark.parametrize("name", list(KILLS))

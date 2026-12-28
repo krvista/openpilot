@@ -169,6 +169,7 @@ def test_shipped_values():
   assert ccmod._P214_LOG == frozenset(('hand_log',))
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase264")   # (Phase 264, later: a digest of an earlier build over drives with a let-go below 60 km/h)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("before_phase215")   # (Phase 215, later: the raw-torque leg of the strict frame held at 120 Nm, the rule of the build this test pins)
@@ -420,7 +421,7 @@ def test_v28_columns_through_the_extractor():
       msgs.append(e)
     return msgs
   r = rx.extract(log())
-  assert int(r["version"]) == rx.VERSION == 29 and "v28 " in rx.__doc__.splitlines()[0]
+  assert int(r["version"]) == rx.VERSION == 30 and "v28 " in rx.__doc__.splitlines()[0]
   want = dict(sp_hand_conf=(i % 256) / 255.0, sp_hand_shadow=((i * 3) % 251) * 0.004, sp_hand_ema=((i * 5) % 256) * 4.0,
               sp_hand_hold=((i * 11) % 251) * 0.004, sp_gain_sent=((i * 7) % 251) * 0.004)
   for k, x in want.items():   # row k holds the last message before its carState: the one of frame k - 1 (as the v24 columns)

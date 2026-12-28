@@ -308,6 +308,7 @@ def test_hands_off_the_part_comes_off_and_returns_without_a_step():
   assert np.array_equal(a[700:, :4], b[700:, :4]) and not any(hasattr(s.cc, k) for k in ccmod._P221_AF)   # and leaves no state
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("nm", [130.0, -130.0, 190.0, -190.0, 420.0, -420.0])
 @pytest.mark.parametrize("at", [303, 310, 320, 345, 420, 505, 560])                           # while it goes, while it is off, while it returns
 def test_a_hand_that_arrives_meets_the_build_without_it(nm, at):

@@ -151,6 +151,7 @@ def test_constants():
   assert P.DRIVER_PRESSED_RAW_NM == 250.0 and P.FAST_RETURN_NM == 120.0
 
 
+@pytest.mark.usefixtures("before_phase350")   # (Phase 350, later: digests of an earlier build over drives with sudden grabs)
 def test_kill_switches_are_head_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
   with cfg(**KILL):
