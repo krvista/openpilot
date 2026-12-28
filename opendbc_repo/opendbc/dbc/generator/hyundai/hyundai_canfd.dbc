@@ -749,6 +749,8 @@ BO_ 442 BLINDSPOTS_REAR_CORNERS: 24 XXX
  SG_ NEW_SIGNAL_2 : 96|1@0+ (1,0) [0|1] "" XXX
  SG_ FL_INDICATOR_ALT : 138|1@0+ (1,0) [0|1] "" XXX
  SG_ FR_INDICATOR_ALT : 141|1@0+ (1,0) [0|1] "" XXX
+ SG_ FL_INDICATOR_ALT_STATE : 138|2@1+ (1,0) [0|3] "" XXX
+ SG_ FR_INDICATOR_ALT_STATE : 141|2@1+ (1,0) [0|3] "" XXX
  SG_ ADAS_CMD_Crc50Val : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ ADAS_CMD_AlvCnt50Val : 16|8@1+ (1,0) [0|255] "" XXX
  SG_ BCW_Sta : 24|1@0+ (1,0) [0|1] "" XXX
@@ -1299,6 +1301,8 @@ VAL_ 437 Info_LftLnDptSta 0 "No Left Line Departure" 1 "Left Line Departure" 2 "
 VAL_ 437 Info_RtLnQualSta 0 "Very Low Quality" 1 "Low Quality" 2 "High Quality" 3 "Very High Quality" 4 "Reserved" 5 "Reserved" 6 "Reserved" 7 "Error indicator";
 VAL_ 437 Info_RtLnDptSta 0 "No Right Line Departure" 1 "Right Line Departure" 2 "Reserved" 3 "Error Indicator";
 VAL_ 437 Info_RtLnCvtrVal 65534 "Reserved" 65535 "Error indicator";
+VAL_ 442 FL_INDICATOR_ALT_STATE 0 "No detection" 1 "Steady warning" 2 "Flashing warning (blinker toward this side)" 3 "Not seen";
+VAL_ 442 FR_INDICATOR_ALT_STATE 0 "No detection" 1 "Steady warning" 2 "Flashing warning (blinker toward this side)" 3 "Not seen";
 VAL_ 442 BCW_LtIndSta 0 "No detection" 1 "Blind-spot warning active" 2 "Blind-spot warning + blinker, flashing" 3 "Reserved";
 VAL_ 442 BCW_RtIndSta 0 "No detection" 1 "Blind-spot warning active" 2 "Blind-spot warning + blinker, flashing" 3 "Reserved";
 VAL_ 463 CRUISE_BUTTONS 0 "none" 1 "res_accel" 2 "set_decel" 3 "gap_distance" 4 "pause_resume";

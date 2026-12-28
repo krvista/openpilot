@@ -372,6 +372,14 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     if self.CP.enableBsm:
       ret.leftBlindspot = cp.vl["BLINDSPOTS_REAR_CORNERS"][f"FL_INDICATOR{alt}"] != 0
       ret.rightBlindspot = cp.vl["BLINDSPOTS_REAR_CORNERS"][f"FR_INDICATOR{alt}"] != 0
+      if (self.CP.flags & HyundaiFlags.CCNC) and (self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT):
+        # Phase 328: the bit read above is the STEADY warning only. When the blinker points at an occupied side the
+        # unit raises the warning to its flashing level and that bit reads 0 for as long as the warning stays at that
+        # level, although the vehicle is still there (see rear_corner_warning). Only ever adds "occupied": a side that
+        # read occupied before still does. Verified on this platform only, so the other CAN FD cars keep the line above.
+        bsm = cp.vl["BLINDSPOTS_REAR_CORNERS"]
+        ret.leftBlindspot = ret.leftBlindspot or self.rear_corner_warning(bsm, "Lt", "FL")
+        ret.rightBlindspot = ret.rightBlindspot or self.rear_corner_warning(bsm, "Rt", "FR")
 
     # cruise state
     # CAN FD cars enable on main button press, set available if no TCS faults preventing engagement
@@ -599,6 +607,18 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     m = cp.vl["FR_CMR_03_50ms"]
     return (float(m["Info_LftLnPosVal"]), float(m["Info_RtLnPosVal"]), int(m["Info_LftLnQualSta"]),
             int(m["Info_RtLnQualSta"]))
+
+  @staticmethod
+  def rear_corner_warning(msg, side: str, corner: str) -> bool:
+    """Phase 328: True while the rear corner unit warns of a vehicle on one side (side "Lt" / "Rt", corner "FL" /
+    "FR"), at the steady level (1) or at the flashing level (2, blinker toward that side). The message carries the
+    warning three times: the unit's own state (BCW_xxIndSta), the two-bit field whose low bit is xx_INDICATOR_ALT, and
+    the mirror lamp (OSMrrLamp_xxIndSta). At the flashing level each of them drops out on its own for up to 0.6 s
+    (the lamp fields follow the flashing, the unit state pauses) while the others stay on, so any one of them counts.
+    The mirror lamp counts at the flashing level only: its steady level is also lit by other functions at standstill
+    with no vehicle reported."""
+    return bool(msg[f"BCW_{side}IndSta"] != 0 or msg[f"{corner}_INDICATOR_ALT_STATE"] != 0
+                or (int(msg[f"OSMrrLamp_{side}IndSta"]) & 0x3) == 2)
 
   def get_can_parsers_canfd(self, CP):
     msgs = []
