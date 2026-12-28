@@ -1,7 +1,8 @@
 """Phase 319 (values.py GRAB_GAIN_FALL, report 255): at a sudden grab against op the message gain goes to the yield target
 at once instead of waiting for the EPS flag. Pinned here: the kill; the chain above does not see the step; on fuzzed drives the
 bus angle is the build's and the gain is on no frame above it; blinker and lane-change frames (and 25 after) carry the build's
-message, also when one starts while the cap stands; road shocks; a hand on op's side; the press floor; the way back by the
+message but for the hand-over of a cap that stood when one started (Phase 326, test_phase326.py; with its switch off the cap
+is dropped in that frame); road shocks; a hand on op's side; the press floor; the way back by the
 rules of Phase 150 / 154 (within 0.2 s of a let-go; half of the gain for a hand that only eases off); the Phase 145 clones; the closed loop of wheel and hand at 15-45 km/h; the bench tool and the documents."""
 import hashlib
 import inspect
@@ -33,7 +34,8 @@ def _run(rows, on, probe=None):
       s.step(v=x['v'] / 3.6, tq=x['tq'], wheel=x['wheel'], cmd=x['cmd'], mdps_angle_2=x['wheel'] + x.get('b', 0.0),
              lat_active=x.get('lat', True), cruise_enabled=True, lane_prob_min=0.3, pressed=press >= 5, wiper=wip,
              wiper_mode=(2 if wip else None), tx_rejected=bool(x.get('rej', False)), blinker=bool(x.get('blinker', False)),
-             cc_blinker_left=bool(x.get('cc_blinker', False)), cc_lc_active=bool(x.get('lc', False)))
+             cc_blinker_left=bool(x.get('cc_blinker', False)), cc_lc_active=bool(x.get('lc', False)),
+             blinker_right=bool(x.get('blinker_r', False)), cc_blinker_right=bool(x.get('cc_blinker_r', False)))
       m = s.lkas_alt()
       act = int(m['LKAS_ANGLE_ACTIVE']) == 2
       out.append((act, float(m['ADAS_StrAnglReqVal']), float(m['ADAS_ACIAnglTqRedcGainVal']) if act else 0.0,
@@ -57,7 +59,9 @@ def _pair(rows):
   assert np.array_equal(a[z, 2], b[z, 2])
   turn = np.array([bool(x.get('blinker') or x.get('cc_blinker') or x.get('lc')) for x in rows])
   wait = np.convolve(turn, np.ones(P.GRAB_GAIN_FALL_BLINKER_FRAMES + 1))[:len(rows)] > 0
-  assert np.array_equal(a[wait, 2], b[wait, 2])
+  for k in np.flatnonzero(wait & ~z):                                          # Phase 326: only a cap that stood at the start,
+    s = k - int(np.argmin(wait[:k + 1][::-1]))                                 # s = the last frame before this stretch of them
+    assert P.GRAB_GAIN_TURN_HANDOVER and k - s < P.GRAB_GAIN_FALL_BLINKER_FRAMES and not z[s:k + 1].any()
   assert np.array_equal(a[a[:, 5] > 0, 2], b[a[:, 5] > 0, 2])                  # the press floor's frames are its own
   cut = a[:, 2] < b[:, 2] - 1e-9
   assert np.all(a[cut, 2] >= P.GRAB_GAIN_FALL_FLOOR - 1e-9)
@@ -144,15 +148,18 @@ def test_no_frame_is_above_the_build(seed, kw):
 def test_the_fuzzed_drives_reach_the_step():
   n = b_ = 0
   for seed in range(8):
-    a, b, cut = _pair(t217.fuzz(seed, blink=0.3))
+    rows = t217.fuzz(seed, blink=0.3)
+    a, b, cut = _pair(rows)
     n += int(cut.sum())
-    b_ += int((cut[:-1] & np.isnan(a[1:, 4]) & (b[1:, 2] - a[:-1, 2] > 0.05)).sum())
+    turn = np.array([bool(x['blinker']) for x in rows])
+    b_ += int((cut[:-1] & turn[1:] & ~turn[:-1]).sum())                         # a blinker starts over a cap
   assert n > 300 and b_ > 0
 
 
 @pytest.mark.parametrize("key", ['blinker', 'cc_blinker', 'lc'])
 @pytest.mark.parametrize("start", [6, 8, 20])
-def test_a_blinker_over_a_standing_cap_gives_the_build_at_once(key, start):
+def test_a_blinker_over_a_standing_cap_without_phase_326_gives_the_build_at_once(key, start, monkeypatch):
+  monkeypatch.setattr(P, 'GRAB_GAIN_TURN_HANDOVER', False)
   rows = _grab(_push(300.0), **{key: lambda k: start <= k < start + 30})
   a, b, cut = _pair(rows)
   t = 150 + start

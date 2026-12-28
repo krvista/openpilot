@@ -517,8 +517,8 @@ class CarControllerParams:
   # HOLD_CLIMB_RETURN_FRAMES. A hand that only eases off below 180 gets HOLD_CLIMB_RATCHET_FLOOR x the gain before the grab,
   # GRAB_GAIN_FALL_WAIT_FRAMES later (GRAB_GAIN_FALL_WAIT_RUN such frames in a row = a hand). A shorter knock gets it all
   # back at once.
-  # A blinker or lane change ends it in the same frame (that message IS the switch-off message, so the way back is no
-  # step above it) and for GRAB_GAIN_FALL_BLINKER_FRAMES after. The press thresholds 350/280/5 are not read or changed.
+  # A blinker or lane change ends it (the hand-over below) and for GRAB_GAIN_FALL_BLINKER_FRAMES after there is no new one.
+  # The press thresholds 350/280/5 are not read or changed.
   # Kill: GRAB_GAIN_FALL = False (messages and controller state as before).
   GRAB_GAIN_FALL                = True
   GRAB_GAIN_FALL_NM             = 180.0
@@ -532,6 +532,15 @@ class CarControllerParams:
   GRAB_GAIN_FALL_WAIT_RUN       = 6
   GRAB_GAIN_FALL_WAIT_FRAMES    = 10
   GRAB_GAIN_FALL_BLINKER_FRAMES = 25
+  # Phase 326 (report §259): THE CAP OF PHASE 319 IS HANDED OVER WHEN A BLINKER OR LANE CHANGE STARTS, NOT DROPPED. Dropped,
+  # the gain jumped in that one frame (0.120 -> 0.468 at 116 km/h) under a hand that still pushed against op. Now it climbs
+  # by 0.04 a frame (ACIGAIN_RATE_UP_CAP_V, the let-go law of Phase 150: a gap that is larger, or grows, is spread over the
+  # frames left). A hand that pushes toward the blinker gets that climb at once: its push starts op's lane change, and held
+  # down longer the start came later. Away from the blinker, or without one side, the cap stays while the hand holds
+  # GRAB_GAIN_FALL_NM against op, but is gone within GRAB_GAIN_FALL_BLINKER_FRAMES of the start in any case. Only a cap
+  # that stood at the start is concerned; the gain is on no frame above the one with either switch off.
+  # Kill: GRAB_GAIN_TURN_HANDOVER = False (the cap is dropped in the first frame, as Phase 319 shipped).
+  GRAB_GAIN_TURN_HANDOVER       = True
   ACIGAIN_SHOVE_NM                = 700.0    # driver-torque domain
   ACIGAIN_SHOVE_RATE_DN           = 0.10     # gain quanta per frame (0.65 -> 0.08 in 6 frames)
   # The fast-descent floor must NOT engage on a resting hand: hands-off
