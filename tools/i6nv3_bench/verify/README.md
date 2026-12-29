@@ -24,6 +24,13 @@ suite.sh TREE OUT 3                                      # about 1 h
 Then `replay/README.md` (standard stretches, base outputs, about 6 min per arm) and `referee/README.md` (roads, fit, base run).
 The tools read the tree under test from an argument or `TREE`; they do not depend on the branch they are stored in.
 
+Two things that look like failures of a build and are not:
+
+- `test_phase198.py::test_kill_is_the_build_before` compares internal states to the last bit; its stored value comes from Python 3.11
+  (numpy 2.4). Python 3.12 sums floats differently in the last digit. The device runs 3.12: on 112,750 replayed frames request, bus angle,
+  gain and active bit are the same under both. Run the digest tests with 3.11, everything else with 3.12.
+- `test_model_ab.py` reads old commits: set `MODEL_AB_TREE` to a clone that has them (`git fetch --filter=blob:none --shallow-since=...`).
+
 ## Checks before a build is pushed
 
 1. `suite.sh`: nothing failed.
