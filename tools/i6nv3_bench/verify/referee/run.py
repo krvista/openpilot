@@ -64,7 +64,10 @@ class Tree:
       if not hit:
         raise SystemExit(f"no such switch: {name}")
       for m in hit:
-        setattr(m, name, ast.literal_eval(val))
+        old, new = getattr(m, name), ast.literal_eval(val)
+        if isinstance(old, bool) != isinstance(new, bool) or isinstance(old, tuple) != isinstance(new, tuple):
+          raise SystemExit(f"{name}: {new!r} does not fit the shipped {old!r}")
+        setattr(m, name, new)
 
 
 _W = {}
@@ -108,10 +111,14 @@ def main():
   ap.add_argument("tag"); ap.add_argument("--tree", default=os.environ.get("TREE", os.getcwd()))
   ap.add_argument("--set", default="quick", choices=("tun", "held", "all", "quick")); ap.add_argument("--roads", default="")
   ap.add_argument("--seed", type=int, default=0); ap.add_argument("--jobs", type=int, default=1)
-  ap.add_argument("--sw", nargs="*", default=[]); ap.add_argument("--recorded", action="store_true")
+  ap.add_argument("--sw", nargs="+", action="extend", default=[]); ap.add_argument("--recorded", action="store_true")
   for x in ("delay", "jump", "slow", "weak", "push", "weak-std", "weak-err"):
     ap.add_argument("--" + x, type=float, default=0.0)
   a = ap.parse_args()
+  names = [x.partition("=")[0] for x in a.sw]
+  if len(set(names)) != len(names) or any("=" not in x for x in a.sw):
+    raise SystemExit(f"switches must be NAME=VALUE, each once: {a.sw}")
+  print(f"{a.tag}: set {a.set}, seed {a.seed}, switches {sorted(a.sw) or 'none (as shipped)'}", flush=True)
   opt = dict(delay_ms=a.delay, jump=a.jump, slow=a.slow, weak=a.weak, push=a.push, weak_std=a.weak_std, weak_err=a.weak_err)
   out = os.path.join(C.WORK, "runs", a.tag)
   os.makedirs(out, exist_ok=True)
