@@ -50,13 +50,15 @@ def _run(rows, on, probe=None):
 def _pair(rows):
   """with the step and without: what holds on every drive is asserted here"""
   seen = set()
-  a, sa = _run(rows, True)
+  kept = []
+  a, sa = _run(rows, True, lambda s: kept.append(hasattr(s.cc, 'ggf_keep')))
   b, sb = _run(rows, False, lambda s: seen.update(k for k in vars(s.cc) if k.startswith('ggf_')))
   assert not seen                                                              # the kill leaves no attribute at all
   assert np.array_equal(a[:, :2], b[:, :2]) and np.array_equal(a[:, 3], b[:, 3])
   assert np.all(a[:, 2] <= b[:, 2] + 1e-9)                                     # so gain x |bus - wheel| is not above it either
   z = np.isnan(a[:, 4])
-  assert np.array_equal(a[z, 2], b[z, 2])
+  own = z & ~np.array(kept)                                                    # (Phase 330, later: a cap kept over a pause of op)
+  assert np.array_equal(a[own, 2], b[own, 2])
   turn = np.array([bool(x.get('blinker') or x.get('cc_blinker') or x.get('lc')) for x in rows])
   wait = np.convolve(turn, np.ones(P.GRAB_GAIN_FALL_BLINKER_FRAMES + 1))[:len(rows)] > 0
   for k in np.flatnonzero(wait & ~z):                                          # Phase 326: only a cap that stood at the start,
@@ -284,6 +286,7 @@ def test_the_clones_do_not_run_or_see_it():
   sh = cc._p145_clone('p138')
   assert not [k for k in vars(sh) if k.startswith('ggf_')] and cc._p145_same(sh)
   src = inspect.getsource(ccmod.CarController._grab_gain_fall)
+  src += inspect.getsource(ccmod.CarController._grab_gain_keep)                 # (Phase 330, later: a pause of op, test_phase330.py)
   assert set(re.findall(r"ggf_[a-z]+", src)) == ccmod._P319_GGF
 
 

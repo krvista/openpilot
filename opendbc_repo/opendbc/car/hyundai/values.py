@@ -541,6 +541,13 @@ class CarControllerParams:
   # that stood at the start is concerned; the gain is on no frame above the one with either switch off.
   # Kill: GRAB_GAIN_TURN_HANDOVER = False (the cap is dropped in the first frame, as Phase 319 shipped).
   GRAB_GAIN_TURN_HANDOVER       = True
+  # Phase 330 (report §266): A PAUSE OF OP DOES NOT END THE CAP OF PHASE 319 WHILE THE HAND GOES ON. A passive frame or one
+  # with gain 0 deleted it, and the gain climbed over the lost cap under the same hand (0.08 -> 0.00 -> 0.20 at 200-300 Nm,
+  # mostly below 45 km/h). Now it is held over the pause, by the let-go rule of the step, and applies when op is back.
+  # GRAB_GAIN_PAUSE_FRAMES: a longer pause ends it (recorded with the hand still on: 9 of 10 are 22 frames or shorter).
+  # Kill: GRAB_GAIN_PAUSE_KEEP = False (messages and controller state as before).
+  GRAB_GAIN_PAUSE_KEEP          = True
+  GRAB_GAIN_PAUSE_FRAMES        = 25
   ACIGAIN_SHOVE_NM                = 700.0    # driver-torque domain
   ACIGAIN_SHOVE_RATE_DN           = 0.10     # gain quanta per frame (0.65 -> 0.08 in 6 frames)
   # The fast-descent floor must NOT engage on a resting hand: hands-off

@@ -199,6 +199,15 @@ def before_phase325(monkeypatch):
 
 
 @pytest.fixture
+def before_phase330(monkeypatch):
+  """Phase 330 (values.py GRAB_GAIN_PAUSE_KEEP) held off for one test: a passive frame or one with gain 0 ends the cap of Phase
+  319. Asked for by digests of the message of an earlier build; no assertion of a test that asks for it is changed. The new
+  frames are pinned in test_phase330.py."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "GRAB_GAIN_PAUSE_KEEP", False)
+
+
+@pytest.fixture
 def before_phase323(monkeypatch):
   """Phase 323 held off for one test: the model's action reaches the control step as the model gave it (controlsd
   PLAN_SMOOTH). Asked for by digests of earlier builds and by frame-exact scenes of earlier phases on synthetic model

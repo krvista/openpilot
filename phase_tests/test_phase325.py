@@ -111,6 +111,7 @@ def test_shipped_values():
   assert P.RAW_PRESS_NM == 180.0 and P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_NM == 120.0
 
 
+@pytest.mark.usefixtures("before_phase330")   # (Phase 330, later: the digest is of the message before it; as shipped in test_phase330.py)
 def test_the_kill_is_the_build_before():
   assert _digest() == HEAD_DIGEST
 

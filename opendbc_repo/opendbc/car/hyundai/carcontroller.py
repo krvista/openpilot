@@ -240,7 +240,8 @@ _P263_HLG = frozenset(('hlg_c', 'hlg_b_c', 'hlg_cap', 'hlg_tq', 'hlg_open', 'hlg
 # the message: nothing reads it, a clone never runs it). Not in __init__: the attributes exist only while there is a torque
 # run, a cap or a blinker within its wait, so with the kill none does.
 _P319_GGF = frozenset(('ggf_side', 'ggf_run', 'ggf_last', 'ggf_blink', 'ggf_cap', 'ggf_hand', 'ggf_floor', 'ggf_wait', 'ggf_low', 'ggf_ret',
-                       'ggf_turn'))
+                       'ggf_turn', 'ggf_keep', 'ggf_kside', 'ggf_idle', 'ggf_klow', 'ggf_kwait', 'ggf_kret'))   # (the last six: Phase 330)
+_P330_KEEP = frozenset(('ggf_keep', 'ggf_kside', 'ggf_idle', 'ggf_klow', 'ggf_kwait', 'ggf_kret'))   # (_grab_gain_keep's part of it)
 # Phase 201: the held lead of the avoidance add (values.py POST_STEP_BEYOND_RISE_FRAMES). Not set in __init__: the
 # attributes exist only once the step has run with POST_STEP_BEYOND_LIMIT on (the kill writes nothing); a clone never runs it.
 _P201_LA = frozenset(('la_ahead', 'la_ahead_run'))
@@ -3826,7 +3827,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       del self.hlg_c, self.hlg_b_c, self.hlg_cap, self.hlg_tq, self.hlg_open, self.hlg_run
     return gain, (bus_tx if n_c == b_c else n_c / 10.0)
 
-  def _grab_gain_fall(self, gain_tx, bus_tx: float, active: bool, yld, tq: float, wheel: float, s2, blink: bool, grip: bool, lamp: int = 0):
+  def _grab_gain_fall(self, gain_tx, bus_tx: float, active: bool, yld, tq: float, wheel: float, s2, blink: bool, grip: bool, lamp: int = 0,
+                      lat: bool = False):
     """Phase 319 (values.py GRAB_GAIN_FALL): the message gain goes down to the yield target at once when the driver takes the
     wheel against op, without waiting for the EPS flag - the last step on the message, on the gain only. gain_tx IS the
     message of the build with the switch off; everything above ran as with it off and none of it reads this step's state.
@@ -3856,6 +3858,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     is what starts op's lane change (desire_helper.py), and against a weaker op it is a lighter one. Otherwise, and for good
     from the first such frame, it climbs by the let-go law above. So it is gone before this step can start again, and from
     there on the message is that build's. A frame of the press floor keeps that step's gain.
+    A passive frame or one with gain 0 ends the cap here; while the hand goes on it is kept beside this law (lat: lateral
+    control is on; Phase 330, _grab_gain_keep, on the result of every frame).
     The Phase 145 clones do not run it."""
     P, d = CarControllerParams, self.__dict__
     wait = int(P.GRAB_GAIN_FALL_BLINKER_FRAMES) if blink else d.get('ggf_blink', 0) - 1
@@ -3867,7 +3871,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     against = active and s2 is not None and tq * (bus_tx - wheel) < 0.0 and tq * (bus_tx - s2) < 0.0   # (False on a non-finite value)
     if wait >= 0 or not active or gain_tx is None or not gain_tx > 0.0:
       cap, ret, left, g = d.get('ggf_cap'), d.get('ggf_ret'), d.get('ggf_turn', int(P.GRAB_GAIN_FALL_BLINKER_FRAMES)), gain_tx
-      if not P.GRAB_GAIN_TURN_HANDOVER or not active or gain_tx is None or not gain_tx > 0.0:
+      dead = not active or gain_tx is None or not gain_tx > 0.0
+      gone = (cap, d['ggf_hand']) if dead and cap is not None and ret is None else None      # (Phase 330)
+      if not P.GRAB_GAIN_TURN_HANDOVER or dead:
         cap = None
       if cap is not None:                                # Phase 326: the cap that stood when the blinker started
         cap, up = max(cap, d.get('ggf_last', cap)), P.ACIGAIN_RATE_UP_CAP_V[0]
@@ -3882,9 +3888,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
             g = min(g, math.floor(cap / 0.004 + 1e-6) * 0.004)
         else:
           cap = None
-      for k in _P319_GGF - ({'ggf_blink'} if cap is None else {'ggf_blink', 'ggf_cap', 'ggf_hand', 'ggf_ret', 'ggf_turn'}):
+      for k in _P319_GGF - ({'ggf_blink'} if cap is None else {'ggf_blink', 'ggf_cap', 'ggf_hand', 'ggf_ret', 'ggf_turn'}) - _P330_KEEP:
         d.pop(k, None)
-      return g
+      return self._grab_gain_keep(g, gone, dead, lat, wait >= 0, tq, against, grip, floor_on)
     tqa, cap, last = abs(tq), d.get('ggf_cap'), d.get('ggf_last', gain_tx)
     # the torque run on one side: + / - the frames in a row at GRAB_GAIN_FALL_SIDE_NM or more
     side = d.get('ggf_side', 0)
@@ -3953,6 +3959,59 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       d['ggf_last'] = g
     else:
       d.pop('ggf_last', None)
+    return self._grab_gain_keep(g, None, False, lat, False, tq, against, grip, floor_on)
+
+  def _grab_gain_keep(self, g, gone, dead: bool, lat: bool, turn: bool, tq: float, against: bool, grip: bool, floor_on: bool):
+    """Phase 330 (values.py GRAB_GAIN_PAUSE_KEEP): a cap of Phase 319 is not lost by a pause of op (a passive frame, or one
+    with gain 0) under a hand that goes on. g is that step's result, whose own state never sees this one; the result is
+    min(g, kept cap), so no frame is above the build with the switch off.
+
+    gone: the cap (and the side of its hand) the step has just ended on such a frame, None else; one that was already on its
+    way back is not kept. dead: this is such a frame. On it the cap is only held, for GRAB_GAIN_PAUSE_FRAMES in a row at most.
+    The hand is read from the torque on its side, as in the step; op's side counts only on a frame with a gain, because the
+    bus angle of a pause lies at the wheel. The let-go is the step's: HOLD_CLIMB_RELEASE_HARD_NM once or
+    HOLD_CLIMB_RELEASE_FRAMES frames, no climb while the Phase 148 freeze holds. In a pause it ends the cap, after it the
+    gain is g again within HOLD_CLIMB_RETURN_FRAMES. An eased hand gets g back by the 37a rise cap after
+    GRAB_GAIN_FALL_WAIT_FRAMES. Lateral control off ends the cap. A blinker / lane-change frame ends it in a pause and right
+    after one; a cap that is on the message then climbs back at once by the let-go law (as Phase 326, without its wait). A
+    frame of the press floor keeps that step's gain."""
+    P, d = CarControllerParams, self.__dict__
+    cap, side, idle, ret = d.get('ggf_keep'), d.get('ggf_kside', 0.0), d.get('ggf_idle', 0), d.get('ggf_kret')
+    low, wait = d.get('ggf_klow', 0), d.get('ggf_kwait', int(P.GRAB_GAIN_FALL_WAIT_FRAMES))
+    if gone is not None and P.GRAB_GAIN_PAUSE_KEEP:
+      if cap is None or ret is not None or side != gone[1]:
+        (cap, side), ret, low, wait = gone, None, 0, int(P.GRAB_GAIN_FALL_WAIT_FRAMES)
+      else:
+        cap = min(cap, gone[0])
+    if cap is None:
+      return g
+    h = tq * side
+    held = self.hcf_on and tq * self.hcf_sgn >= P.HOLD_CLIMB_RELEASE_NM
+    low = 0 if h >= P.HOLD_CLIMB_RELEASE_NM and (dead or against or grip or held) else low + 1
+    let_go = not h >= P.HOLD_CLIMB_RELEASE_HARD_NM or low >= P.HOLD_CLIMB_RELEASE_FRAMES     # (a torque that is no number too)
+    if not lat or (dead and (turn or let_go or ret is not None or idle >= P.GRAB_GAIN_PAUSE_FRAMES)) or (turn and idle):
+      cap = None
+    else:
+      push = grip or (h >= P.GRAB_GAIN_FALL_NM and (dead or against))
+      idle = idle + 1 if dead else 0
+      if not dead:
+        if ret is None and (let_go or turn):
+          ret = 0
+        if ret is not None and (turn or not held):
+          cap += max(P.ACIGAIN_RATE_UP_CAP_V[0], (g - cap) / max(1, P.HOLD_CLIMB_RETURN_FRAMES - 2 - ret))
+          ret += 1
+        elif ret is None and not push and wait == 0:
+          cap += P.ACIGAIN_RATE_UP_CAP_V[0]
+        if cap >= g and (ret is not None or (not push and wait == 0)):
+          cap = None
+        elif not floor_on:
+          g = min(g, math.floor(cap / 0.004 + 1e-6) * 0.004)
+      wait = int(P.GRAB_GAIN_FALL_WAIT_FRAMES) if push else max(wait - 1, 0)
+    for k, x in (('ggf_keep', cap), ('ggf_kside', side), ('ggf_idle', idle or None), ('ggf_klow', low or None), ('ggf_kwait', wait), ('ggf_kret', ret)):
+      if cap is None or x is None:
+        d.pop(k, None)
+      else:
+        d[k] = x
     return g
 
   def _press_floor_window(self, v_ego: float):
@@ -6595,7 +6654,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if CarControllerParams.GRAB_GAIN_FALL:
         gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,
                                        _turn_any, fr_grip,
-                                       int(bool(CS.out.leftBlinker or CC.leftBlinker)) - int(bool(CS.out.rightBlinker or CC.rightBlinker)))
+                                       int(bool(CS.out.leftBlinker or CC.leftBlinker)) - int(bool(CS.out.rightBlinker or CC.rightBlinker)),
+                                       bool(CC.latActive))
     # Phase 327 (values.py OUTPUT_CHECK): after the last step, the last look at the two values of an active frame before
     # the log lines below and the packer read them. A value the message cannot carry (not a number, an angle beyond the
     # limit, a gain outside 0..1) sends this frame passive at the wheel angle with gain 0; the device shows the request

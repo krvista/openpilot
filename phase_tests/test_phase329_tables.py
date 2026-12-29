@@ -313,7 +313,7 @@ def test_the_blinker_source_sets_are_the_table():
     "op_lc_toward_bsm = op_lc_active and ((bool(CC.leftBlinker) and self.blind_left_hold > 0)",
     "or (bool(CC.rightBlinker) and self.blind_right_hold > 0))",
     "_bl = (blinker_on or bool(CC.leftBlinker) or bool(CC.rightBlinker)",
-    "int(bool(CS.out.leftBlinker or CC.leftBlinker)) - int(bool(CS.out.rightBlinker or CC.rightBlinker)))",
+    "int(bool(CS.out.leftBlinker or CC.leftBlinker)) - int(bool(CS.out.rightBlinker or CC.rightBlinker)),",
     # (the two packers that put op's blinker into other messages: not readers of a manoeuvre)
     "can_sends.extend(hyundaicanfd.create_ccnc(self.packer, self.CAN, self.CP.openpilotLongitudinalControl, CC.enabled, CC.hudControl, CC.leftBlinker,",
     "CC.rightBlinker, CS.msg_161, CS.msg_162, CS.msg_1b5, CS.is_metric, CS.out, CS.main_cruise_enabled,",
