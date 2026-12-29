@@ -474,7 +474,8 @@ def test_relay_telemetry_of_a_shift_does_not_keep_a_clone_alive():
   """the Phase 145 clone does not know the two shifts, so its relay telemetry can differ from the controller's for as long
   as one is on the bus: left out of the comparison then, compared as before without a shift"""
   s = inspect.getsource(ccmod.CarController._p145_same)
-  assert "if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c or getattr(self, 'lgh_c', None) is not None):" in s
+  assert "if k in ('gw_relay', 'gw_flags') and any(" in s and "for n, how in _SHIFTS_CLONE):" in s
+  assert ccmod._SHIFTS_CLONE == (("la_q", "moves"), ("pto_c", "moves"), ("lgh_c", "runs"))
 
 
 def test_flags_name_the_two_shifts():

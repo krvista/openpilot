@@ -778,6 +778,28 @@ def process_hud_alert(enabled, fingerprint, hud_control):
   return sys_warning, sys_state, left_lane_warning, right_lane_warning
 
 
+# The steps that shift the bus angle after the wire, by the register that holds the shift (0.1 deg). A new step gets one line
+# here; the three lists below are made from it. Columns:
+#   sum:   in mdps_zero_bus_deg (the log and the lag learner). hlg_c is not: the report's Phase 263 section has the reason.
+#   relay: taken off the gateway's request in _gw_relayed, in the first or the second subtraction (None: not read there).
+#   clone: what lets the relay bit differ in the clone comparison: 'moves' = the shift is not 0, 'runs' = the register
+#          exists, None = nothing.
+# The press floor's lean has no register of its own (pf_last_c - pf_base_c) and is in none of the three.
+_BUS_SHIFTS = (
+  # register    sum    relay  clone
+  ('mzc_bus_c', True,  1,     None),      # Phase 155 (in the sum only while the step is on)
+  ('cc_q',      True,  1,     None),      # Phase 162
+  ('la_q',      True,  1,     'moves'),   # Phase 183
+  ('pto_c',     True,  1,     'moves'),   # Phase 182
+  ('af_c',      True,  2,     None),      # Phase 221 (this one and the next two: no attribute while there is none)
+  ('hlg_c',     False, 2,     None),      # Phase 263
+  ('lgh_c',     True,  2,     'runs'),    # Phase 325
+)
+_SHIFTS_SUM = tuple(n for n, in_sum, _, _ in _BUS_SHIFTS if in_sum)
+_SHIFTS_RELAY = tuple(tuple(n for n, _, part, _ in _BUS_SHIFTS if part == p) for p in (1, 2))
+_SHIFTS_CLONE = tuple((n, how) for n, _, _, how in _BUS_SHIFTS if how is not None)
+
+
 class CarController(CarControllerBase, EsccCarController, LeadDataCarController, LongitudinalController, MadsCarController,
                     IntelligentCruiseButtonManagementInterface):
   # Phase 327 (values.py OUTPUT_CHECK): active frames the output check sent passive this ignition. On the class: no
@@ -2294,8 +2316,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     avoidance add (la_q). Phase 182: and the pre-turn removal (pto_c); both 0 with their kills. Phase 221: and the part of
     the avoidance add taken off again (af_c; no attribute while there is none). Phase 325: and the shift of the let-go
     window's first stage (lgh_c; no attribute while it does not run)."""
-    return ((self.mzc_bus_c if self.mdps_zero_comp_on() else 0) + self.cc_q + self.la_q + self.pto_c + getattr(self, 'af_c', 0)
-            + getattr(self, 'lgh_c', 0)) / 10.0
+    return sum(getattr(self, n, 0) for n in _SHIFTS_SUM if n != 'mzc_bus_c' or self.mdps_zero_comp_on()) / 10.0
 
   def _mdps_zero_comp(self, CS, gain_tx, wire_tx: float, wheel: float, s2, gov_can, grip: bool, tqa: float,
                       active: bool):
@@ -3038,14 +3059,15 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if not (getattr(CS, 'gw_req_valid', False) and int(getattr(CS, 'gw_req_lvl2', 0)) == 2 and self.gw_tx_hist):
       return False
     req = float(getattr(CS, 'gw_req_angle', 0.0))
-    if self.mzc_bus_c or self.cc_q or self.la_q or self.pto_c:
+    first, second = ([getattr(self, n, 0) for n in names] for names in _SHIFTS_RELAY)
+    if any(first):
       # Phase 155: the gateway relays the bus angle; the histories are internal (Phase 162: both shifts on the bus; the
       # relayed request is a few frames old while cc_q is this frame's - 0.1 deg against a 0.5 deg tolerance. The result
       # is the GW_RELAY telemetry bit only, and a replay of a log recorded without the step differs in that bit.
       # Phase 183 / 182: the avoidance add and the pre-turn removal as well, la_q / pto_c of the last frame.)
-      req -= (self.mzc_bus_c + self.cc_q + self.la_q + self.pto_c) / 10.0
+      req -= sum(first) / 10.0
     _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
-    req -= (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0) + getattr(self, 'lgh_c', 0)) / 10.0   # Phases 221, 263, 325; Phase 265: once, not per history entry (same order of operations)
+    req -= sum(second) / 10.0   # Phases 221, 263, 325; Phase 265: once, not per history entry (same order of operations)
     # The old min() was NaN if the first difference was NaN, and ignored later NaNs.
     if math.isnan(req - self.gw_tx_hist[0]):
       return False
@@ -3423,7 +3445,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P205_LOG:   # Phase 205: telemetry only (a clone never writes it)
         continue
-      if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c or getattr(self, 'lgh_c', None) is not None):
+      if k in ('gw_relay', 'gw_flags') and any(getattr(self, n, None) is not None if how == 'runs' else getattr(self, n, 0)
+                                               for n, how in _SHIFTS_CLONE):
         continue           # Phase 182 / 183 / 325: the relay telemetry of a bus angle with a shift the clone does not know
       w = sh.get(k)
       if isinstance(v, float):
@@ -4971,11 +4994,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_gps_sig = False
     # Phase 45: marked-road release (see PARKING_RELEASE_*)
     lane_p = float(getattr(self._cc_sp, 'laneLineProbMin', 0.0) or 0.0)
+    # the wheel near straight and near the request (this release, Phases 103 and 116)
+    _wheel_on_req = (math.isfinite(CS.out.steeringAngleDeg) and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
+                     and math.isfinite(op_curv_raw) and abs(op_curv_raw - steer_angle_safe) < PARKING_RELEASE_CMD_GAP_DEG)
     if (self.parking_mode_active and PARKING_RELEASE_FRAMES > 0 and math.isfinite(lane_p)
         and lane_p >= (CarControllerParams.PARKING_V2_LANE_PROB if park_v2 else PARKING_RELEASE_LANE_PROB)
         and v_ego_safe >= PARKING_RELEASE_MIN_MS
-        and math.isfinite(CS.out.steeringAngleDeg) and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
-        and math.isfinite(op_curv_raw) and abs(op_curv_raw - steer_angle_safe) < PARKING_RELEASE_CMD_GAP_DEG):
+        and _wheel_on_req):
       self.parking_road_frames += 1
     else:
       self.parking_road_frames = 0
@@ -4984,8 +5009,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if (self.parking_mode_active and self.parking_engaged and math.isfinite(lane_p)
         and lane_p >= CarControllerParams.PARKING_V2_ENGAGED_LANE_PROB
         and CarControllerParams.PARKING_V2_ENGAGED_MIN_MS <= v_ego_safe <= CarControllerParams.PARKING_V2_EXIT_MS
-        and math.isfinite(CS.out.steeringAngleDeg) and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
-        and math.isfinite(op_curv_raw) and abs(op_curv_raw - steer_angle_safe) < PARKING_RELEASE_CMD_GAP_DEG):
+        and _wheel_on_req):
       self.parking_engaged_frames += 1
     else:
       self.parking_engaged_frames = 0
@@ -5000,8 +5024,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.parking_quiet_frames = min(self.parking_quiet_frames + 1, 10**9)
     if (park_v2 and stale_n > 0 and self.parking_mode_active and self.parking_road_armed
         and v_ego_safe >= CarControllerParams.PARKING_V2_STALE_MIN_MS
-        and math.isfinite(CS.out.steeringAngleDeg) and abs(steer_angle_safe) < PARKING_RELEASE_WHEEL_DEG
-        and math.isfinite(op_curv_raw) and abs(op_curv_raw - steer_angle_safe) < PARKING_RELEASE_CMD_GAP_DEG):
+        and _wheel_on_req):
       self.parking_stale_frames += 1
     else:
       self.parking_stale_frames = 0
@@ -5561,6 +5584,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     grip_start_dry = None
     sf = 0   # Phase 46 telemetry (SF_*)
     self.hod_touch_exempt = False   # Phase 51: only the block below may set it (no stale flag without a cam msg)
+    _k_req = math.tan(math.radians(op_curv_safe / max(self.CP.steerRatio, 1.0))) / max(self.CP.wheelbase, 1.0)   # the request as a curvature
     if ccnc_lka_alt and lkas_alt_cam_msg is not None:
       steering_error = self.apply_angle_last - steer_angle_safe
       # Phase 9: yield-by-authority reshapes the ACIGain torque curve to drop
@@ -5609,9 +5633,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       ay_hand, ay_st0 = False, None
       if CarControllerParams.ACCEL_YIELD_CURVE_KEEP:
         _P = CarControllerParams
-        _k = math.tan(math.radians(op_curv_safe / max(self.CP.steerRatio, 1.0))) / max(self.CP.wheelbase, 1.0)
-        _curve = (v_kph_aci >= _P.ACCEL_YIELD_CURVE_MIN_KPH and abs(_k) >= _P.ACCEL_YIELD_CURVE_K
-                  and v_ego_safe * v_ego_safe * abs(_k) >= _P.ACCEL_YIELD_CURVE_ALAT)
+        _curve = (v_kph_aci >= _P.ACCEL_YIELD_CURVE_MIN_KPH and abs(_k_req) >= _P.ACCEL_YIELD_CURVE_K
+                  and v_ego_safe * v_ego_safe * abs(_k_req) >= _P.ACCEL_YIELD_CURVE_ALAT)
         self.ay_curve_hold = _P.ACCEL_YIELD_CURVE_HOLD_FRAMES if _curve else max(self.ay_curve_hold - 1, 0)
         _bl = (blinker_on or bool(CC.leftBlinker) or bool(CC.rightBlinker)
                or bool(getattr(self._cc_sp, 'lateralLaneChangeActive', False)))
@@ -5689,8 +5712,21 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                and not real_grip and not bool(CS.out.steeringPressed)
                                and driver_tq < CarControllerParams.HOD_TOUCH_MAX_NM)
       driver_tq_yield = 0.0 if self.hod_touch_exempt else driver_tq
-      # Phase 107c: corner-ahead firm-up, hands-off only (values.py ANT_FIRM_*)
+      # Phase 29: the recovery/boost tapers apply only with grip evidence
+      # (see compute_torque_reduction_gain) — hands-off drift recovery in
+      # deficit curves keeps the legacy fast path. Evidence = a recent
+      # pressed-anchor episode OR the armed episode memory: the arm term
+      # covers the sub-anchor 150-300 Nm release class (sweep: 70°/s
+      # delivery at 90 km/h with the anchor-only gate). The arm is NOT a
+      # touch guarantee — review-measured, of hands-off arm>=30 frames
+      # 49.2% follow a press within 3 s, 31.4% had none for 10+ s, the
+      # rest is the F2 identifiability limit (a sustained sub-350 hold
+      # and an under-compensated hands-off curve are indistinguishable in
+      # torque) — accepted deliberately: the collateral is a sub-second
+      # recovery lag on climbing gain only, vs a 70°/s wheel delivery.
+      # Phase 33: tapered recovery whenever the pending swing points at an occupied adjacent lane
       _post_grip = (self.anchor_recent_frames > 0 or self.reanchor_arm >= CarControllerParams.REANCHOR_ARM_FRAMES or blind_caution)
+      # Phase 107c: corner-ahead firm-up, hands-off only (values.py ANT_FIRM_*)
       _hand = (real_grip or bool(CS.out.steeringPressed) or driver_tq >= grip_start_eff
                or abs(steer_torque_safe) >= CarControllerParams.ANT_FIRM_RAW_NM)
       self.ant_quiet = 0 if _hand else min(self.ant_quiet + 1, 10**6)
@@ -5724,23 +5760,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         suppress_error_boost=(real_grip or blind_caution or
                               self.anchor_recent_frames > (CarControllerParams.REANCHOR_RECENT_FRAMES -
                                                            CarControllerParams.BOOST_HOLDOFF_FRAMES)),
-        # Phase 29: the recovery/boost tapers apply only with grip evidence
-        # (see compute_torque_reduction_gain) — hands-off drift recovery in
-        # deficit curves keeps the legacy fast path. Evidence = a recent
-        # pressed-anchor episode OR the armed episode memory: the arm term
-        # covers the sub-anchor 150-300 Nm release class (sweep: 70°/s
-        # delivery at 90 km/h with the anchor-only gate). The arm is NOT a
-        # touch guarantee — review-measured, of hands-off arm>=30 frames
-        # 49.2% follow a press within 3 s, 31.4% had none for 10+ s, the
-        # rest is the F2 identifiability limit (a sustained sub-350 hold
-        # and an under-compensated hands-off curve are indistinguishable in
-        # torque) — accepted deliberately: the collateral is a sub-second
-        # recovery lag on climbing gain only, vs a 70°/s wheel delivery.
-        post_grip=(self.anchor_recent_frames > 0
-                   or self.reanchor_arm >= CarControllerParams.REANCHOR_ARM_FRAMES
-                   # Phase 33: tapered recovery whenever the pending swing
-                   # points at an occupied adjacent lane
-                   or blind_caution),
+        post_grip=_post_grip,
       )
       _ggf_yield = (driver_tq, v_kph_aci, steering_error, gain_kw)
       # Phase 35a: fast descent only on grip evidence (see values.py GATE_NM)
@@ -5780,10 +5800,11 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           (self.aci_gain_last + gain_kw['rate_up_cap']) / 0.004 + 1e-6) * 0.004))
       # Phase 75e: nobody receives this gain (factory LFA active / a run of rejected frames / lateral not granted):
       # keep the internal ramp at 0 as the wheel-outrun path does, so it restarts under the rate cap when relayed
-      if (solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
-          and (lfa_state == 2 or self.lat_ungranted
-               or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
-               or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool)))):  # Phase 138 (audit cc2-2)
+      _unheard = bool(solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
+                      and (lfa_state == 2 or self.lat_ungranted
+                           or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
+                           or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool))))  # Phase 138 (audit cc2-2)
+      if _unheard:
         effective_aci_gain = 0.0
         self.aci_gain_ref = 0.0
       _add = float(getattr(self._cc_sp, 'cornerAheadAddDeg', 0.0) or 0.0) if CarControllerParams.ANT_GAIN_SHADOW else 0.0
@@ -5811,10 +5832,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                              steering_error - self.ant_add_deg, rate_dn_floor=rate_dn_floor, **kw0)
         if press_fast and not bool(CS.out.steeringPressed) and not self.press_raw_early and sh < self.ant_sh_ref:
           sh = min(self.ant_sh_ref, max(sh, math.floor((self.ant_sh_last + gain_kw['rate_up_cap']) / 0.004 + 1e-6) * 0.004))
-        if (solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
-            and (lfa_state == 2 or self.lat_ungranted
-                 or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
-                 or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool)))):  # Phase 138 (audit cc2-2)
+        if _unheard:
           sh = 0.0
           self.ant_sh_ref = 0.0
         self.ant_sh_last = sh
@@ -5834,14 +5852,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           self.ay_sh = None
         else:
           _st = ay_st0 if self.ay_sh is None else tuple(max(a, b) for a, b in zip(self.ay_sh, ay_st0, strict=True))
-          _hold0 = bool(solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
-                        and (lfa_state == 2 or self.lat_ungranted
-                             or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
-                             or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool))))
           _st = _aci_gain_path_step(_st, dict(gain_kw, ceiling_scale=(1.0 if self.ay_keep else accel_yield)),
                                     driver_tq_yield, v_kph_aci, effective_lat_active, steering_error, rate_dn_floor_pre,
                                     rate_dn_floor, press_fast, not bool(CS.out.steeringPressed) and not self.press_raw_early,
-                                    _hold0, ant_active, self.ant_firm, self.ant_add_deg)
+                                    _unheard, ant_active, self.ant_firm, self.ant_add_deg)
           _now = (self.aci_gain_last, self.aci_gain_ref, self.ant_sh_last, self.ant_sh_ref)
           self.ay_sh = None if (not self.ay_keep and _st == _now) else _st
       if fr_clean and (self.fr_on or self.fr_episode or getattr(self, 'fr_free', None) is not None):   # (Phase 220: the last)
@@ -5853,10 +5867,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         mh_target = fr_ceiling if fr_ceiling is not None else compute_torque_reduction_gain(
           driver_tq_yield, v_kph_aci, effective_lat_active, 2.0, steering_error, rate_dn_floor=2.0, **dict(gain_kw, firm=0.0))
         mh_req = fr_target
-        mh_hold0 = bool(solo and CarControllerParams.ACI_HOLD_ZERO_UNRELAYED
-                        and (lfa_state == 2 or self.lat_ungranted
-                             or 0 < CarControllerParams.ACI_HOLD_ZERO_REJECT_FRAMES <= self.tx_rej_run
-                             or (CarControllerParams.FAULT_PASSIVE_ANCHOR and (cam_stale_tripped or fault_lfa_bool))))  # Phase 138 (audit cc2-2)
+        mh_hold0 = _unheard
       fast_floor = real_grip or (CarControllerParams.GRIP_FLOOR_EPS_PRESSED and bool(CS.out.steeringPressed))
       for on, bit in ((real_grip, SF_DRIVER_PRESSED), (fast_floor, SF_FAST_FLOOR),
                       (not fast_floor and driver_tq_yield >= CarControllerParams.ACIGAIN_GRIP_RATE_DN_GATE_NM, SF_TQ_ARM_FLOOR),
@@ -5865,8 +5876,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                       (anchored_recovery, SF_ANCHORED_RECOVERY),
                       (real_grip or blind_caution or self.anchor_recent_frames > (CarControllerParams.REANCHOR_RECENT_FRAMES -
                                                                                 CarControllerParams.BOOST_HOLDOFF_FRAMES), SF_BOOST_SUPPRESSED),
-                      (self.anchor_recent_frames > 0 or self.reanchor_arm >= CarControllerParams.REANCHOR_ARM_FRAMES or blind_caution,
-                       SF_POST_GRIP)):
+                      (_post_grip, SF_POST_GRIP)):
         if on:
           sf |= bit
 
@@ -6336,9 +6346,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.mh_on = self.mh_armed = False
     self.mh_gain_last = gain_tx if (gain_tx is not None and wire_active) else 0.0
     # Phase 111 / 112: the early-yield and lane-change-hold caps (values.py), on the message gain only
-    _k_req = math.tan(math.radians(op_curv_safe / max(self.CP.steerRatio, 1.0))) / max(self.CP.wheelbase, 1.0)
     gain_tx = self._gain_caps(CS, bool(CC.latActive), gain_tx, bool(ccnc_lka_alt and wire_active and effective_lat_active),
                               steer_torque_safe, v_ego_safe * CV.MS_TO_KPH, blinker_on, _k_req)
+    _turn_any = bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active)   # (lc_on: as the caps above left it this frame)
     # Phase 121 aftermath (values.py ANGLE_PASSIVE_EARLY_AFTER_FRAMES): after an early end of the angle-passive latch the
     # controller state (gain ramp, Phase 104 lead, wire) is ahead of HEAD's, which only left the latch at the 50-frame
     # exit. From the early end until ANGLE_PASSIVE_EARLY_AFTER_FRAMES after the latch has ended, a hand frame (EPS flag,
@@ -6552,8 +6562,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         CS, bool(CC.latActive), gain_tx, bus_tx, bool(wire_active and not self.txl_passive and lkas_alt_cam_msg is not None),
         bool(ccnc_lka_alt and (effective_lat_active or _pf_latch) and lkas_alt_cam_msg is not None and not self.txl_passive
              and self.lgl_yield is None),   # (Phase 264: the floor would hold the wheel out while it unwinds by itself)
-        bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
-        fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa,
+        _turn_any, fr_grip, bool(_hand_strict or self.fr_falling), _hand_any, _tqa,
         op_curv_safe if self.lgl_aim is None else self.lgl_aim, steer_angle_safe, _mz_s2,   # (Phase 264: the led bus angle)
         self._press_floor_window(v_ego_safe) if (_pf_latch and _gov_can is None) else _gov_can,
         meas_angle_for_panda, v_ego_safe * CV.MS_TO_KPH, wire_active)
@@ -6572,22 +6581,20 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       if CarControllerParams.HAND_LANE_GAP_ON_WIRE or CarControllerParams.HAND_LANE_GAP_RELIEF:
         gain_tx, bus_tx = self._hand_lane_gap_wire(
           CS, gain_tx, bus_tx, tx_angle, _hlg_wire, _press_fade, steer_torque_safe, steer_angle_safe, _mz_s2, _gov_can, fr_grip,
-          bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
-          bool(_pf_latch or getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
+          _turn_any, bool(_pf_latch or getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
       # Phase 325 (values.py LETGO_HOLD_*): the first stage of Phase 264's let-go window, on the finished message - after a
       # let-go in a bend the gain first, the bus angle near the wheel. With the window's own state, speed and blinker age.
       if CarControllerParams.LETGO_HOLD_FIRST and CarControllerParams.LETGO_LIFT:
         gain_tx, bus_tx = self._letgo_hold_first(
           CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, self._press_floor_window(v_ego_safe) if (_pf_latch and _gov_can is None) else _gov_can,
-          _hand_any, bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active)
-          or bool(_pf_latch or self.rain_active or self.lgl_bl_age <= CarControllerParams.LETGO_LIFT_BLINKER_FRAMES), _ap_kph, _af_act)
+          _hand_any, _turn_any or bool(_pf_latch or self.rain_active or self.lgl_bl_age <= CarControllerParams.LETGO_LIFT_BLINKER_FRAMES), _ap_kph, _af_act)
       # Phase 319 (values.py GRAB_GAIN_FALL): the last step on the message, on the gain only - a driver who takes the wheel
       # against op meets the yield target within a few frames instead of the slow fall before the EPS flag. Never above the
       # message it gets; a blinker / lane-change frame carries that message, but for the hand-over of a cap that stood when
       # it started (Phase 326). Nothing above reads its state.
       if CarControllerParams.GRAB_GAIN_FALL:
         gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,
-                                       bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active), fr_grip,
+                                       _turn_any, fr_grip,
                                        int(bool(CS.out.leftBlinker or CC.leftBlinker)) - int(bool(CS.out.rightBlinker or CC.rightBlinker)))
     # Phase 327 (values.py OUTPUT_CHECK): after the last step, the last look at the two values of an active frame before
     # the log lines below and the packer read them. A value the message cannot carry (not a number, an angle beyond the

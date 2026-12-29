@@ -510,7 +510,7 @@ def test_relay_check_and_bus_shift_telemetry_include_the_add(sw):
   on, s = _run(True, 300, _steady())
   assert s.cc.la_q == 12 and s.cc.mdps_zero_bus_deg() == pytest.approx((s.cc.mzc_bus_c + s.cc.cc_q + 12) / 10.0)
   src = inspect.getsource(ccmod.CarController._gw_relayed)
-  assert "req -= (self.mzc_bus_c + self.cc_q + self.la_q + self.pto_c) / 10.0" in src
+  assert "la_q" in ccmod._SHIFTS_RELAY[0] and "req -= sum(first) / 10.0" in src   # (from the one table of bus shifts)
 
 
 def test_post_step_order_and_clone():

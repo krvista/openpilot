@@ -1290,6 +1290,41 @@ def _lcb_hand_update(self, hand: bool) -> None:
 
 
 
+def _lane_share_reset(self, kind, x=1.0):
+  """The states of the lane share at "hold" (a non-finite model action: the published fields follow the ramp x, and
+  are 0 toward an occupied side), "off" (lateral off) and "fault" (a non-finite lane filter: the withheld share's
+  low-pass; x = the one-side weight). Lateral off leaves the side counters, the frozen usual spot and the inner
+  share's side alone; the hold keeps every state behind the published fields."""
+  if kind == "hold":
+    self._lc_wh_deg = float(getattr(self, '_lc_wh_deg', 0.0)) * x
+    self._lc_wh_part = float(getattr(self, '_lc_wh_part', 0.0)) * x   # Phase 198: its parts as well (log only)
+    self._lc_wh_inner = float(getattr(self, '_lc_wh_inner', 0.0)) * x
+    if LANE_WEAK_SHARE:   # Phase 210 (log only)
+      self._lc_wh_weak = float(getattr(self, '_lc_wh_weak', 0.0)) * x
+    self._lc_wh_why = LIS_UNUSABLE if LANE_INNER_SHARE else 0   # (no model to read: the last frame's reasons are not this one's)
+    # Phase 198: nor is the held share published toward a blind spot that is occupied or was within the hold
+    if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0 and self._lane_bsm_weight(self._lc_wh_deg) < 1.0:
+      self._lc_wh_deg = self._lc_wh_part = self._lc_wh_inner = 0.0
+      if LANE_WEAK_SHARE:
+        self._lc_wh_weak = 0.0
+  elif kind == "off":
+    self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
+    self._lc_wh_part = self._lc_wh_inner = 0.0; self._lc_wh_why = 0   # Phase 198 (log only)
+    if LANE_AVOID_WITHHELD_CURVE:
+      self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
+      self._lc_wh_wide = False   # Phase 191
+    if LANE_AVOID_FIRST:
+      self._lc_wh_af = 1.0   # Phase 221
+    if LANE_INNER_SHARE:   # Phase 189
+      self._lc_whn = self._lc_whn_y = self._lc_whn_g = self._lc_whn_cut = 0.0
+      self._lc_whn_past, self._lc_whn_d = None, []
+      if LANE_WEAK_SHARE:   # Phase 210 (log only)
+        self._lc_whn_wf = self._lc_wh_weak = 0.0
+  else:   # "fault"
+    self._lc_wh = 0.0
+    self._lc_wh_out = x * 0.0 if x < 1.0 else 0.0
+
+
 class Controls(ControlsExt):
   _kstate_nonfinite_frames = 0   # Phase 163: consecutive frames of a non-finite clip_curvature (on the object from the first)
 
@@ -1505,10 +1540,10 @@ class Controls(ControlsExt):
     if LANE_AVOID_WITHHELD:   # Phase 183: the parts' low-pass on the withheld share (reset with them)
       wh = getattr(self, "_lc_wh", 0.0)
       wh += DT_CTRL / (LANE_CENTER_TAU_S + DT_CTRL) * (wh_in - wh)
-      if not filters_ok or not math.isfinite(integ) or not math.isfinite(wh):
-        wh = 0.0
       self._lc_wh = wh
       self._lc_wh_out = os_g * wh if os_g < 1.0 else wh
+      if not filters_ok or not math.isfinite(integ) or not math.isfinite(wh):
+        _lane_share_reset(self, "fault", os_g)
     self._lc_p = primary - pf if LANE_CENTER_COMPACT else primary
     self._lc_i, self._lc_e, self._lc_f = integ, pe, pf
     integ = _lcb_bias(self, integ)
@@ -1646,6 +1681,48 @@ class Controls(ControlsExt):
     g = float(_clip(g, 0.0, 1.0)) if math.isfinite(g) else 0.0
     setattr(self, st + "_g", g)
     return g * wd
+
+  def _lane_share(self, mf, CS, k_act, lc_add, lc_ok, free):
+    """One control step of the lane share on the bus (CarControlSP.laneAvoidWithheldDeg, wheel degrees + = left; never in
+    the request): the withheld share (Phases 183 / 186 / 191) and the inner margin share (Phases 189 / 210), each through
+    the curve gate and the weight of the side it points to (Phase 198), and the weight of the model's avoidance beside
+    them (Phase 221). Order: withheld gate, side weight, avoidance step, inner raw (it reads the withheld part's gate
+    weight of this frame), inner gate, side weight, sum. k_act: the model action, lc_add: the lane terms of the request,
+    lc_ok: lane context usable, free: no lane change and no blinker."""
+    whk = float(getattr(self, "_lc_wh_out", 0.0))
+    wide = False
+    if LANE_AVOID_WITHHELD_WIDTH_M < 100.0:   # Phase 191: not in a lane that reads wider than this at the car
+      wide = getattr(self, "_lc_wh_wide", False)
+      lanes = mf.lane_preview(0.0)
+      if lanes is not None:   # (back on only HYST_M below it: a width that hovers at the limit switched the share on and off)
+        wide = not lanes[3] <= LANE_AVOID_WITHHELD_WIDTH_M - (LANE_AVOID_WITHHELD_WIDTH_HYST_M if wide else 0.0)
+      self._lc_wh_wide = wide
+    self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, free and not wide)
+    # Phase 198: not toward a side with a vehicle in its blind spot (wheel degrees + = left), nor within the hold
+    # after one - the side's weight on what is published, behind Phase 186's gate, which runs as without it
+    if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0:
+      bg = self._lane_bsm_weight(self._lc_wh_deg)
+      if bg < 1.0:
+        self._lc_wh_deg = self._lc_wh_deg * bg if bg > 0.0 else 0.0
+    if LANE_AVOID_FIRST:   # Phase 221: the model's avoidance goes first (a weight beside the shares, for the car controller)
+      self._lane_avoid_first(mf, CS, free)
+    self._lc_wh_part, self._lc_wh_inner, self._lc_wh_why = self._lc_wh_deg, 0.0, 0   # Phase 198: the parts (log only)
+    if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
+      whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
+      whn = self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok)
+      inner = self._lane_share_deg(mf, CS, whn, free, "_lc_whn")
+      if LANE_AVOID_WITHHELD_CURVE and whn != 0.0 and getattr(self, "_lc_whn_g", 0.0) < LIS_WEIGHT_BELOW:
+        self._lc_wh_why |= LIS_WEIGHT
+      # Phase 198: this part leaves in the same way (its own condition only moves its target to 0, behind LANE_INNER_TAU_S)
+      if LANE_AVOID_WITHHELD_BSM and inner != 0.0:
+        bn = self._lane_bsm_weight(inner)
+        if bn < 1.0:
+          inner = inner * bn if bn > 0.0 else 0.0
+          self._lc_wh_why |= LIS_BSM
+      self._lc_wh_deg += inner
+      self._lc_wh_inner = inner   # (Phase 198, log only: the sum is not built from it)
+      if LANE_WEAK_SHARE:         # Phase 210 (log only): its part by the weak-line weight of this frame
+        self._lc_wh_weak = inner * getattr(self, "_lc_whn_wf", 0.0)
 
   def _lane_oneside_update(self, model_v2):
     """Phase 130: one 100 Hz step of the factory-camera one-sided mismatch flag (model inner lines at the car against
@@ -2044,55 +2121,12 @@ class Controls(ControlsExt):
                            (MODEL_NONFINITE_RAMP_END_S - MODEL_NONFINITE_HOLD_S), 0.0, 1.0)
           self._ant_add_deg = float(getattr(self, '_ant_add_deg', 0.0)) * float(_nf_ramp)
           if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share follows the same ramp
-            self._lc_wh_deg = float(getattr(self, '_lc_wh_deg', 0.0)) * float(_nf_ramp)
-            self._lc_wh_part = float(getattr(self, '_lc_wh_part', 0.0)) * float(_nf_ramp)   # Phase 198: its parts as well (log only)
-            self._lc_wh_inner = float(getattr(self, '_lc_wh_inner', 0.0)) * float(_nf_ramp)
-            if LANE_WEAK_SHARE:   # Phase 210 (log only)
-              self._lc_wh_weak = float(getattr(self, '_lc_wh_weak', 0.0)) * float(_nf_ramp)
-            self._lc_wh_why = LIS_UNUSABLE if LANE_INNER_SHARE else 0   # (no model to read: the last frame's reasons are not this one's)
-            # Phase 198: nor is the held share published toward a blind spot that is occupied or was within the hold
-            if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0 and self._lane_bsm_weight(self._lc_wh_deg) < 1.0:
-              self._lc_wh_deg = self._lc_wh_part = self._lc_wh_inner = 0.0
-              if LANE_WEAK_SHARE:
-                self._lc_wh_weak = 0.0
+            _lane_share_reset(self, "hold", float(_nf_ramp))
       else:
         k_act = new_desired_curvature
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
-        if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share in wheel degrees (as the Phase 107 add)
-          whk = float(getattr(self, "_lc_wh_out", 0.0))
-          wide = False
-          if LANE_AVOID_WITHHELD_WIDTH_M < 100.0:   # Phase 191: not in a lane that reads wider than this at the car
-            wide = getattr(self, "_lc_wh_wide", False)
-            lanes = mf.lane_preview(0.0)
-            if lanes is not None:   # (back on only HYST_M below it: a width that hovers at the limit switched the share on and off)
-              wide = not lanes[3] <= LANE_AVOID_WITHHELD_WIDTH_M - (LANE_AVOID_WITHHELD_WIDTH_HYST_M if wide else 0.0)
-            self._lc_wh_wide = wide
-          self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, lane_free and not wide)
-          # Phase 198: not toward a side with a vehicle in its blind spot (wheel degrees + = left), nor within the hold
-          # after one - the side's weight on what is published, behind Phase 186's gate, which runs as without it
-          if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0:
-            bg = self._lane_bsm_weight(self._lc_wh_deg)
-            if bg < 1.0:
-              self._lc_wh_deg = self._lc_wh_deg * bg if bg > 0.0 else 0.0
-          if LANE_AVOID_FIRST:   # Phase 221: the model's avoidance goes first (a weight beside the shares, for the car controller)
-            self._lane_avoid_first(mf, CS, lane_free)
-          self._lc_wh_part, self._lc_wh_inner, self._lc_wh_why = self._lc_wh_deg, 0.0, 0   # Phase 198: the parts (log only)
-          if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
-            whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
-            whn = self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok)
-            inner = self._lane_share_deg(mf, CS, whn, lane_free, "_lc_whn")
-            if LANE_AVOID_WITHHELD_CURVE and whn != 0.0 and getattr(self, "_lc_whn_g", 0.0) < LIS_WEIGHT_BELOW:
-              self._lc_wh_why |= LIS_WEIGHT
-            # Phase 198: this part leaves in the same way (its own condition only moves its target to 0, behind LANE_INNER_TAU_S)
-            if LANE_AVOID_WITHHELD_BSM and inner != 0.0:
-              bn = self._lane_bsm_weight(inner)
-              if bn < 1.0:
-                inner = inner * bn if bn > 0.0 else 0.0
-                self._lc_wh_why |= LIS_BSM
-            self._lc_wh_deg += inner
-            self._lc_wh_inner = inner   # (Phase 198, log only: the sum is not built from it)
-            if LANE_WEAK_SHARE:         # Phase 210 (log only): its part by the weak-line weight of this frame
-              self._lc_wh_weak = inner * getattr(self, "_lc_whn_wf", 0.0)
+        if LANE_AVOID_WITHHELD:   # Phase 183: the lane share in wheel degrees (as the Phase 107 add)
+          self._lane_share(mf, CS, k_act, lc_add, lc_ok, lane_free)
         el_add = 0.0 if ANT_PRETURN else self._entry_lead(mf, CS, k_act, lc_ok)   # Phase 78 (107a replaces it)
         if ANT_PRETURN or ANT_UNWIND or ANT_FIRM:
           el_add += self._anticipate(mf, CS, k_act, lc_ok)       # Phase 107
@@ -2130,18 +2164,7 @@ class Controls(ControlsExt):
       self._entry_lead_wo = 0.0
       self._ant_lp1 = self._ant_lp2 = self._ant_firm = self._ant_add_deg = 0.0   # Phase 107
       if LANE_AVOID_WITHHELD:
-        self._lc_wh = self._lc_wh_out = self._lc_wh_deg = 0.0   # Phase 183
-        self._lc_wh_part = self._lc_wh_inner = 0.0; self._lc_wh_why = 0   # Phase 198 (log only)
-        if LANE_AVOID_WITHHELD_CURVE:
-          self._lc_wh_g = self._lc_wh_cut = 0.0   # Phase 186
-          self._lc_wh_wide = False   # Phase 191
-        if LANE_AVOID_FIRST:
-          self._lc_wh_af = 1.0   # Phase 221
-        if LANE_INNER_SHARE:   # Phase 189
-          self._lc_whn = self._lc_whn_y = self._lc_whn_g = self._lc_whn_cut = 0.0
-          self._lc_whn_past, self._lc_whn_d = None, []
-          if LANE_WEAK_SHARE:   # Phase 210 (log only)
-            self._lc_whn_wf = self._lc_wh_weak = 0.0
+        _lane_share_reset(self, "off")
 
     # Model uncertainty damping: when the model is unsure about lane position
     # (e.g. lead car occluding lane lines, ambiguous lane split), blend toward

@@ -130,22 +130,33 @@ def _bus_assignments():
   return sorted(out, key=lambda x: x[0])
 
 
+def _shift_table():
+  """the car controller's table of bus shifts and the lists it makes from it, evaluated from the source"""
+  ns = {}
+  for n in tree(CC_PATH).body:
+    if isinstance(n, ast.Assign) and seg(CC_PATH, n.targets[0]) in ("_BUS_SHIFTS", "_SHIFTS_SUM", "_SHIFTS_RELAY", "_SHIFTS_CLONE"):
+      exec(seg(CC_PATH, n), ns)  # noqa: S102 (the repository's own source)
+  return ns["_BUS_SHIFTS"], ns
+
+
 def _lists():
   """the hand-kept lists, read from the code: list name -> the set of shift names it holds"""
   fn = functions(CC_PATH)
   ret = [n for n in ast.walk(fn["mdps_zero_bus_deg"]) if isinstance(n, ast.Return)]
   assert len(ret) == 1
-  total = self_names(seg(CC_PATH, ret[0]))
+  # the one table and the three lists made from it; each reader uses its own list and names no other shift
+  rows, made = _shift_table()
+  assert len({r[0] for r in rows}) == len(rows)
+  assert seg(CC_PATH, ret[0]) == "return sum(getattr(self, n, 0) for n in _SHIFTS_SUM if n != 'mzc_bus_c' or self.mdps_zero_comp_on()) / 10.0"
   relay_src = seg(CC_PATH, fn["_gw_relayed"])
-  subs = re.findall(r"req -= (.*)", relay_src)
-  assert len(subs) == 2, subs
-  guard = re.search(r"if (self\.mzc_bus_c[^\n]*):\n", relay_src)
-  assert guard and self_names(guard.group(1)) == self_names(subs[0])     # (the guard of the first subtraction names what it subtracts)
-  relay = self_names(subs[0]) | self_names(subs[1])
+  assert "first, second = ([getattr(self, n, 0) for n in names] for names in _SHIFTS_RELAY)\n    if any(first):\n" in relay_src
+  assert re.findall(r"req -= ([^#\n]*[^# \n])", relay_src) == ["sum(first) / 10.0", "sum(second) / 10.0"]
   same_src = seg(CC_PATH, fn["_p145_same"])
-  m = re.search(r"if k in \('gw_relay', 'gw_flags'\) and \(([^\n]*)\):\n", same_src)
-  assert m, "the relay bit's exemption in the clone comparison"
-  clone = self_names(m.group(1))
+  assert re.search(r"if k in \('gw_relay', 'gw_flags'\) and any\(getattr\(self, n, None\) is not None if how == 'runs' else getattr\(self, n, 0\)\n"
+                   r" +for n, how in _SHIFTS_CLONE\):\n", same_src), "the relay bit's exemption in the clone comparison"
+  for name in ("mdps_zero_bus_deg", "_gw_relayed", "_p145_same"):
+    assert not self_names(seg(CC_PATH, fn[name])) & ({r[0] for r in rows} | set(PF_PAIR)), name
+  total, relay, clone = set(made["_SHIFTS_SUM"]), set(sum(made["_SHIFTS_RELAY"], ())), {n for n, _ in made["_SHIFTS_CLONE"]}
   card = set(re.findall(r"getattr\(self\.CI\.CC, '([a-z_0-9]+)'", text(CARD_PATH)))
 
   def fold(names):
@@ -213,6 +224,15 @@ def test_every_shift_has_a_verdict_in_every_list():
   assert "two of the steps in mdpsZeroBusDeg on their own" in text(CARD_PATH)
 
 
+def test_the_table_makes_the_lists_as_they_were_typed():
+  """the order and the two subtractions of the relay check, and which registers count while they are not 0 / while they exist"""
+  rows, made = _shift_table()
+  assert [r[0] for r in rows] == [s for s in SHIFTS if s != "pf"]      # every shift with a register of its own, in call order
+  assert made["_SHIFTS_SUM"] == ("mzc_bus_c", "cc_q", "la_q", "pto_c", "af_c", "lgh_c")
+  assert made["_SHIFTS_RELAY"] == (("mzc_bus_c", "cc_q", "la_q", "pto_c"), ("af_c", "hlg_c", "lgh_c"))
+  assert made["_SHIFTS_CLONE"] == (("la_q", "moves"), ("pto_c", "moves"), ("lgh_c", "runs"))
+
+
 def test_the_reasons_of_the_shift_exemptions_still_hold():
   lists, relay_names = _lists()
   # (clone, *): the clone comparison's exemption is about the relay bit, so only names the relay check reads count
@@ -273,11 +293,13 @@ def test_the_blinker_source_sets_are_the_table():
   assert m, "lgl_bl_age"
   assert "self._letgo_lift(CC, fr_clean, fr_grip, _tqa, blinker_on or op_lc_active," in body
   got["lgl_bl_age"] = (_sources(m.group(1)), "last" if body.index("self._letgo_lift(") < body.index("self._gain_caps(") else "this")
-  # set 3 (lc_on of this frame): the four last steps get one and the same expression
-  assert body.count(FULL_SET) == 4 and src.count(FULL_SET) == 4
+  # set 3 (lc_on of this frame): the four last steps get one and the same value, made right after the step that writes lc_on
+  assert body.count(FULL_SET) == 1 and src.count(FULL_SET) == 1
+  assert re.search(r"self\._gain_caps\([^#]*?\)\n    _turn_any = bool\(", body)
+  assert len(re.findall(r"\b_turn_any\b", src)) == 5
   for step in ("_press_floor", "_hand_lane_gap_wire", "_letgo_hold_first", "_grab_gain_fall"):
     at = body.index(f"self.{step}(")
-    call = body[at:body.index(FULL_SET, at) + len(FULL_SET)]
+    call = body[at:body.index("_turn_any", at) + len("_turn_any")]
     # (the expression belongs to this call: no other step's call lies between; the panda window helper is no step)
     assert call.count("self._") - call.count("self._press_floor_window(") == 1 or step == "_press_floor", step
     got[step] = (_sources(FULL_SET), "this" if at > body.index("self._gain_caps(") else "last")
@@ -317,7 +339,7 @@ def test_the_lane_change_hold_is_written_in_one_step_only():
   body = seg(CC_PATH, _frame_function())
   cut = body.index("self._gain_caps(")
   assert len(re.findall(r"self\.lc_on\b", body[:cut])) == 1 and "self.lgl_keep = bool(blinker_on and solo and not fr_grip and not self.lc_on" in body[:cut]
-  assert len(re.findall(r"self\.lc_on\b", body[cut:])) == 4
+  assert len(re.findall(r"self\.lc_on\b", body[cut:])) == 1
   assert len(re.findall(r"self\.lc_on\b", seg(CC_PATH, fn["_letgo_lift"]))) == 2
   # each of the five readers before Phase 325 keeps its own 'frames since' register and its own hold length; the let-go
   # window's first stage (Phase 325) has none: it reads Phase 264's (lgl_bl_age)
@@ -414,6 +436,28 @@ def _lane_nodes():
   return sc, lane[0], hold[0], off[0]
 
 
+def _share_reset(kind):
+  """the statements _lane_share_reset runs for one kind of reset (hold / off / fault)"""
+  fn = functions(CTL_PATH)["_lane_share_reset"]
+  top = [n for n in fn.body if isinstance(n, ast.If)]
+  assert len(top) == 1 and len(fn.body) == 2               # (the docstring and one if / elif / else)
+  hold, off = top[0], top[0].orelse[0]
+  assert seg(CTL_PATH, hold.test) == 'kind == "hold"' and seg(CTL_PATH, off.test) == 'kind == "off"'
+  return {"hold": hold.body, "off": off.body, "fault": off.orelse}[kind]
+
+
+def _with_share_reset(stmts, kind):
+  """what a reset block writes, the lane share's part included; and that it asks for its own kind"""
+  src = "\n".join(seg(CTL_PATH, s) for s in stmts)
+  assert re.findall(r'_lane_share_reset\(self, "(\w+)"', src) == [kind]
+  out = set()
+  for s in stmts:
+    out |= _stores(s)
+  for s in _share_reset(kind):
+    out |= _stores(s)
+  return out
+
+
 def _lane_state():
   """the lane state, from the code: every self attribute written by the lane section and by the functions it calls
   (to any depth), by the _lane_* methods state_control calls beside it, and the names the two shares build from a prefix"""
@@ -441,14 +485,14 @@ def _lane_state():
         assert m, seg(CTL_PATH, n)
         suffixes.add(m.group(1))
   # the second prefix is handed over at the one call site of the inner share
-  prefixes |= set(re.findall(r'self\._lane_share_deg\([^\n]*, "(_lc_\w+)"\)', seg(CTL_PATH, lane)))
+  prefixes |= set(re.findall(r'self\._lane_share_deg\([^\n]*, "(_lc_\w+)"\)', seg(CTL_PATH, fn["_lane_share"])))
   names |= {p + s for p in prefixes for s in suffixes}
   return names, seen
 
 
 def test_the_lane_state_is_what_the_table_knows():
   names, seen = _lane_state()
-  assert {"_lane_center", "_lane_inner_share", "_lane_avoid_first", "_lane_share_deg", "_lane_withheld_curve", "_lane_bsm_sides",
+  assert {"_lane_center", "_lane_inner_share", "_lane_avoid_first", "_lane_share_deg", "_lane_withheld_curve", "_lane_bsm_sides", "_lane_share",
           "_entry_lead", "_anticipate"} <= seen
   assert {"_lc_wh_g", "_lc_wh_cut", "_lc_whn_g", "_lc_whn_cut"} <= names        # (the names built from a prefix)
   assert all(n.startswith(("_lc_", "_lcb_", "_ant_", "_entry_lead_", "_press_", "_opening_")) or n == "lane_oneside" for n in names), sorted(names)
@@ -458,9 +502,7 @@ def test_the_lane_state_is_what_the_table_knows():
 def test_every_lane_state_is_reset_at_lateral_off_or_has_a_reason():
   names, _ = _lane_state()
   _, lane, _, off = _lane_nodes()
-  reset = set()
-  for stmt in lane.orelse:
-    reset |= _stores(stmt)
+  reset = _with_share_reset(lane.orelse, "off")
   missing = names - reset
   assert missing == set(EXEMPT_LANE_OFF), (sorted(missing - set(EXEMPT_LANE_OFF)), sorted(set(EXEMPT_LANE_OFF) - missing))
   assert reset <= names, sorted(reset - names)             # (the list resets nothing that is not lane state)
@@ -475,12 +517,13 @@ def test_every_lane_state_is_reset_at_lateral_off_or_has_a_reason():
   assert "so rain entry has a warm estimate" in seg(CTL_PATH, fn["_lane_rain_fade"])
   first = seg(CTL_PATH, fn["_lane_avoid_first"])
   assert first.index("if w >= 1.0:") < first.index("self._lc_wh_afu = ") < first.index("side * self._lc_wh_afu")
-  assert "self._lc_wh_af = 1.0" in seg(CTL_PATH, lane)
+  share_off = "\n".join(seg(CTL_PATH, n) for n in _share_reset("off"))
+  assert "self._lc_wh_af = 1.0" in share_off
   assert "Run on every frame, whatever the share" in seg(CTL_PATH, fn["_lane_bsm_sides"])
   assert "self._lane_bsm_sides(CS)" not in seg(CTL_PATH, lane)
   inner = seg(CTL_PATH, fn["_lane_inner_share"])
   assert inner.index("if past is None or kp is None") < inner.index("self._lc_whn_side = 0") < inner.index("side != self._lc_whn_side")
-  assert "self._lc_whn_past, self._lc_whn_d = None, []" in seg(CTL_PATH, lane)
+  assert "self._lc_whn_past, self._lc_whn_d = None, []" in share_off
   one = seg(CTL_PATH, fn["_lane_oneside_update"])
   assert 'if not hasattr(self, "lane_oneside"):' in one and re.search(r"^LANE_ONESIDE_LOG = False$", ctl, re.M)
   assert "self._lane_oneside_update(model_v2)" in seg(CTL_PATH, fn["state_control"]) and "self._lane_oneside_update(" not in seg(CTL_PATH, lane)
@@ -489,13 +532,15 @@ def test_every_lane_state_is_reset_at_lateral_off_or_has_a_reason():
 def test_the_non_finite_hold_ramps_what_is_published():
   names, _ = _lane_state()
   _, lane, hold, _ = _lane_nodes()
-  ramp = set()
-  for stmt in hold.body:
-    ramp |= _stores(stmt)
+  ramp = _with_share_reset(hold.body, "hold")
   assert ramp == {"_ant_firm", "_ant_add_deg", "_lc_wh_deg", "_lc_wh_part", "_lc_wh_inner", "_lc_wh_weak", "_lc_wh_why"}, sorted(ramp)
   assert ramp <= names
-  for n in ("_ant_add_deg", "_lc_wh_deg", "_lc_wh_part", "_lc_wh_inner", "_lc_wh_weak"):      # (the amounts follow the ramp itself)
-    assert f"self.{n} = float(getattr(self, '{n}', 0.0)) * float(_nf_ramp)" in seg(CTL_PATH, hold), n
+  # (the amounts follow the ramp itself)
+  assert "self._ant_add_deg = float(getattr(self, '_ant_add_deg', 0.0)) * float(_nf_ramp)" in seg(CTL_PATH, hold)
+  assert '_lane_share_reset(self, "hold", float(_nf_ramp))' in seg(CTL_PATH, hold)
+  held = "\n".join(seg(CTL_PATH, n) for n in _share_reset("hold"))
+  for n in ("_lc_wh_deg", "_lc_wh_part", "_lc_wh_inner", "_lc_wh_weak"):
+    assert f"self.{n} = float(getattr(self, '{n}', 0.0)) * x" in held, n
   # what leaves the process: the lane state the publisher reads
   published = set(re.findall(r"getattr\(self, '(_[a-z_]+)'", text(EXT_PATH))) | set(re.findall(r"\('\w+', '(_lc_\w+)'\)", text(EXT_PATH)))
   published &= names

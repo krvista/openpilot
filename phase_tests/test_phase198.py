@@ -747,7 +747,7 @@ def test_controlsd_ext_and_card_mirror_the_fields():
   cc_src = inspect.getsource(ccmod)
   assert "laneShare" not in cc_src.replace("carStateSP.laneShareBusFlags", "")
   assert "'la_why'" in cc_src and "la_why" in ccmod._P183_LA             # (not compared with the clone, as the add's other state)
-  sc_src = inspect.getsource(cd.Controls.state_control)
+  sc_src = inspect.getsource(cd.Controls._lane_share)
   assert "self._lc_wh_deg += inner" in sc_src and "+= self._lc_wh_inner" not in sc_src   # the sum is not built from the logged copy
   cd_src = inspect.getsource(cd)
   for name in ("_lc_wh_part", "_lc_wh_inner", "_lc_wh_why"):               # controlsd only writes them (and ramps them on their own)
