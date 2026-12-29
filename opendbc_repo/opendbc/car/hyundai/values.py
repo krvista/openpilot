@@ -810,6 +810,52 @@ class CarControllerParams:
   LETGO_LIFT_AWAY_GAIN      = 0.3
   LETGO_LIFT_AWAY_STEP      = 0.01         # a frame, down and up
   LETGO_LIFT_AFTER_FRAMES   = 600          # hand frames carry gain 0 until 6 s after both latches (0.5 s after the last hand / blinker)
+  # Phase 325 (LSR-RETURN / LSR-UNWIND): the first stage of the let-go window above, on the finished message - after a let-go
+  # in a bend the gain of the message comes first, the bus angle second.
+  # What holds a free wheel is the gain (the share of its own return speed left: 0.9 at gain 0.06, 0.5 at 0.15, 0.05 at 0.57);
+  # Phase 264 keeps gain x |bus - wheel| small by lowering the gain, most of all where the wheel falls away and that distance
+  # grows. One window, one state: the stage has no let-go test of its own. It reads Phase 264's kept requests and their fall
+  # (the same measure the lead of a lift uses), its frames since the last strict hand frame, its lead and yield, the clean
+  # let-go frames of Phase 104, its blinker age, its speeds and its force limit; its own state is the shift of the bus angle,
+  # the gain sent, its force step and the way back. What Phase 264 does to the gain inside the chain stays where it is (the
+  # steps after it read that gain); this stage is the last but one step on the message, before Phase 319, and nothing of the
+  # chain reads it.
+  # It starts at most LETGO_HOLD_START_FRAMES after the last strict hand frame, from LETGO_LIFT_MIN_KPH to below
+  # LETGO_LIFT_MAX_KPH, with the gain below LETGO_HOLD_GAIN and the wheel short of the request on its side; below
+  # LETGO_LIFT_MIN_KPH a running one ends (as a lift: above LETGO_LIFT_MAX_KPH it goes on). "Short": less Phase 264's lead,
+  # or less the way a falling request goes in LETGO_HOLD_AHEAD_S (the part of its rate above LETGO_HOLD_FALL_DPS), and never
+  # while the request falls faster than LETGO_HOLD_FALL_SHARE of the panda's rate (the bus angle could not take the wheel
+  # back in time): not held inside op's own path where a bend ends.
+  # The gain goes to LETGO_HOLD_GAIN by LETGO_HOLD_RATE a frame; the bus angle stays so near to the wheel that the force grows
+  # by LETGO_HOLD_FORCE_STEP a frame and stays within LETGO_LIFT_FORCE_MAX (or the force of the message without the stage).
+  # Force is taken off with the bus angle first and with the gain only for what the panda's window leaves:
+  #  - a bus angle that still stands beyond a request that fell goes back to the request's own place + LETGO_HOLD_CUT_DEG
+  #    (a request that only dips does not let the wheel fall: the gain stays); the gain goes down only while the window
+  #    keeps the angle beyond that place, and comes back up by LETGO_HOLD_RATE (a step the gain of the message without
+  #    the stage makes itself goes through); once the wheel itself stands past the request that pull is away from the
+  #    request and has the force of the message without the stage at most;
+  #  - a bus angle that pulls the wheel away from the request (it stands on the far side of the wheel, where Phase 203
+  #    keeps the gain near 0) never has more force than the message without the stage.
+  # Once the wheel is not short any more, or LETGO_HOLD_FRAMES after the hand, angle and gain go back to that message by
+  # LETGO_HOLD_BACK_DEG (outward; toward straight as fast as the panda allows) and LETGO_HOLD_BACK_RATE a frame.
+  # A hand (EPS flag, driver_pressed, raw |torque| >= FAST_RETURN_NM, falling or not), a blinker, rain or a frame of the
+  # press floor ends it: that message at once, or, where the panda window does not reach its angle in one frame, no more
+  # gain and no more force than it has (a hand after a cut: the gain up by LETGO_HOLD_RATE a frame, no jump). After
+  # FAST_RETURN_FRAMES quiet frames it may start again within the same time. A hand below those levels (raw torque under
+  # FAST_RETURN_NM) that pushes against it can meet more force than before: the gain is up earlier.
+  # Kill: LETGO_HOLD_FIRST = False (messages and controller state as before; LETGO_LIFT = False takes it along).
+  LETGO_HOLD_FIRST          = True
+  LETGO_HOLD_GAIN           = 0.5
+  LETGO_HOLD_RATE           = 0.12         # a frame; = MATCH_HANDOVER_RATE
+  LETGO_HOLD_FORCE_STEP     = 0.6          # gain-deg a frame
+  LETGO_HOLD_START_FRAMES   = 60
+  LETGO_HOLD_FRAMES         = 100
+  LETGO_HOLD_AHEAD_S        = 0.3
+  LETGO_HOLD_FALL_DPS       = 10.0
+  LETGO_HOLD_FALL_SHARE     = 0.4
+  LETGO_HOLD_CUT_DEG        = 2.0
+  LETGO_HOLD_BACK_DEG       = 0.5
+  LETGO_HOLD_BACK_RATE      = 0.1
   # Phase 109: MDPS angle-interface fault. Upstream (opendbc 498a75e2 carstate.py:261) ORs MDPS_ADAS_AciFltSig_Lv2 != 0
   # (MDPS 0xEA bits 148-150, "MDPS fault status for the LV2 angle control function") into steerFaultTemporary on CCNC
   # angle-steering cars; the i6n port only read LKA_FAULT (MDPS_LkaFailSta, the torque interface). Read here only while

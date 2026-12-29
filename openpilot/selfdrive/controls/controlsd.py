@@ -28,6 +28,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, S
 from openpilot.selfdrive.controls.lib.latcontrol_curvature import LatControlCurvature
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+from openpilot.selfdrive.controls.lib.drive_helpers import PlanSmoother, PLAN_SMOOTH_HAND_NM   # Phase 323
 from openpilot.selfdrive.modeld.modeld import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -61,7 +62,7 @@ def _lane_fit_matrix(n: int) -> np.ndarray:
 
 class _ModelFrame:
   """Lazy, frame-local model geometry. Recompute speed-dependent commands at the control rate."""
-  __slots__ = ("ref", "key", "fallback", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
+  __slots__ = ("ref", "key", "fallback", "smoothed", "n", "_pos", "lane_min", "lane_max", "y_std", "lane_min_p",
                "_bsm", "lane_change_state", "lane_change_dir", "_lanes", "_psi", "_lfit", "turn_desire", "_k_ahead",
                "_inner", "_inner_why", "_width_limit", "_preview")
   _UNSET = object()
@@ -69,6 +70,7 @@ class _ModelFrame:
   def __init__(self, model_v2, key):
     self.ref = model_v2; self.key = key
     self.fallback = model_v2.action.desiredCurvature
+    self.smoothed = False                # Phase 323: fallback is the plan smoother's
     self.n = len(model_v2.position.x)
     self._pos = None
     self._bsm = self._lanes = _ModelFrame._UNSET
@@ -1100,6 +1102,12 @@ MODEL_NONFINITE_HOLD_S = 0.20      # pure hold (identical to the last command)
 MODEL_NONFINITE_RAMP_END_S = 2.20  # ramp factor reaches 0 here; it multiplies the previous output every frame, so the
                                    # command is at 0.76 / 0.09 / 0.00 of the held value 0.3 / 0.5 / 0.7 s into the gap
 
+# Phase 323 (PLAN_SMOOTH): the action of a model frame is the plan smoother's (drive_helpers.PlanSmoother, next to the
+# plan window whose result the model hands over: the selection of the plan's points over successive frames, inside a
+# tube of tyre clearance). One step per model frame where the frame is taken, so every reader of the action sees the
+# same value. Kill: PLAN_SMOOTH = False (the action is the model's, no state is made).
+PLAN_SMOOTH = True
+
 
 # ---- Phase 155 (LANE_CENTER_I_*): module functions (the tests drive _lane_center with a bare namespace as self)
 def _lcb_bias(self, integ: float) -> float:
@@ -1331,6 +1339,8 @@ class Controls(ControlsExt):
     self._turn_peak_n = 0
     self._turn_recent = False   # Phase 94: the car turned >= TURN_EXIT_K within TURN_EXIT_S
     self._mf = None                          # _ModelFrame cache (see class)
+    if PLAN_SMOOTH:
+      self._plan_smoother = PlanSmoother()     # Phase 323
     self.desired_curvature = 0.0
     self._model_nonfinite_frames = 0  # consecutive non-finite model actions
     self.lowconf_cap = LowConfRateCap(DT_CTRL)   # Phase 41: low-lane-confidence steering-rate cap
@@ -1746,6 +1756,38 @@ class Controls(ControlsExt):
     self._ant_firm = firm
     return l2
 
+  def _plan_smooth(self, mf, CS, turn):
+    """Phase 323: once per model frame the action the frame hands on (mf.fallback) becomes the plan smoother's. A frame
+    that cannot be read, and one with a blinker or a lane change (turn), leaves the action as it is and clears the
+    smoother's memory."""
+    mf.smoothed = True
+    ps = getattr(self, "_plan_smoother", None)
+    if ps is None:
+      ps = self._plan_smoother = PlanSmoother()
+    try:
+      k = float(mf.fallback)
+      tq = float(CS.steeringTorque)
+      hand = bool(CS.steeringPressed) or not math.isfinite(tq) or abs(tq) >= PLAN_SMOOTH_HAND_NM
+      lines = None
+      if mf.lane_preview(0.0) is not None:
+        probs = mf.ref.laneLineProbs
+        lines = (*mf._lanes[:6], probs[1], probs[2])
+      # what the control put on top of the last frame's action (lane terms, limits), for the count of the car's place;
+      # nothing on the first frame and after a frame whose action could not be used (no last action is kept then)
+      last = getattr(self, "_plan_smooth_last", None)
+      added = float(self.desired_curvature) - last if last is not None else 0.0
+      mf.fallback = ps.step(k, np.fromiter(mf.ref.orientationRate.z, dtype=np.float64), np.fromiter(mf.ref.velocity.x, dtype=np.float64),
+                            _PLAN_T_IDXS, float(CS.vEgo), hand, turn, lines, added)
+      self._plan_smooth_last = float(mf.fallback) if math.isfinite(mf.fallback) else None
+    except (AttributeError, IndexError, TypeError, ValueError):
+      self._plan_smooth_reset()
+
+  def _plan_smooth_reset(self):
+    ps = getattr(self, "_plan_smoother", None)
+    if ps is not None:
+      ps.reset()
+    self._plan_smooth_last = None
+
   def _lookahead_curvature(self, model_v2):
     """The model's action for this frame (Phase 72 direct path; the look-ahead lead layers were removed in Phase 89),
     with the non-finite hold."""
@@ -1898,6 +1940,10 @@ class Controls(ControlsExt):
     long_plan = self.sm['longitudinalPlan']
     model_v2 = self.sm['modelV2']
     mf = self._model_frame(model_v2)    # per-model-frame derived values (see _ModelFrame)
+    # no lane change and no blinker, for every reader of this control step
+    lane_free = mf.lane_change_state == LaneChangeState.off and not (CS.leftBlinker or CS.rightBlinker)
+    if PLAN_SMOOTH and not mf.smoothed:
+      self._plan_smooth(mf, CS, not lane_free)           # Phase 323 (before every reader of the action)
     turn_exit = self._turn_exit_update(self.curvature, mf.fallback)   # Phase 56
     self._lane_oneside_update(model_v2)   # Phase 130 (log only as shipped)
 
@@ -1939,6 +1985,8 @@ class Controls(ControlsExt):
       if self._kstate_nonfinite_frames:
         self._kstate_nonfinite_frames = 0   # Phase 163: the same for a non-finite curvature state
       self.bsm_guard.reset()   # Phase 37b: guard hold counter
+      if PLAN_SMOOTH:
+        self._plan_smooth_reset()   # Phase 323: the next model frame starts without memory
       self.lowconf_cap.reset()   # Phase 41
       self.lane_dropout = False   # Phase 39
       self.lane_dropout_clear_frames = 0
@@ -1984,8 +2032,7 @@ class Controls(ControlsExt):
       if MODEL_K_TRIM > 0.0 and self._model_nonfinite_frames == 0 and math.isfinite(new_desired_curvature):
         new_desired_curvature *= 1.0 - (float(_interp(abs(new_desired_curvature), MODEL_K_TRIM_K, [0.0, MODEL_K_TRIM]))
                                         * float(_interp(CS.vEgo, MODEL_K_TRIM_V_MS, [0.0, 1.0])))
-      lc_ok = (mf.lane_change_state == LaneChangeState.off and not (CS.leftBlinker or CS.rightBlinker)
-               and not CS.steeringPressed and not self.lane_dropout)
+      lc_ok = lane_free and not CS.steeringPressed and not self.lane_dropout
       if LANE_STATE_RESET and mf.lane_change_state != LaneChangeState.off:
         self._lc_usual = None   # Phase 84: the new lane has its own usual spot
       if LANE_CENTER_NONFINITE_GUARD and self._model_nonfinite_frames > 0:
@@ -2013,7 +2060,6 @@ class Controls(ControlsExt):
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
         if LANE_AVOID_WITHHELD:   # Phase 183: the withheld share in wheel degrees (as the Phase 107 add)
           whk = float(getattr(self, "_lc_wh_out", 0.0))
-          free = mf.lane_change_state == LaneChangeState.off and not (CS.leftBlinker or CS.rightBlinker)
           wide = False
           if LANE_AVOID_WITHHELD_WIDTH_M < 100.0:   # Phase 191: not in a lane that reads wider than this at the car
             wide = getattr(self, "_lc_wh_wide", False)
@@ -2021,7 +2067,7 @@ class Controls(ControlsExt):
             if lanes is not None:   # (back on only HYST_M below it: a width that hovers at the limit switched the share on and off)
               wide = not lanes[3] <= LANE_AVOID_WITHHELD_WIDTH_M - (LANE_AVOID_WITHHELD_WIDTH_HYST_M if wide else 0.0)
             self._lc_wh_wide = wide
-          self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, free and not wide)
+          self._lc_wh_deg = self._lane_share_deg(mf, CS, whk, lane_free and not wide)
           # Phase 198: not toward a side with a vehicle in its blind spot (wheel degrees + = left), nor within the hold
           # after one - the side's weight on what is published, behind Phase 186's gate, which runs as without it
           if LANE_AVOID_WITHHELD_BSM and self._lc_wh_deg != 0.0:
@@ -2029,12 +2075,12 @@ class Controls(ControlsExt):
             if bg < 1.0:
               self._lc_wh_deg = self._lc_wh_deg * bg if bg > 0.0 else 0.0
           if LANE_AVOID_FIRST:   # Phase 221: the model's avoidance goes first (a weight beside the shares, for the car controller)
-            self._lane_avoid_first(mf, CS, free)
+            self._lane_avoid_first(mf, CS, lane_free)
           self._lc_wh_part, self._lc_wh_inner, self._lc_wh_why = self._lc_wh_deg, 0.0, 0   # Phase 198: the parts (log only)
           if LANE_INNER_SHARE:   # Phase 189: a share of its own beside it
             whg = whk * getattr(self, "_lc_wh_g", 0.0) if LANE_AVOID_WITHHELD_CURVE else whk
             whn = self._lane_inner_share(mf, CS, k_act + lc_add + whg, lc_ok)
-            inner = self._lane_share_deg(mf, CS, whn, free, "_lc_whn")
+            inner = self._lane_share_deg(mf, CS, whn, lane_free, "_lc_whn")
             if LANE_AVOID_WITHHELD_CURVE and whn != 0.0 and getattr(self, "_lc_whn_g", 0.0) < LIS_WEIGHT_BELOW:
               self._lc_wh_why |= LIS_WEIGHT
             # Phase 198: this part leaves in the same way (its own condition only moves its target to 0, behind LANE_INNER_TAU_S)
@@ -2121,8 +2167,7 @@ class Controls(ControlsExt):
       confidence = max(min(conf_y, conf_l), floor_eff, curve_w)
       # Phase 39 / 39-2: dropout latch (see constants)
       if LANE_DROPOUT_LATCH:
-        lc_busy = (mf.lane_change_state != LaneChangeState.off) or bool(CS.leftBlinker or CS.rightBlinker)
-        if lc_busy:
+        if not lane_free:
           self.lane_dropout_lc_holdoff = int(LANE_DROPOUT_LC_HOLDOFF_S / DT_CTRL)
         else:
           self.lane_dropout_lc_holdoff = max(self.lane_dropout_lc_holdoff - 1, 0)
@@ -2203,7 +2248,7 @@ class Controls(ControlsExt):
       # ones, so this is a rate policy, not a gate). Applied after the blend / dropout hold and before the departure
       # and BSM guards (those only ever hold, so they cannot re-introduce a step). See lowconf_rate_cap.py.
       if LOWCONF_CAP_DPS > 0.0:
-        blinker_or_lc = (mf.lane_change_state != LaneChangeState.off) or bool(CS.leftBlinker or CS.rightBlinker)
+        blinker_or_lc = not lane_free
         # Phase 56b: unwinding out of a turn is a manoeuvre, not a re-centring snatch — no cap toward straight
         unwinding = TURN_EXIT_SOFT_EXEMPT and turn_exit and abs(new_desired_curvature) < abs(self.desired_curvature)
         k_per_deg = abs(float(self.VM.calc_curvature(math.radians(1.0), max(float(CS.vEgo), 1.0), 0.0)))

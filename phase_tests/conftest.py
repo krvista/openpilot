@@ -186,3 +186,23 @@ def before_phase319(monkeypatch):
   assertion of a test that asks for it is changed. The new behaviour is pinned in test_phase319.py."""
   from opendbc.car.hyundai.values import CarControllerParams
   monkeypatch.setattr(CarControllerParams, "GRAB_GAIN_FALL", False)
+
+
+@pytest.fixture
+def before_phase325(monkeypatch):
+  """Phase 325 (values.py LETGO_HOLD_FIRST) held off for one test: after a let-go in a bend the gain of the message rises only
+  as the gain path and Phase 264's force limit let it. Asked for by tests that compare the message with an earlier build or
+  read the chain's gain from it; no assertion of a test that asks for it is changed. The new frames are pinned in
+  test_phase325.py."""
+  from opendbc.car.hyundai.values import CarControllerParams
+  monkeypatch.setattr(CarControllerParams, "LETGO_HOLD_FIRST", False)
+
+
+@pytest.fixture
+def before_phase323(monkeypatch):
+  """Phase 323 held off for one test: the model's action reaches the control step as the model gave it (controlsd
+  PLAN_SMOOTH). Asked for by digests of earlier builds and by frame-exact scenes of earlier phases on synthetic model
+  frames, where the plan smoother moves the action by a few frames; no assertion of a test that asks for it is
+  changed. The new behaviour is pinned in test_phase323.py."""
+  from openpilot.selfdrive.controls import controlsd as cd
+  monkeypatch.setattr(cd, "PLAN_SMOOTH", False)

@@ -311,6 +311,7 @@ def test_identical_to_the_base_build(kill):
   assert digest(kill, (_lfa, _rain, _lc, _curve)) == BASE[kill]
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 @pytest.mark.usefixtures("_before_phase203")

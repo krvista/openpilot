@@ -44,6 +44,7 @@ def test_sweep_detects_each_increase_and_the_last_sample():
     assess(a, b, w)
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: its message is not the experiment's)
 def test_all_changes_forked_and_observer_restored():
   from opendbc.car.hyundai.carcontroller import CarController
   from tools.i6nv3_bench.phase276_sweep import cases, path, run
@@ -79,6 +80,7 @@ def test_recover_cannot_step_away_from_the_other_sensor(side):
   assert move(22.9, .07) == move(23., -.06) == 22.8
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: its message is not the experiment's)
 def test_later_exit_has_the_same_prefix_until_the_input_changes():
   from tools.i6nv3_bench.phase276_sweep import path, run
   baseline = path('sampled', 30.)

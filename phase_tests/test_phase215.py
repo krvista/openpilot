@@ -129,6 +129,7 @@ def test_shipped_values():
   assert P.HOLD_CLIMB_NM == 150.0 and P.HOLD_CLIMB_RELEASE_NM == 120.0
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - a digest / exact compare with an earlier build)
 def test_kill_is_the_build_before():
   with cfg(**KILL):

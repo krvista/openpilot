@@ -129,6 +129,7 @@ def test_low_speed_grip_latch():
   assert abs(on[REL + 50]['wheel'] - 20.) < 4. < abs(off[REL + 50]['wheel'] - 20.)
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: a let-go without the lift gets its gain first, too)
 @pytest.mark.parametrize("kw", [
   dict(v=14.), dict(v=61.), dict(req=-2., held=-41.), dict(req=20., held=-45.), dict(req=-80., held=-45.), dict(req=-20., held=-45., wheel=lambda k: -45.),
   dict(v=18., req=-60., held=-58.), dict(lat_granted=False), dict(tq_after=lambda k: 150.),
@@ -200,6 +201,7 @@ def test_a_hand_turning_the_wheel_away_ends_it():
   assert turn[REL + k]['gain'] == 0.
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: its own force step)
 def test_first_force_is_small():
   for v, req, held in ((27., -50., -54.), (22., 41., 42.), (32., -19., -41.), (18., 20., 22.)):
     f = [force(r) for r in drive(True, v, req, held, lead_dist=15.) if r['on']]
@@ -366,6 +368,7 @@ def falling(req, share, frames, start=0):
   return lambda k: req * (1. - (1. - share) * min(max(k - start, 0) / frames, 1.))
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: a wheel held at the need starts its way back from there; as shipped in test_phase325.py)
 @pytest.mark.parametrize("stops", [False, True])
 @pytest.mark.parametrize("v", [16., 22., 27., 32., 38., 45., 52., 59.])
 def test_the_wheel_unwinds_with_a_request_that_falls_back(v, stops):
@@ -408,6 +411,7 @@ def test_a_wheel_that_stays_outside_is_steered():
   assert first(r) is not None and min(g[45:80]) == 0. and min(g[130:]) > .3
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: the let-go without a blinker has less force now; as shipped in test_phase325.py)
 @pytest.mark.parametrize("stops", [False, True])
 @pytest.mark.parametrize("v,req,held", [(18., 20., 24.), (27., -50., -54.), (32., -30., -41.), (38., 25., 30.), (45., 30., 43.)])
 @pytest.mark.parametrize("falls", [False, True])

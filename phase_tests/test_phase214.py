@@ -421,7 +421,7 @@ def test_v28_columns_through_the_extractor():
       msgs.append(e)
     return msgs
   r = rx.extract(log())
-  assert int(r["version"]) == rx.VERSION == 30 and "v28 " in rx.__doc__.splitlines()[0]
+  assert int(r["version"]) == rx.VERSION == 31 and "v28 " in rx.__doc__.splitlines()[0]
   want = dict(sp_hand_conf=(i % 256) / 255.0, sp_hand_shadow=((i * 3) % 251) * 0.004, sp_hand_ema=((i * 5) % 256) * 4.0,
               sp_hand_hold=((i * 11) % 251) * 0.004, sp_gain_sent=((i * 7) % 251) * 0.004)
   for k, x in want.items():   # row k holds the last message before its carState: the one of frame k - 1 (as the v24 columns)

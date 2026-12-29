@@ -73,7 +73,9 @@ DROPPED_CC = ("curve_trim", "trim_resid_lp", "eb_", "xl_", "mdps_comp_", "kick_"
               # Phase 264: the let-go lift's own state (constant with LETGO_LIFT = False; absent before it)
               "lgl_",
               # Phase 319: the sudden-grab step's own state (absent with GRAB_GAIN_FALL = False; absent before it)
-              "ggf_")
+              "ggf_",
+              # Phase 325: the let-go hold's own state (absent with LETGO_HOLD_FIRST = False; absent before it)
+              "lgh_")
 DROPPED_CTL = ("_steer_legacy", "_steer_profile", "_turn_exit", "_lookahead_", "_lat_cmd_lp", "_klane_lp", "_absdc_slow",
                "_delay_match", "_delay_extra_eff",
                "_ant_pkey",   # holds id() values: differs between two processes of one tree

@@ -112,6 +112,7 @@ def test_constants():
   assert P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0 and P.FAST_RETURN_NM == 120.0
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 def test_kill_switch_is_the_road_build_bit_for_bit():
   # Phases 162 and 172 ship in the same build and are pinned by their own tests: held off here

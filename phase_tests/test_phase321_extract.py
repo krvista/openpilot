@@ -68,7 +68,7 @@ def test_factory_camera_shape():
       assert d[f"fcam_{key}_{side}"][20] == pytest.approx(CAM[f"Info_{name}Ln{sig}"], abs=res)
   assert (d["fcam_dpt_l"][20], d["fcam_dpt_r"][20]) == (1, 2)
   assert (d["fcam_ql"][20], d["fcam_qr"][20]) == (3, 2) and d["fcam_l"][20] == pytest.approx(-1.71, abs=0.004)
-  assert d["version"] == 30
+  assert d["version"] == 31
 
 
 def test_bus_1_wins():

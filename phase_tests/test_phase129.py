@@ -48,6 +48,7 @@ def test_shipped():
   assert P(make_cp()).STEER_THRESHOLD == 350 and P.ACIGAIN_PRESS_RAW_NM == 350.0 and P.FAST_RETURN_TOP_NM == 280.0
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 def test_kill_switch_identical_to_head(monkeypatch):
   monkeypatch.setattr(P, "EARLY_YIELD_MADS", False)
   assert scenario_trace() == HEAD_DIGEST

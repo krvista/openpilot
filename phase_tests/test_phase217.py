@@ -365,6 +365,7 @@ def test_no_press_no_floor():
 
 
 # ---------------------------------------------------------------- continuity
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: its gain rises by its own rate; pinned in test_phase325.py)
 @pytest.mark.parametrize("seed", range(70, 82))
 def test_no_gain_step_beyond_the_rate_caps(seed):
   rows = fuzz(seed)

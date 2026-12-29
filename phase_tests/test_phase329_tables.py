@@ -75,8 +75,9 @@ STEPS = (
   ("_press_floor", ("pf_last_c", "pf_base_c")),  # Phase 217: the lean is the difference of the two (no register of its own)
   ("_avoid_first_off_wire", ("af_c",)),          # Phase 221
   ("_hand_lane_gap_wire", ("hlg_c",)),           # Phase 263
+  ("_letgo_hold_first", ("lgh_c",)),             # Phase 325
 )
-SHIFTS = ("mzc_bus_c", "cc_q", "la_q", "pto_c", "pf", "af_c", "hlg_c")   # 'pf' = the press floor's pair
+SHIFTS = ("mzc_bus_c", "cc_q", "la_q", "pto_c", "pf", "af_c", "hlg_c", "lgh_c")   # 'pf' = the press floor's pair
 PF_PAIR = ("pf_last_c", "pf_base_c")
 
 EXEMPT_SHIFT = {
@@ -87,6 +88,17 @@ EXEMPT_SHIFT = {
   ("clone", "pf"):
     ("the relay check does not read the press floor's registers at all, so a clone and the controller cannot come to "
     "different relay bits through them (asserted below: a name the check does not read needs no entry here)"),
+}
+# card.py logs single parts of the sum for one analysis (Phase 198) and claims no complete list: a shift that is not
+# logged there on its own needs its reason here, one by one
+EXEMPT_CARD = {
+  "mzc_bus_c": "logged on its own as carStateSP.mdpsZeroCompDeg (the zero-offset shift, from the car controller's own accessor)",
+  "cc_q": "a part of the sum only: no message field of its own was made for it (Phase 162)",
+  "af_c": "a part of the sum only; it is a part of la_q, which is logged, taken off again (Phase 221)",
+  "hlg_c": "not in the sum for its written reason; the angle really sent is logged on its own (finalBusAngleDeg)",
+  "pf": "not in the sum (open point above); the angle really sent is logged on its own (finalBusAngleDeg)",
+  "lgh_c": ("in the sum (mdpsZeroBusDeg) and in the angle really sent (finalBusAngleDeg); no message field of its own: the "
+            "stage shows in the log as the sum less its logged parts on frames after a let-go below 60 km/h"),
 }
 OPEN_SHIFT = {
   ("sum", "pf"):
@@ -182,9 +194,9 @@ def test_the_output_check_sits_after_the_last_step_and_before_the_packer():
 
 def test_every_shift_has_a_verdict_in_every_list():
   lists, _ = _lists()
-  assert lists == {"sum": {"mzc_bus_c", "cc_q", "la_q", "pto_c", "af_c"},
-                   "relay": {"mzc_bus_c", "cc_q", "la_q", "pto_c", "af_c", "hlg_c"},
-                   "clone": {"la_q", "pto_c"},
+  assert lists == {"sum": {"mzc_bus_c", "cc_q", "la_q", "pto_c", "af_c", "lgh_c"},
+                   "relay": {"mzc_bus_c", "cc_q", "la_q", "pto_c", "af_c", "hlg_c", "lgh_c"},
+                   "clone": {"la_q", "pto_c", "lgh_c"},
                    "card": {"la_q", "pto_c"}}, lists
   for name in ("sum", "relay", "clone"):
     for s in SHIFTS:
@@ -194,6 +206,10 @@ def test_every_shift_has_a_verdict_in_every_list():
     assert name in lists and s in SHIFTS and s not in lists[name] and (len(why) > 20 or why.startswith("as ")), (name, s)
   # card.py logs single steps of the sum on their own; it claims no complete list, only that each is a part of the sum
   assert lists["card"] <= lists["sum"]
+  for s in SHIFTS:
+    assert (s in lists["card"]) != (s in EXEMPT_CARD), s
+  assert all(len(why) > 20 for why in EXEMPT_CARD.values())
+  assert "CS_SP.mdpsZeroCompDeg" in text(CARD_PATH) and "sp.finalBusAngleDeg = " in text(os.path.join(os.path.dirname(CARD_PATH), "steering_log.py"))
   assert "two of the steps in mdpsZeroBusDeg on their own" in text(CARD_PATH)
 
 
@@ -225,6 +241,7 @@ SOURCE_SETS = {
   "lgl_bl_age": ((LAMP, OP_BLINKER, OP_LC, LC_ON), "last"),       # Phase 264: the let-go lift
   "_press_floor": ((LAMP, OP_BLINKER, OP_LC, LC_ON), "this"),     # Phase 217
   "_hand_lane_gap_wire": ((LAMP, OP_BLINKER, OP_LC, LC_ON), "this"),   # Phase 263
+  "_letgo_hold_first": ((LAMP, OP_BLINKER, OP_LC, LC_ON), "this"),     # Phase 325 (and Phase 264's age of the same sources)
   "_grab_gain_fall": ((LAMP, OP_BLINKER, OP_LC, LC_ON), "this"),  # Phase 319 / 326
 }
 FULL_SET = "bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active)"
@@ -256,15 +273,16 @@ def test_the_blinker_source_sets_are_the_table():
   assert m, "lgl_bl_age"
   assert "self._letgo_lift(CC, fr_clean, fr_grip, _tqa, blinker_on or op_lc_active," in body
   got["lgl_bl_age"] = (_sources(m.group(1)), "last" if body.index("self._letgo_lift(") < body.index("self._gain_caps(") else "this")
-  # set 3 (lc_on of this frame): the three last steps get one and the same expression
-  assert body.count(FULL_SET) == 3 and src.count(FULL_SET) == 3
-  for step in ("_press_floor", "_hand_lane_gap_wire", "_grab_gain_fall"):
+  # set 3 (lc_on of this frame): the four last steps get one and the same expression
+  assert body.count(FULL_SET) == 4 and src.count(FULL_SET) == 4
+  for step in ("_press_floor", "_hand_lane_gap_wire", "_letgo_hold_first", "_grab_gain_fall"):
     at = body.index(f"self.{step}(")
     call = body[at:body.index(FULL_SET, at) + len(FULL_SET)]
-    assert call.count("self._") == 1 or step == "_press_floor", step        # (the expression belongs to this call)
+    # (the expression belongs to this call: no other step's call lies between; the panda window helper is no step)
+    assert call.count("self._") - call.count("self._press_floor_window(") == 1 or step == "_press_floor", step
     got[step] = (_sources(FULL_SET), "this" if at > body.index("self._gain_caps(") else "last")
   assert got == SOURCE_SETS, got
-  # no further reader of op's own blinker: these five, the blind-spot side test of op's lane change, and the side of the
+  # no further reader of op's own blinker: these six, the blind-spot side test of op's lane change, and the side of the
   # lamp the grab step's hand-over gets (Phase 326: the driver's lamp or op's, per side)
   left = [ln.strip() for ln in src.splitlines()
           if re.search(r"\bCC\.(left|right)Blinker\b", ln) and not ln.strip().startswith("#") and FULL_SET not in ln]
@@ -299,9 +317,10 @@ def test_the_lane_change_hold_is_written_in_one_step_only():
   body = seg(CC_PATH, _frame_function())
   cut = body.index("self._gain_caps(")
   assert len(re.findall(r"self\.lc_on\b", body[:cut])) == 1 and "self.lgl_keep = bool(blinker_on and solo and not fr_grip and not self.lc_on" in body[:cut]
-  assert len(re.findall(r"self\.lc_on\b", body[cut:])) == 3
+  assert len(re.findall(r"self\.lc_on\b", body[cut:])) == 4
   assert len(re.findall(r"self\.lc_on\b", seg(CC_PATH, fn["_letgo_lift"]))) == 2
-  # each of the five readers keeps its own 'frames since' register and its own hold length
+  # each of the five readers before Phase 325 keeps its own 'frames since' register and its own hold length; the let-go
+  # window's first stage (Phase 325) has none: it reads Phase 264's (lgl_bl_age)
   val = text(VAL_PATH)
   for reg, const in (("ay_bl_age", "ACCEL_YIELD_CURVE_BLINKER_FRAMES"), ("lgl_bl_age", "LETGO_LIFT_BLINKER_FRAMES"),
                      ("pf_blink", "PRESS_FLOOR_BLINKER_FRAMES"), ("hlg_blink", "HAND_LANE_GAP_BLINKER_FRAMES"),

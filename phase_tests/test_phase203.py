@@ -153,6 +153,8 @@ def test_the_step_is_the_last_thing_on_the_message_and_changes_the_gain_only():
   sets = [m.group(0) for m in re.finditer(r"[^\n]*\b(gain_tx|bus_tx)\s*(,[^=\n]*)?=[^=][^\n]*", tail.split("\n", 3)[3])]
   assert [x.strip() for x in sets] == ["gain_tx, self.hcc_bound = self.hcc_cap, True", 'gain_tx, bus_tx, wire_active = self._press_floor(', 'gain_tx, bus_tx = self._avoid_first_off_wire(',
                                        'gain_tx, bus_tx = self._hand_lane_gap_wire(',
+                                       # (Phase 325, later: the gain first after a let-go, its bounds in test_phase325.py)
+                                       'gain_tx, bus_tx = self._letgo_hold_first(',
                                        # (Phase 319, later: one more min on the gain, its bounds in test_phase319.py)
                                        'gain_tx = self._grab_gain_fall(gain_tx, bus_tx, _af_act, _ggf_yield, steer_torque_safe, steer_angle_safe, _mz_s2,',
                                        # (Phase 327, later: the output check's passive frame - gain 0 at the wheel angle; test_phase327.py)
@@ -1406,6 +1408,7 @@ def _sum(rows):
   return tot
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
@@ -1447,6 +1450,7 @@ def whole_share():
   P.POST_STEP_BEYOND_LIMIT, P.LANE_AVOID_OFF_WIRE_PLAY, P.LANE_AVOID_OFF_WIRE_AHEAD = saved
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)
@@ -1457,6 +1461,7 @@ def test_drives_with_the_share_whole_on_the_bus(rec, whole_share):
   assert tot["alone"] > 5 and tot["cut"] > 50
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("before_phase214")   # (Phase 214, later: its log state hand_log follows the gain sent, which this switch changes - held off)

@@ -59,6 +59,7 @@ def swings(peak):
   return x
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: its bus angle stands nearer to the wheel)
 def test_the_bus_does_not_stand_still_behind_torque_swings():
   rows = swings(140.0)
   on, off = t.run(rows)[0], t.run(rows, **OFF)[0]

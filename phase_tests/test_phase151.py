@@ -175,6 +175,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 @pytest.mark.usefixtures("_before_phase203")
 def test_kill_is_head_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend
@@ -183,6 +184,7 @@ def test_kill_is_head_bit_for_bit(monkeypatch):
     assert _trace(False) == HEAD_DIGEST_DRY
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 @pytest.mark.usefixtures("_before_phase203")
 def test_dry_is_head_bit_for_bit(monkeypatch):
   monkeypatch.setattr(P, "CMD_CATCHUP", False)   # Phase 162 (later): one 0.1-deg step on the bus angle on a confirmed trend

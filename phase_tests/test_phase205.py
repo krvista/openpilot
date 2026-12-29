@@ -129,6 +129,7 @@ def _before_phase203():
   P.PULL_AWAY_CUT = saved
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase213")   # (Phase 213, later: its lift carries GC_LIFT too; test_phase213 runs these statements with it on)
 @pytest.mark.usefixtures("_before_phase203")
@@ -242,6 +243,7 @@ def _sent_with_the_pull_away_cut(cc, m, tap, k):
   return pull, held
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_with_the_pull_away_cut_a_fall_to_the_gain_sent_has_a_bit(tap_pull, seed):
@@ -408,6 +410,7 @@ def _places_are_the_taps(r, k):
   return own, shift, last, sent
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 def test_the_phase176_lift_is_the_place_before_the_last_steps_and_has_its_own_bit(watch):
   import phase_tests.test_phase176 as t176
   t176.run(t176.scenario(), on=True)                             # hard throttle in a hands-off curve: the message keeps the gain
@@ -505,6 +508,7 @@ def _count_cap_rows(off, on):
   return n
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 def test_the_count_form_freeze_cap_is_the_gain_sent_and_has_its_own_bit(watch):
   import phase_tests.test_phase204 as t204
@@ -997,7 +1001,7 @@ def test_v24_columns_through_the_extractor_and_the_sidecar():
   i = np.arange(n - 1)
   msgs = _log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 30 and "v24 " in rx.__doc__.splitlines()[0]   # (Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
+  assert int(r["version"]) == rx.VERSION == 31 and "v24 " in rx.__doc__.splitlines()[0]   # (Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
   # row k holds the last message before its carState: the one of frame k - 1, itself, not interpolated
   want = dict(sp_gain_own=(i % 251) * 0.004, sp_gain_shift=((i * 3) % 251) * 0.004, sp_gain_last=((i * 5) % 251) * 0.004,
               sp_gain_sent=((i * 7) % 251) * 0.004, sp_gain_why=(i * 331) % 65536, cc_lat_cap=(i // 3) % 2 == 1,

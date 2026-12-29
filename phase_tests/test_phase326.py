@@ -67,6 +67,7 @@ def _digest():
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: the digest is of the message before its stage; as shipped in test_phase325.py)
 def test_the_kill_is_the_build_before():
   assert P.GRAB_GAIN_TURN_HANDOVER is True and (SPAN, UP) == (25, 0.04)
   assert _digest() == HEAD_DIGEST

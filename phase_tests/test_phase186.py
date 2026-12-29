@@ -46,7 +46,7 @@ def _before_phase201_hard(request):
 
 
 @pytest.fixture
-def curve():
+def curve(before_phase323):
   saved = cd.LANE_AVOID_WITHHELD_CURVE, cd.LANE_INNER_SHARE
   cd.LANE_AVOID_WITHHELD_CURVE = True
   cd.LANE_INNER_SHARE = False   # (Phase 189 adds a share of its own to the withheld one: test_phase189.py)

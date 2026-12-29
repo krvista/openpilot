@@ -163,6 +163,7 @@ def _fuzz(seed, n=2500):
   return sc, wh
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: raises the gain on frames without a hand; with it: the next test)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
 @pytest.mark.usefixtures("_before_phase203")
@@ -188,6 +189,26 @@ def test_rule_1_with_all_three(seed):
     if k and new[k - 1][0] and base[k - 1][0] and not sc['rej'][k] and abs(b[1] - base[k - 1][1]) <= b[8]:
       assert abs(r[1] - new[k - 1][1]) <= r[8], k
   assert strict > 150 and (both > 50 or seed % 4 == 0)
+
+
+@pytest.mark.usefixtures("before_phase319")
+@pytest.mark.usefixtures("before_phase217")
+@pytest.mark.usefixtures("_before_phase203")
+@pytest.mark.parametrize("seed", range(1, 13))
+def test_rule_1_with_the_first_stage_of_a_let_go(seed):
+  """the same tracks with Phase 325 as shipped against the build without it: the same activity, and on every strict frame
+  neither the gain nor gain x |bus - wheel| (both angle frames) above that build's"""
+  sc, wh = _fuzz(seed)
+  base, new = run(sc, wh, LETGO_HOLD_FIRST=False), run(sc, wh)
+  strict = 0
+  for k, (b, r) in enumerate(zip(base, new, strict=True)):
+    assert r[0] == b[0] and r[3] == b[3], k
+    if r[0] and r[3]:
+      strict += 1
+      assert r[2] <= b[2] + 1e-9, k
+      for w in (r[4], r[5]):
+        assert r[2] * abs(r[1] / 10 - w) <= b[2] * abs(b[1] / 10 - w) + 1e-6, (k, r, b)
+  assert strict > 150
 
 
 # ---- closed loop with the real panda code (test_invariants.run) --------------------------------------------------------
@@ -453,7 +474,7 @@ def test_relay_telemetry_of_a_shift_does_not_keep_a_clone_alive():
   """the Phase 145 clone does not know the two shifts, so its relay telemetry can differ from the controller's for as long
   as one is on the bus: left out of the comparison then, compared as before without a shift"""
   s = inspect.getsource(ccmod.CarController._p145_same)
-  assert "if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c):" in s
+  assert "if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c or getattr(self, 'lgh_c', None) is not None):" in s
 
 
 def test_flags_name_the_two_shifts():

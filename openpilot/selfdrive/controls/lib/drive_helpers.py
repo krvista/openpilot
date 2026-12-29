@@ -82,11 +82,15 @@ PLAN_WIN_HALF_S = 0.3
 PLAN_WIN_SPEEDS_MS = (19.44, 22.22)   # 70 -> 80 km/h ramp
 PLAN_WIN_MIN_T = 0.05
 
+def plan_speed_weight(vego, speeds):
+  """0 -> 1 over the speed ramp `speeds`: the share of a plan selection (window, smoother) in the action"""
+  return float(np.interp(vego, speeds, (0.0, 1.0)))
+
 def get_curvature_from_plan_win(yaws, yaw_rates, t_idxs, vego, action_t, pressed=False):
   k0 = get_curvature_from_plan(yaws, yaw_rates, t_idxs, vego, action_t)
   if PLAN_WIN_HALF_S <= 0.0 or pressed:
     return k0
-  w = float(np.interp(vego, PLAN_WIN_SPEEDS_MS, (0.0, 1.0)))
+  w = plan_speed_weight(vego, PLAN_WIN_SPEEDS_MS)
   if w <= 0.0:
     return k0
   ts = np.maximum(action_t + np.linspace(-PLAN_WIN_HALF_S, PLAN_WIN_HALF_S, 5), PLAN_WIN_MIN_T)
@@ -94,6 +98,215 @@ def get_curvature_from_plan_win(yaws, yaw_rates, t_idxs, vego, action_t, pressed
   if not np.isfinite(kw):
     return k0
   return k0 + w * (kw - k0)
+
+# i6n Phase 323: the plan action in time. The window above takes the mean of the action formula over neighbouring plan
+# points of ONE model frame; about three quarters of the wheel reversals beyond the need in compound and S-bends come
+# from the action changing between frames (the bend is planned again while it is driven, 0.2-1 Hz). PlanSmoother is the
+# same selection over successive frames: a low-pass of the action (PLAN_SMOOTH_TAU_S) read the same time further along
+# the plan, so what the plan already holds is not delayed. Two things go round the low-pass and are not delayed either:
+# the plan's own change over that time, and the model's answer to what the control itself did to the car's place (lane
+# terms, limits and the smoother's own part since the last reset, counted with PLAN_SMOOTH_MODEL_*) - without it a push
+# of the lane terms, e.g. on a false line, moved the car further than with the unsmoothed action.
+# The low-pass may take the car beside the path of the unsmoothed action only inside a tube: the count e (m, + right)
+# may grow on a side as far as the unsmoothed path has tyre clearance to that side's lane line above
+# PLAN_SMOOTH_FLOOR_M (lines of this frame, at the car and along the plan), at most PLAN_SMOOTH_MAX_M; beyond it the
+# change is taken back. No bend side is used, so the change-over of an S is no special case.
+# - A tyre within PLAN_SMOOTH_TIGHT_M of a line: the weight and the allowed offset go to 0 (PLAN_SMOOTH_TIGHT_DOWN per
+#   second), the take-back stays on; open again slowly after PLAN_SMOOTH_TIGHT_HOLD frames.
+# - A weak or unreadable line: the weight goes to 0 the same way and the allowed offset shrinks to what is in use.
+# - A line reading that jumps (PLAN_SMOOTH_JUMP_M at the car within one frame): the reading before the jump is kept
+#   for up to PLAN_SMOOTH_JUMP_FRAMES and the allowed offset does not grow meanwhile. Both lines jumping the same way
+#   with the lane width kept is the car that moved (a push from the side): nothing is held.
+# - Like the window it is bypassed under a hand (press, raw torque; PLAN_SMOOTH_HAND_FRAMES after) and below its speed
+#   ramp, where the memory is cleared and only an offset that is left is still taken back.
+# - A blinker, a lane change, lateral control off, and an action, plan or speed that is missing, of the wrong length or
+#   not a number: the action is handed on untouched and no memory is left.
+# One step per model frame; the caller owns the kill switch.
+PLAN_SMOOTH_TAU_S = 0.2
+PLAN_SMOOTH_ACTION_S = 0.42                    # the plan time the action stands for
+PLAN_SMOOTH_SPEEDS_KPH = (40.0, 50.0)          # weight 0 -> 1
+PLAN_SMOOTH_FLOOR_M = 0.40                     # 0.30 m of free tyre clearance + the lane reading error
+PLAN_SMOOTH_MAX_M = 0.15
+PLAN_SMOOTH_BAND_M = 0.015                     # the change fades over this distance beyond the allowed offset
+PLAN_SMOOTH_RETURN = 3.0                       # m/s2 per m beyond it
+PLAN_SMOOTH_RETURN_CAP = 0.5                   # m/s2
+PLAN_SMOOTH_PREDICT_S = 0.6                    # the offset is looked at this far ahead (offset + rate x time)
+PLAN_SMOOTH_CREDIT_MPS = (0.05, 0.5)           # the allowed offset grows / shrinks at most this fast
+PLAN_SMOOTH_PREVIEW_S = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5)   # clearance at the car and along the plan
+PLAN_SMOOTH_HALF_M = 0.94                      # camera to the outer tyre face
+PLAN_SMOOTH_LINE_PROB = 0.5
+PLAN_SMOOTH_TIGHT_M = (0.30, 0.45)             # weight 0 -> 1 by the smaller clearance
+PLAN_SMOOTH_TIGHT_UP = 0.3                     # per second
+PLAN_SMOOTH_TIGHT_DOWN = 2.0
+PLAN_SMOOTH_TIGHT_HOLD = 40                    # model frames
+PLAN_SMOOTH_HAND_NM = 60.0
+PLAN_SMOOTH_HAND_FRAMES = 10                   # model frames
+PLAN_SMOOTH_MODEL_S = 0.36                     # the model's answer to an offset: m/s2 per m ...
+PLAN_SMOOTH_MODEL_C = ((30.0, 45.0, 75.0, 105.0, 130.0), (0.070, 0.062, 0.052, 0.043, 0.038))   # ... and 1/m per rad of heading
+PLAN_SMOOTH_ANSWER = 1.0                       # share of the model's answer to the control's own additions that goes round the low-pass
+PLAN_SMOOTH_JUMP_M = 0.08                      # a line reading at the car that moves this far in one frame is held ...
+PLAN_SMOOTH_JUMP_FRAMES = 40                   # ... for at most this many model frames (0 = taken at once)
+PLAN_SMOOTH_DONE_M = 0.001                     # below the active speed: an offset count under this (m, m/s) is dropped
+
+
+class PlanSmoother:
+  __slots__ = ("e", "de", "te", "tde", "ys", "hold", "credit", "gate", "gate_hold", "room", "seen", "at", "unsure")
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    """no memory at all: the next frame starts closed"""
+    self.e = self.de = 0.0
+    self.te = self.tde = 0.0
+    self.close()
+
+  def close(self):
+    """the low-pass, the allowed offset and the line memory are cleared; the count of the offset is kept, so what is
+    left of it is still taken back"""
+    self.ys = None
+    self.hold = 0
+    self.credit = [0.0, 0.0]
+    self.gate = 0.0
+    self.gate_hold = 0
+    self.room = 0.0
+    self.seen = [None, None]
+    self.at = [None, None]
+    self.unsure = [0, 0]
+
+  @staticmethod
+  def clearance(lines, v):
+    """per side (left, right): (tyre clearance in m to the lane line at the car, the smallest of that and the plan's
+    along PLAN_SMOOTH_PREVIEW_S, line strong); None when the frame cannot be read.
+    lines = (x left, y left, x right, y right, plan x, plan y, prob left, prob right)"""
+    if lines is None:
+      return None
+    try:
+      xl, yl, xr, yr, px, py, pl, pr = lines
+      xs = np.minimum(np.array(PLAN_SMOOTH_PREVIEW_S) * v, min(xl[-1], xr[-1], px[-1]))
+      y = np.interp(xs, px, py)
+      y = y - y[0]
+      cl = y - np.interp(xs, xl, yl) - PLAN_SMOOTH_HALF_M
+      cr = np.interp(xs, xr, yr) - y - PLAN_SMOOTH_HALF_M
+      out = ((float(cl[0]), float(np.min(cl)), float(pl) >= PLAN_SMOOTH_LINE_PROB),
+             (float(cr[0]), float(np.min(cr)), float(pr) >= PLAN_SMOOTH_LINE_PROB))
+    except (IndexError, TypeError, ValueError):
+      return None
+    if not (np.isfinite(out[0][0]) and np.isfinite(out[0][1]) and np.isfinite(out[1][0]) and np.isfinite(out[1][1])
+            and np.isfinite(pl) and np.isfinite(pr)):
+      return None
+    return out
+
+  def _read(self, lines, v):
+    """the clearance the tube works with, left / right; None = not known. One line reading that moves by more than
+    PLAN_SMOOTH_JUMP_M at the car within one frame is no movement of the car or the road: the reading before it is
+    kept for up to PLAN_SMOOTH_JUMP_FRAMES, then the new one is taken. Both readings moving that far the same way, the
+    lane as wide as before, is the car being moved: they are taken at once. A weak line is unknown at once."""
+    cs = self.clearance(lines, v)
+    out = [None, None]
+    moved = False
+    if cs is not None and cs[0][2] and cs[1][2] and self.at[0] is not None and self.at[1] is not None:
+      dl, dr = cs[0][0] - self.at[0], cs[1][0] - self.at[1]
+      moved = min(abs(dl), abs(dr)) > PLAN_SMOOTH_JUMP_M and abs(dl + dr) <= PLAN_SMOOTH_JUMP_M
+    for i in (0, 1):
+      at, low, strong = cs[i] if cs is not None else (None, None, False)
+      jump = strong and not moved and self.at[i] is not None and abs(at - self.at[i]) > PLAN_SMOOTH_JUMP_M
+      if jump and self.unsure[i] < PLAN_SMOOTH_JUMP_FRAMES:
+        self.unsure[i] += 1
+        out[i] = self.seen[i]
+      elif strong:
+        self.unsure[i] = 0
+        self.at[i], self.seen[i] = at, low
+        out[i] = low
+      else:
+        self.unsure[i] = 0
+        self.at[i] = self.seen[i] = None
+    return out
+
+  def step(self, k, yaw_rates, speeds, t_idxs, vego, hand, turn, lines, added=0.0):
+    """the action of this model frame (1/m) from the frame's action k and its plan. k, with no memory left, when the
+    action, the plan or the speed is missing, short or not a number, and with a blinker or a lane change (turn).
+    added (1/m): what the control put on top of the last frame's action (lane terms, limits)."""
+    try:
+      wz = np.asarray(yaw_rates, dtype=np.float64)
+      vx = np.asarray(speeds, dtype=np.float64)
+      ok = (wz.ndim == 1 and len(wz) == len(vx) == len(t_idxs) and bool(np.all(np.isfinite(wz))) and bool(np.all(np.isfinite(vx)))
+            and bool(np.isfinite(k)) and bool(np.isfinite(vego)) and bool(np.isfinite(added)))
+    except (TypeError, ValueError):
+      ok = False
+    if not ok or turn:
+      self.reset()
+      return k
+    dt = DT_MDL
+    v = max(float(vego), 5.0)
+    v2 = v * v
+    w = plan_speed_weight(v * 3.6, PLAN_SMOOTH_SPEEDS_KPH)
+    turn_c = float(np.interp(v * 3.6, *PLAN_SMOOTH_MODEL_C)) * v       # the model's answer per m/s of sideways speed
+    if w <= 0.0:
+      # below the active speed: closed, and nothing is kept but the count of an offset that is still being taken back
+      self.close()
+      self.te = self.tde = 0.0
+      if abs(self.e) < PLAN_SMOOTH_DONE_M and abs(self.de) < PLAN_SMOOTH_DONE_M:
+        self.e = self.de = 0.0
+        return k
+      d = 0.0
+    else:
+      kp = wz / np.maximum(vx, 5.0)
+      t0 = PLAN_SMOOTH_ACTION_S
+      # the model's answer to what the control itself did to the car's place (its own additions since the last reset)
+      # is not news of the plan: it goes round the low-pass, so the smoother does not delay it
+      ans = PLAN_SMOOTH_ANSWER * -(PLAN_SMOOTH_MODEL_S * self.te + turn_c * self.tde) / v2
+      kl = k - ans + float(np.interp(t0 + PLAN_SMOOTH_TAU_S, t_idxs, kp) - np.interp(t0, t_idxs, kp))
+      self.ys = kl if self.ys is None else self.ys + (1.0 - np.exp(-dt / PLAN_SMOOTH_TAU_S)) * (kl - self.ys)
+      d = w * (self.ys + ans - k) * v2          # m/s2, + right
+      cl, cr = self._read(lines, v)
+      self.hold = PLAN_SMOOTH_HAND_FRAMES if hand else max(self.hold - 1, 0)
+      # the allowed offset to each side: the clearance of the unsmoothed path (the car is e further right) above the
+      # floor; it does not grow on a reading that is being held
+      for i, room in enumerate((None if cl is None else cl - self.e, None if cr is None else cr + self.e)):
+        if room is None:
+          tgt = min(self.credit[i], max(self.e if i else -self.e, 0.0))   # unknown: no more than what is in use now
+        else:
+          tgt = min(max(room - PLAN_SMOOTH_FLOOR_M, 0.0), PLAN_SMOOTH_MAX_M)
+        if self.unsure[i]:
+          tgt = min(tgt, self.credit[i])
+        self.credit[i] += min(max(tgt - self.credit[i], -PLAN_SMOOTH_CREDIT_MPS[1] * dt), PLAN_SMOOTH_CREDIT_MPS[0] * dt)
+      # tight lane or unknown line: the tube closes
+      known = [x for x in (cl, cr) if x is not None]
+      tight = min(max((min(known) - PLAN_SMOOTH_TIGHT_M[0]) / (PLAN_SMOOTH_TIGHT_M[1] - PLAN_SMOOTH_TIGHT_M[0]), 0.0), 1.0) if known else 1.0
+      tgt = tight if len(known) == 2 else 0.0
+      self.gate_hold = PLAN_SMOOTH_TIGHT_HOLD if tgt < 1.0 else max(self.gate_hold - 1, 0)
+      if tgt < self.gate:
+        self.gate = max(tgt, self.gate - PLAN_SMOOTH_TIGHT_DOWN * dt)
+      elif not self.gate_hold:
+        self.gate = min(tgt, self.gate + PLAN_SMOOTH_TIGHT_UP * dt)
+      # the allowed offset closes with the weight where a tyre is measured near a line (the offset is then taken back);
+      # with an unknown line the smoothing stops and the offset in use dies out by the model's own answer
+      if tight < self.room:
+        self.room = max(tight, self.room - PLAN_SMOOTH_TIGHT_DOWN * dt)
+      else:
+        self.room = max(self.room, self.gate)
+    lim = [x * self.room for x in self.credit]
+    p = self.e + PLAN_SMOOTH_PREDICT_S * self.de
+    over_l, over_r = -p - lim[0], p - lim[1]
+    over, sg = (over_r, 1.0) if over_r > over_l else (over_l, -1.0)
+    if sg * d >= 0.0:
+      d *= 1.0 - min(max(over / PLAN_SMOOTH_BAND_M, 0.0), 1.0)
+    d = d * self.gate - (sg * min(PLAN_SMOOTH_RETURN * over, PLAN_SMOOTH_RETURN_CAP) if over > 0.0 else 0.0)
+    if hand:
+      d = 0.0
+    elif self.hold:
+      d *= 1.0 - self.hold / float(PLAN_SMOOTH_HAND_FRAMES)
+    self.de += dt * (d - PLAN_SMOOTH_MODEL_S * self.e - turn_c * self.de)
+    self.e += dt * self.de
+    if w > 0.0:
+      self.tde += dt * (d + added * v2 - PLAN_SMOOTH_MODEL_S * self.te - turn_c * self.tde)
+      self.te += dt * self.tde
+    out = k + d / v2
+    if not (np.isfinite(out) and np.isfinite(self.e) and np.isfinite(self.de) and np.isfinite(self.te) and np.isfinite(self.tde)):
+      self.reset()
+      return k
+    return float(out)
 
 # i6n Phase 206 (log only: nothing reads the result but the two modeld's fill_plan_log, which writes it to
 # modelDataV2SP). Does the wheel turn on time at a corner entry? The action is the plan's curvature at action_t (the

@@ -123,6 +123,7 @@ def test_matched_letgo_hands_over(v_kph, req, held):
   assert unwind(on) < unwind(off) - 3.0
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: compares two chains; the hold holds the wheel in both)
 @pytest.mark.parametrize("v_kph,req,held", [(45.0, 55.0, 45.0), (35.0, -60.0, -48.0)])
 def test_unwinding_away_from_the_request_hands_over(v_kph, req, held):
   # the hand left the wheel short of op's request; it unwinds toward straight = away from the request

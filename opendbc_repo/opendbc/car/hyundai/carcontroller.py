@@ -199,6 +199,9 @@ _P145_OWN = frozenset(('p145_kind', 'p138_shadow', 'p138_v', 'p138_diff', 'p138_
 _P264_LGL = frozenset(('lgl_on', 'lgl_done', 'lgl_open', 'lgl_win', 'lgl_go', 'lgl_did', 'lgl_force', 'lgl_turn', 'lgl_bl_age', 'lgl_run',
                        'lgl_wheel', 'lgl_drop', 'lgl_save', 'lgl_keep', 'lgl_req', 'lgl_yield', 'lgl_fall', 'lgl_from', 'lgl_lead', 'lgl_aim', 'lgl_calm', 'lgl_plain',
                        'lgl_away'))
+# Phase 325: the state of the first stage of the same let-go window, on the message (values.py LETGO_HOLD_FIRST; before
+# Phase 319's step: nothing of the chain reads it, a clone never runs it). Not in __init__: it exists only while the stage runs.
+_P325_LGH = frozenset(('lgh_c', 'lgh_b_c', 'lgh_gain', 'lgh_force', 'lgh_end', 'lgh_in'))
 # the rain weight's residual (tau 10 s, never exactly 0) and the rates blended by it
 # Phase 148: the hold-climb freeze's own state and the message gain it lowered. A clone never runs the freeze (it is the
 # path without it), so the convergence check skips these (as before Phase 148, which had none of them, except
@@ -1931,10 +1934,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     if req is not None:
       self.lgl_req.append(req)
     # (the request moves in steps: its fall toward straight counts at once and fades out)
-    q = self.lgl_req
     if self.lgl_go and self.lgl_did:
-      back = math.copysign(1.0, wheel) * (q[0] - q[-1]) / (max(len(q) - 1, 1) * DT_CTRL) if q else 0.0     # deg/s
-      self.lgl_fall = max(back, self.lgl_fall * P.LETGO_LIFT_LEAD_FADE, 0.0)
+      self.lgl_fall = max(self._letgo_back(wheel), self.lgl_fall * P.LETGO_LIFT_LEAD_FADE, 0.0)
       lead = min(max(self.lgl_fall - P.LETGO_LIFT_LEAD_DPS, 0.0) * P.LETGO_LIFT_LEAD_S, P.LETGO_LIFT_LEAD_DEG)
       self.lgl_lead = min(max(lead, self.lgl_lead - P.LETGO_LIFT_LEAD_STEP), self.lgl_lead + P.LETGO_LIFT_LEAD_STEP)
     else:
@@ -1989,6 +1990,12 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       self.lgl_force = None
       return False
     return True
+
+  def _letgo_back(self, wheel: float) -> float:
+    """The one measure of a falling request in the let-go window (the lead of a lift, the hold of the message's first stage):
+    deg/s the request goes back toward straight on the wheel's side, over the kept requests (LETGO_LIFT_REQ_FRAMES)."""
+    q = self.lgl_req
+    return math.copysign(1.0, wheel) * (q[0] - q[-1]) / (max(len(q) - 1, 1) * DT_CTRL) if q else 0.0
 
   def _letgo_yield(self, gain, gap, wheel, sending):
     """Phase 264 (values.py LETGO_LIFT_YIELD_*): the message gain while the wheel stands outside the place a falling request
@@ -2078,6 +2085,94 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     else:
       self.lgl_force = gain * abs(gap) if self.lgl_on or turn or over or much or self.lgl_yield is not None else None
     return gain
+
+  def _letgo_hold_first(self, CS, gain_tx, bus_tx: float, wheel: float, s2, gov_can, hand: bool, off: bool, kph: float, active: bool):
+    """Phase 325 (values.py LETGO_HOLD_*): the first stage of the let-go window, on the finished message - the gain comes
+    first, with the bus angle near the wheel, and the bus angle goes to the request from there. The window itself is Phase
+    264's: its requests and their fall (_letgo_back), its time since the hand (lgl_calm), its lead and yield, its clean
+    let-go frames (fr_quiet), its blinker age, its speeds and its force limit. What Phase 264 does to the gain inside the
+    chain (_letgo_force) is in (gain_tx, bus_tx) already: that IS the message of the build with the switch off on every
+    frame, and nothing of the chain reads this stage's state. lgh_c: the shift of the bus angle (0.1 deg), lgh_gain: the
+    gain sent last, lgh_in: the build's gain of that frame, lgh_force: the limit on gain x |bus - wheel|, lgh_end: on the way back
+    to the build's message for good.
+    The force is taken off with the bus angle first and with the gain only for what is left (the gain is what holds a free
+    wheel); a bus angle that pulls away from the request (the request on the other side of the wheel) never has more than
+    the build's force (Phase 203).
+    Hand frame or `off` (blinker, rain, a frame of the press floor): gain and gain x |bus - wheel| not above the build's in both angle
+    frames, the angle back at the panda's window. Returns (gain, bus angle)."""
+    P, k0 = CarControllerParams, getattr(self, 'lgh_c', None)
+    s2_ok = s2 is not None and math.isfinite(s2) and math.isfinite(wheel)
+    off = bool(off or hand or not s2_ok)
+    ok = bool(active and gov_can is not None and gain_tx is not None and math.isfinite(bus_tx) and not getattr(CS, "tx_rejected", False))
+    q, calm = self.lgl_req, self.lgl_calm          # (the let-go state, read here once)
+    short, room, req, side = 0.0, None, 0.0, 0.0
+    if ok and not off and q:
+      req, side = q[-1], math.copysign(1.0, q[-1])
+      if side * wheel > 0.0:
+        # (less the way a falling request goes in LETGO_HOLD_AHEAD_S: the wheel is on its way back, too)
+        fall = max(self._letgo_back(wheel), 0.0)
+        room = side * (req - wheel)
+        if (abs(req) >= P.LETGO_LIFT_MIN_DEG and calm < P.LETGO_HOLD_FRAMES and self.lgl_yield is None
+            and fall <= P.LETGO_HOLD_FALL_SHARE * gov_can[0] * 0.1 / DT_CTRL):
+          short = room - max(self.lgl_lead, max(fall - P.LETGO_HOLD_FALL_DPS, 0.0) * P.LETGO_HOLD_AHEAD_S)
+    if not ok or (k0 is None and (off or short <= 0.0 or gain_tx >= P.LETGO_HOLD_GAIN or self.fr_quiet < P.FAST_RETURN_FRAMES
+                                  or calm > P.LETGO_HOLD_START_FRAMES or bool(self.gw_band_prev) or bool(self.slip_hold)
+                                  or not P.LETGO_LIFT_MIN_KPH <= kph < P.LETGO_LIFT_MAX_KPH)):
+      if k0 is not None:
+        del self.lgh_c, self.lgh_b_c, self.lgh_gain, self.lgh_force, self.lgh_end, self.lgh_in
+      return gain_tx, bus_tx
+    b_c = int(round(bus_tx * 10.0))
+    if k0 is None:                     # (the angle sent last frame is not known here: the stage starts next frame)
+      self.lgh_c, self.lgh_b_c, self.lgh_gain, self.lgh_force, self.lgh_end, self.lgh_in = 0, b_c, gain_tx, gain_tx * abs(bus_tx - wheel), False, gain_tx
+      return gain_tx, bus_tx
+    d_c, a_c = max(gov_can[0], abs(b_c - self.lgh_b_c)), max(gov_can[1], abs(b_c))   # (as Phase 221's window)
+    ref = self.lgh_b_c + k0            # the angle really sent last frame (the panda's reference)
+    wlo, whi = max(ref - d_c, -a_c), min(ref + d_c, a_c)
+    if wlo > whi:
+      wlo = whi = int(_clip(b_c, ref - d_c, ref + d_c))
+    # (as a lift: it goes on above LETGO_LIFT_MAX_KPH, not below LETGO_LIFT_MIN_KPH)
+    self.lgh_end = self.lgh_end or off or calm >= P.LETGO_HOLD_FRAMES or kph < P.LETGO_LIFT_MIN_KPH
+    if off:
+      n_c = int(_clip(b_c, wlo, whi))
+      gain = gain_tx if n_c == b_c else self._cc_force_gain(gain_tx, bus_tx, n_c / 10.0, wheel, s2, s2_ok, True)
+      if self.lgl_bl_age > P.LETGO_LIFT_BLINKER_FRAMES:      # (a hand after a cut: up by steps; a blinker frame is the build's)
+        gain = min(gain, math.floor((self.lgh_gain + P.LETGO_HOLD_RATE) / 0.004 + 1e-6) * 0.004)
+    else:
+      # (the stage adds no step of its own to the gain; a step the build's own gain makes this frame goes through)
+      up = max(P.LETGO_HOLD_RATE, gain_tx - self.lgh_in)
+      # the limit on the force: its own, by steps to LETGO_LIFT_FORCE_MAX, or the build's where that has more
+      self.lgh_force = min(self.lgh_force + P.LETGO_HOLD_FORCE_STEP, P.LETGO_LIFT_FORCE_MAX)
+      lim = max(self.lgh_force, gain_tx * abs(bus_tx - wheel))
+      if side and side * (bus_tx - wheel) < 0.0 < side * (req - wheel):
+        lim = gain_tx * abs(bus_tx - wheel)   # (a bus angle that pulls away from the request: never more than the build, Phase 203)
+      if short > 0.0 and not self.lgh_end:
+        gain = max(gain_tx, min(self.lgh_gain + P.LETGO_HOLD_RATE, P.LETGO_HOLD_GAIN))
+        n_c = int(round((wheel + _clip(bus_tx - wheel, -lim / gain, lim / gain)) * 10.0))
+      else:                            # back to the build's message
+        # (the angle by small steps outward only: a request that falls takes it along at the rate the panda allows)
+        step = P.LETGO_HOLD_BACK_DEG * 10.0 if (b_c - ref) * wheel > 0.0 else d_c
+        gain = self.lgh_gain + _clip(gain_tx - self.lgh_gain, -P.LETGO_HOLD_BACK_RATE, max(P.LETGO_HOLD_BACK_RATE, gain_tx - self.lgh_in))
+        n_c = int(_clip(b_c, ref - step, ref + step))
+      n_c = int(_clip(n_c, wlo, whi))
+      d = abs(n_c / 10.0 - wheel)
+      if room is not None and side * (n_c / 10.0 - wheel) > 0.0:
+        # (as Phase 264: a bus angle still beyond a request that fell pulls with the force of the request's own place only,
+        # + LETGO_HOLD_CUT_DEG: a request that only dips must not let the wheel fall. The bus angle goes there first and the
+        # gain goes down only for what the panda's window leaves: the gain is what holds the wheel)
+        cut = max(room + P.LETGO_HOLD_CUT_DEG, 0.0)
+        if room < 0.0 and gain > 0.0:      # (the request across the wheel: this pull is away from it, the build's at most)
+          cut = min(cut, gain_tx * max(side * (bus_tx - wheel), 0.0) / gain)
+        if d > cut:
+          n_c = int(_clip(int(side) * math.floor((side * wheel + cut) * 10.0 + 1e-6), wlo, whi))
+          d = abs(n_c / 10.0 - wheel)
+        if side * (n_c / 10.0 - wheel) > 1e-6:   # (still beyond the wheel: the window; not the rounding of an angle at the wheel)
+          lim = min(lim, gain * cut)
+      gain = min(gain, lim / d if d > 0.0 else gain, self.lgh_gain + up)     # (after a cut by steps, too)
+      gain = math.floor(gain / 0.004 + 1e-6) * 0.004
+    self.lgh_c, self.lgh_b_c, self.lgh_gain, self.lgh_in = n_c - b_c, b_c, gain, gain_tx
+    if self.lgh_end and n_c == b_c and abs(gain - gain_tx) < 1e-6:
+      del self.lgh_c, self.lgh_b_c, self.lgh_gain, self.lgh_force, self.lgh_end, self.lgh_in
+    return gain, (bus_tx if n_c == b_c else n_c / 10.0)
 
   def _gain_caps(self, CS, lat_on: bool, gain, active: bool, tq_raw: float, v_kph: float, blinker_on: bool, k_req: float):
     """Phase 111 (early yield) and Phase 112 (lane-change hold), values.py EARLY_YIELD_* / LC_HOLD_*. Both are caps on the
@@ -2197,8 +2292,10 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     """Phase 155 review r1: the shift on the bus at the last step (deg; card.py -> carStateSP.mdpsZeroBusDeg).
     Phase 162: bus angle - wire in total, i.e. with the trend catch-up step (cc_q; 0 with its kill). Phase 183: and the
     avoidance add (la_q). Phase 182: and the pre-turn removal (pto_c); both 0 with their kills. Phase 221: and the part of
-    the avoidance add taken off again (af_c; no attribute while there is none)."""
-    return ((self.mzc_bus_c if self.mdps_zero_comp_on() else 0) + self.cc_q + self.la_q + self.pto_c + getattr(self, 'af_c', 0)) / 10.0
+    the avoidance add taken off again (af_c; no attribute while there is none). Phase 325: and the shift of the let-go
+    window's first stage (lgh_c; no attribute while it does not run)."""
+    return ((self.mzc_bus_c if self.mdps_zero_comp_on() else 0) + self.cc_q + self.la_q + self.pto_c + getattr(self, 'af_c', 0)
+            + getattr(self, 'lgh_c', 0)) / 10.0
 
   def _mdps_zero_comp(self, CS, gain_tx, wire_tx: float, wheel: float, s2, gov_can, grip: bool, tqa: float,
                       active: bool):
@@ -2948,7 +3045,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
       # Phase 183 / 182: the avoidance add and the pre-turn removal as well, la_q / pto_c of the last frame.)
       req -= (self.mzc_bus_c + self.cc_q + self.la_q + self.pto_c) / 10.0
     _rh = self.rpf_tx_hist if (CarControllerParams.RAIN_POSTFILTER and self.p145_kind is None) else ()
-    req -= (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0)) / 10.0   # Phases 221, 263; Phase 265: once, not per history entry (same order of operations)
+    req -= (getattr(self, 'af_c', 0) + getattr(self, 'hlg_c', 0) + getattr(self, 'lgh_c', 0)) / 10.0   # Phases 221, 263, 325; Phase 265: once, not per history entry (same order of operations)
     # The old min() was NaN if the first difference was NaN, and ignored later NaNs.
     if math.isnan(req - self.gw_tx_hist[0]):
       return False
@@ -3312,6 +3409,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P319_GGF:   # Phase 319: the sudden-grab step's own state (a clone never runs it)
         continue
+      if k in _P325_LGH:   # Phase 325: the let-go hold's own state (a clone never runs it)
+        continue
       if k in _P217_PF:    # Phase 217: the press floor's own state (a clone never runs it)
         continue
       if k in _P207_LOG:   # Phase 207: log only (a clone never writes it)
@@ -3324,8 +3423,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         continue
       if k in _P205_LOG:   # Phase 205: telemetry only (a clone never writes it)
         continue
-      if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c):
-        continue           # Phase 182 / 183: the relay telemetry of a bus angle with a shift the clone does not know
+      if k in ('gw_relay', 'gw_flags') and (self.la_q or self.pto_c or getattr(self, 'lgh_c', None) is not None):
+        continue           # Phase 182 / 183 / 325: the relay telemetry of a bus angle with a shift the clone does not know
       w = sh.get(k)
       if isinstance(v, float):
         if not (isinstance(w, float) and (v == w or (v != v and w != w))):
@@ -6475,6 +6574,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
           CS, gain_tx, bus_tx, tx_angle, _hlg_wire, _press_fade, steer_torque_safe, steer_angle_safe, _mz_s2, _gov_can, fr_grip,
           bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active),
           bool(_pf_latch or getattr(self, 'pf_on', False) or getattr(self, 'pf_last_c', None) != getattr(self, 'pf_base_c', None)), _af_act)
+      # Phase 325 (values.py LETGO_HOLD_*): the first stage of Phase 264's let-go window, on the finished message - after a
+      # let-go in a bend the gain first, the bus angle near the wheel. With the window's own state, speed and blinker age.
+      if CarControllerParams.LETGO_HOLD_FIRST and CarControllerParams.LETGO_LIFT:
+        gain_tx, bus_tx = self._letgo_hold_first(
+          CS, gain_tx, bus_tx, steer_angle_safe, _mz_s2, self._press_floor_window(v_ego_safe) if (_pf_latch and _gov_can is None) else _gov_can,
+          _hand_any, bool(blinker_on or CC.leftBlinker or CC.rightBlinker or self.lc_on or op_lc_active)
+          or bool(_pf_latch or self.rain_active or self.lgl_bl_age <= CarControllerParams.LETGO_LIFT_BLINKER_FRAMES), _ap_kph, _af_act)
       # Phase 319 (values.py GRAB_GAIN_FALL): the last step on the message, on the gain only - a driver who takes the wheel
       # against op meets the yield target within a few frames instead of the slow fall before the EPS flag. Never above the
       # message it gets; a blinker / lane-change frame carries that message, but for the hand-over of a cap that stood when

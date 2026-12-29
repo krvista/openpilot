@@ -610,7 +610,7 @@ def _digest(runs):
   return h.hexdigest()[:24]
 
 
-def test_kill_is_the_build_before(sw, before_phase223):
+def test_kill_is_the_build_before(sw, before_phase223, before_phase323):
   assert _digest(RUNS_NO_FLAG) == BASE_DIGEST["no flag"]                  # the gate on, no blind-spot flag ever set
   shipped = _digest(RUNS_BSM + RUNS_PROB)
   sw.LANE_AVOID_WITHHELD_BSM = False                                      # the gate off: every drive, with and without a flag
@@ -862,7 +862,7 @@ def test_the_flag_changes_no_message():
 
 def test_extractor_columns_are_optional():
   rxm = _load("route_extract_p198", "route_extract.py")
-  assert rxm.VERSION == 30 and "v23 " in rxm.__doc__.splitlines()[0]   # (Phase 205: v24; Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
+  assert rxm.VERSION == 31 and "v23 " in rxm.__doc__.splitlines()[0]   # (Phase 205: v24; Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
   old = types.SimpleNamespace(pressFadeDeg=-1.0, cornerAhead=0.5, cornerAheadAddDeg=0.75, slipHoldSide=-1)
   assert rxm.share_fields(old) == (0.0, 0.0, 0) and rxm.ccsp_fields(old) == (-1.0, 0.5, 0.75, -1, 0.0)
   new = types.SimpleNamespace(laneShareWithheldDeg=0.5, laneShareInnerDeg=-0.25, laneShareInnerFlags=17)
@@ -959,7 +959,7 @@ def test_v23_columns_through_the_extractor_and_the_sidecar():
   i = np.arange(n - 1)
   msgs = _share_log(n)
   r = rx.extract(msgs)
-  assert int(r["version"]) == rx.VERSION == 30   # (Phase 205: v24; Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
+  assert int(r["version"]) == rx.VERSION == 31   # (Phase 205: v24; Phase 206: v25; Phase 210: v26; Phase 212: v27; Phase 214: v28)
   # row k holds the last message before its carState: the one of frame k - 1, itself (float32), not interpolated
   want = dict(cc_share_wh=f32(0.005 * i - 0.5), cc_share_in=f32(0.02 * i - 3.0), cc_share_why=(i * 11) % 4096,
               sp_share_bus=f32(0.1 * (i % 41 - 20)), sp_pto_bus=f32(-0.1 * (i % 13 - 6)), sp_share_flags=(i * 7) % 128)

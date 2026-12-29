@@ -195,6 +195,7 @@ def test_blinker_unchanged():
 
 
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the rule this test pins: under a press no more gain, force or bus motion than the build before)
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: after a let-go its bus angle follows the gain of the message, which the handover changes; strict frames: test_phase325.py)
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
 def test_nothing_in_strict_frames(seed, monkeypatch):
   """Flag, driver_pressed, or |torque| >= FAST_RETURN_NM not falling: the message is HEAD's (gain and wire), so gain and

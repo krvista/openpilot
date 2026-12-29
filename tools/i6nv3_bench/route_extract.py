@@ -1,4 +1,4 @@
-"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phases 263, 321): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
+"""One-pass route extractor (09-23; v2 10-02; v6 11-23; v8 11-26; v9 11-28; v23 12-23; v24 12-23; v25 12-23; v26 12-24; v27 12-24; v28 12-24; v29 Phase 222; v30 Phases 263, 321; v31 Phase 328): read a route's rlogs ONCE and save every 100 Hz series the i6nv3 probes
 need, so routes can be deleted from the disk-limited container right after extraction and analysed offline.
 
 Saved (carState-rate grid, T relative to the first log message):
@@ -224,9 +224,17 @@ Saved (carState-rate grid, T relative to the first log message):
       ol_y_r* = the outer lane lines (laneLines[0] / [3]) with ol_p_l / ol_p_r (their probability), re_y_l12 / 18 and
       re_y_r12 / 18 = the road edges (0 m: re_y_l / re_y_r; std: re_std_l / re_std_r), ll_y_l12 / 18 and ll_y_r12 / 18 =
       the own lines (0 m: ll_y_l / ll_y_r). A road edge is no proof of a curb.
+  v31 (Phase 328): front_obj = the factory unit's list of vehicles ahead and beside (bus 2, 0x235-0x248, 20 slots, about 32
+    cycles a second), one row per occupied slot and cycle, frames with a wrong checksum left out. Columns (FRONT_OBJ_COLS): t
+    (s, as T), cycle counter, slot, status (0x23 tracked; 0x2D / 0x28 the vehicle followed), age (cycles, up to 255), id,
+    motion, type (1 truck or bus, 2 car, 3 motorcycle, 4 bicycle, 5 pedestrian), distance ahead of the front bumper (m; 0 =
+    alongside), lateral position centre to centre (m, + = LEFT, in the car's frame, not corrected for the bend), relative
+    speed, lateral speed, ground speed (m/s), width, length (m). Decoded from recordings, not from a data sheet: the lateral
+    scale is uncertain by about 4 % and the lateral speed scale is not certain. No row = no vehicle listed or no such message.
   Fields a log does not have keep their defaults. extract(msgs) / parse_* are importable (phase_tests/test_phase75_extract.py).
 Usage: PYTHONPATH=... python tools/i6nv3_bench/route_extract.py <route> <out.npz> [log dir]
 """
+import binascii
 import glob
 import json
 import os
@@ -237,7 +245,7 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 
-VERSION = 30
+VERSION = 31
 ROAD_PTS = (0, 8, 10)   # v30: points of the model's distance grid (192 m x (i / 32)^2) at 0 / 12 / 18.75 m
 # Same previous-step timebase as sp_gain_sent. Mask all measurements with sp_final_valid.
 FINAL_FIELDS = ("finalBusValid", "finalBusActive", "finalBusAngleDeg", "finalBusGain", "laneAvoidFirstAppliedDeg",
@@ -252,6 +260,24 @@ MIN_FREE_MB = 100   # refuse to write an npz with less free space than this (a r
 def _s14(raw):
   raw &= 0x3FFF
   return raw - 0x4000 if raw & 0x2000 else raw
+
+
+# v31: name: (start bit, length, scale, offset), little-endian
+FRONT_OBJ = {"counter": (16, 8, 1, 0), "slot": None, "status": (24, 8, 1, 0), "age": (32, 8, 1, 0), "id": (40, 8, 1, 0),
+             "motion": (48, 4, 1, 0), "type": (52, 4, 1, 0), "dist": (64, 14, 0.05, 0.0), "lat": (78, 12, 0.05, -102.4),
+             "v_rel": (91, 12, 0.05, -100.0), "v_lat": (104, 10, 0.05, -25.0), "v_abs": (125, 12, 0.05, -100.0),
+             "width": (161, 6, 0.05, 0.0), "length": (168, 8, 0.05, 0.0)}
+FRONT_OBJ_COLS = ("t", *FRONT_OBJ)
+
+
+def parse_front_obj(addr, dd):
+  """v31: one slot (0x235-0x248, bus 2) as a row without the time; None for an empty slot or a wrong checksum."""
+  if len(dd) != 32 or dd[3] == 0:
+    return None
+  if (binascii.crc_hqx(dd[2:] + bytes((addr & 0xFF, addr >> 8)), 0) ^ 0x9F5B) != dd[0] | (dd[1] << 8):
+    return None
+  w = int.from_bytes(dd, "little")
+  return tuple(addr - 0x235 if f is None else ((w >> f[0]) & ((1 << f[1]) - 1)) * f[2] + f[3] for f in FRONT_OBJ.values())
 
 
 def parse_mdps(dd):
@@ -486,6 +512,7 @@ class Extractor:
     self.segs, self.seg_err = [], []
     self.pose, self.lln, self.enc = [], [], []   # v9
     self.fshape, self.road = [], []   # v30
+    self.fobj = []   # v31
     self.hod = []   # v10
     self.wiper = []   # v12
     self.wip3d7 = []  # v15
@@ -681,6 +708,10 @@ class Extractor:
             self.fcam_bus1 = self.fcam_bus1 or c.src == 1
             self.fcam.append((t, *parse_fcam(bytes(c.dat))))
             self.fshape.append((t, *parse_fcam_shape(bytes(c.dat))))
+        elif 0x235 <= c.address <= 0x248 and c.src == 2:   # v31
+          row = parse_front_obj(c.address, bytes(c.dat))
+          if row is not None:
+            self.fobj.append((t - self.t0, *row))
         elif c.address == 866 and c.src == 2 and len(c.dat) >= 8:
           self.lnc.append((t, c.dat[7] & 3, (c.dat[7] >> 4) & 3))
         elif c.address == 0x400 and c.src in (0, 1) and len(c.dat) >= 5:
@@ -914,6 +945,7 @@ class Extractor:
       sp_af_deg=res(sp, 33, kind="since"), sp_share_net_deg=res(sp, 34, kind="since"),
       sp_pf_active=res(sp, 35, kind="since") > 0.5, sp_pf_target=res(sp, 36, kind="since"),
       sp_pf_gain=res(sp, 37, kind="since"), cc_af_pct=res(self.ccsp, 22, kind="since"), cc_hand_gap=res(self.ccsp, 23, kind="since"),
+      front_obj=np.array(self.fobj, np.float32).reshape(-1, len(FRONT_OBJ_COLS)),   # v31
       # v30 (Phase 321)
       **{k: held(self.fshape, i) for i, k in enumerate(("fcam_hd_l", "fcam_hd_r", "fcam_k_l", "fcam_k_r", "fcam_dk_l", "fcam_dk_r"), 1)},
       fcam_dpt_l=held(self.fshape, 7, -1.0).astype(np.int8), fcam_dpt_r=held(self.fshape, 8, -1.0).astype(np.int8),

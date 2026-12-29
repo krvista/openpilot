@@ -312,6 +312,7 @@ def both(seed):
   return off, on, inp
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: reads the message gain as the chain's last gain)
 @pytest.mark.parametrize("seed", range(8))
 def test_property_never_above_and_the_count_form_decides(seed):
@@ -554,6 +555,7 @@ def _trace(on):
   return h.hexdigest()
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: digests of an earlier build over drives with let-gos)
 @pytest.mark.usefixtures("before_phase319")   # (Phase 319, later: digests of an earlier build over drives with sudden grabs)
 def test_kill_is_the_build_before():
   assert _trace(False) == KILL_DIGEST

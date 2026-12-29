@@ -332,6 +332,7 @@ def test_rule_1_on_strict_frames_is_the_wire_without_the_shift(seed, db):
 OWN_LIFTS = []
 
 
+@pytest.mark.usefixtures("before_phase325")   # (Phase 325, later: reads the message gain as the chain's last gain)
 @pytest.mark.usefixtures("before_phase217")   # (Phase 217, later: the press floor held off - the gain record's 'sent' read as the chain's last gain)
 @pytest.mark.usefixtures("_before_phase203")
 # (Phase 264, later: with its let-goes the last drive no longer reaches the zero-offset cut that n_cut asks for; the others run with it)
