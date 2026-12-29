@@ -71,9 +71,9 @@ YIELD_RAMP = 2.0            # s, 0 -> 1 after release
 # or the other direction for CURVE_END_S). Corrections still come back beyond that line, and hands-off curves are
 # untouched. Steering out of the curve clears the line at once, and the correction is back with the next model frame.
 # c4cb803 kept up to 0.30 m after any inward press: in b8_2 the driver and openpilot steered the same way and the car
-# then stayed inside. Replay of b4-b9 (229 segments, 221 presses), 695de15 / c4cb803 / this:
-#   more than 0.30 m inside in curves, b6-b9      10.48 / 14.22 / 10.76 s
-#   inward presses, torque back after release     2695 / 2436 / 2528 CAN*s in 3 s
+# then stayed inside. Replay of b4-b9 (229 segments, tools/wk2_eval), 695de15 / c4cb803 / this:
+#   more than 0.30 m inside in curves             2.35 / 2.80 / 2.38 % of the time
+#   inward presses, torque back after release     42.2 / 39.7 / 40.8 CAN*s in 3 s, per press
 # Outward presses as 695de15. b9_7 is not changed by any of them. Holding off curve exit lead as well was tried and
 # dropped: outward presses +1.6% torque against the driver.
 DRIVER_LINE_MAX = 0.10      # m, largest allowance taken from the driver
