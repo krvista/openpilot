@@ -19,7 +19,7 @@ from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.controls.lib.wk2_steering import WK2, SteeringReserve
 from openpilot.selfdrive.selfdrived.events import Events, ET, wk2_reserve_alert
-from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
+from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck, without_button_events
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
@@ -575,7 +575,7 @@ class SelfdriveD(CruiseHelper):
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
-    CS = _car_state.carState if _car_state else self.CS_prev
+    CS = _car_state.carState if _car_state else without_button_events(self.CS_prev)
 
     self.sm.update(0)
 

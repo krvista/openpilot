@@ -1,5 +1,6 @@
 """WK2-only steering assistance. All counters run on the 100 Hz controls clock."""
 import math
+from types import SimpleNamespace
 
 from openpilot.common.realtime import DT_CTRL
 
@@ -41,6 +42,19 @@ def valid_steering_target(sm) -> bool:
   """Check the selected request before it can enter the jerk limiter or PID history."""
   plan = sm['lateralManeuverPlan'] if sm.valid['lateralManeuverPlan'] else sm['modelV2'].action
   return math.isfinite(plan.desiredCurvature)
+
+
+class FiniteParams:
+  """liveParameters with the last finite value in place of a NaN or Inf. One bad sample would otherwise stay in the
+  PID integrator and the curvature limiter: zero torque while steering shows as active, until lateral is next off."""
+  def __init__(self, steer_ratio: float):
+    self.last = {"stiffnessFactor": 1., "steerRatio": steer_ratio, "angleOffsetDeg": 0., "roll": 0.}
+
+  def update(self, lp):
+    now = {k: getattr(lp, k) for k in self.last}
+    bad = [k for k, v in now.items() if not math.isfinite(v)]
+    self.last.update({k: v for k, v in now.items() if k not in bad})
+    return SimpleNamespace(**self.last) if bad else lp
 
 
 def steering_delay(live: float, configured: float, use_live: bool, actuator_delay: float) -> float:

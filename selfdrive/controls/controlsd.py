@@ -18,7 +18,7 @@ from openpilot.selfdrive.controls.lib.curve_exit_lead import CurveExitLead
 from openpilot.sunnypilot.livedelay.helpers import get_model_lat_lead
 from openpilot.selfdrive.controls.lib.low_speed_reengage import LowSpeedReengage, read_toggle as read_low_speed_reengage, \
                                                                default_state_path as low_speed_state_path
-from openpilot.selfdrive.controls.lib.wk2_steering import WK2, BrakeReentry, DriverYield, low_speed_curve, valid_steering_target
+from openpilot.selfdrive.controls.lib.wk2_steering import WK2, BrakeReentry, DriverYield, FiniteParams, low_speed_curve, valid_steering_target
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -68,6 +68,7 @@ class Controls(ControlsExt):
     self.car_fingerprint = str(self.CP.carFingerprint)
     self.low_speed_reengage = LowSpeedReengage(self.CP, read_low_speed_reengage(self.params), low_speed_state_path())
     self.brake_reentry = BrakeReentry() if self.car_fingerprint == WK2 else None
+    self.finite_params = FiniteParams(self.CP.steerRatio) if self.car_fingerprint == WK2 else None
     self.driver_yield = DriverYield() if self.car_fingerprint == WK2 else None
     self.steering_trace = SteeringTrace("wk2_control", "carStateNs modelFrame active waiting floorKph ramp planLagMs lagMs " +
                                         "centerAy exitAy nnlc preYield postYield applied limitMargin") if self.driver_yield else None
@@ -96,6 +97,8 @@ class Controls(ControlsExt):
 
     # Update VehicleModel
     lp = self.sm['liveParameters']
+    if self.finite_params is not None:
+      lp = self.finite_params.update(lp)
     x = max(lp.stiffnessFactor, 0.1)
     sr = max(lp.steerRatio, 0.1)
     self.VM.update_params(x, sr)

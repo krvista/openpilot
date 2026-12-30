@@ -322,3 +322,19 @@ def test_reserve_preview_interruptions_never_suppress_normal_warning():
     for i in range(40):
       assert guard.update(True, -1., 2., 1., preview_allowed=True) == (i == 39)
       assert not guard.preview
+
+
+def test_finite_params_keep_the_last_good_value():
+  from openpilot.selfdrive.controls.lib.wk2_steering import FiniteParams
+  good = dict(stiffnessFactor=1.1, steerRatio=16.5, angleOffsetDeg=0.4, roll=0.02)
+  fp = FiniteParams(15.)
+  start = fp.update(SimpleNamespace(**dict.fromkeys(good, float('nan'))))
+  assert (start.stiffnessFactor, start.steerRatio, start.angleOffsetDeg, start.roll) == (1., 15., 0., 0.)
+  lp = SimpleNamespace(**good)
+  assert fp.update(lp) is lp  # untouched while finite
+  for name in good:
+    for value in (float('nan'), float('inf'), -float('inf')):
+      moved = good | {k: v + 0.01 for k, v in good.items()} | {name: value}
+      out = vars(fp.update(SimpleNamespace(**moved)))
+      assert out == {k: good[k] if k == name else good[k] + 0.01 for k in good}  # the other fields stay live
+      fp.update(lp)

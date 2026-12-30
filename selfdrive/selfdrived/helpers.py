@@ -12,6 +12,16 @@ MIN_EXCESSIVE_ACTUATION_COUNT = int(0.25 / DT_CTRL)
 MIN_ENGAGE_BUFFER = int(1 / DT_CTRL)
 
 
+def without_button_events(CS):
+  """The previous carState for a frame without a new one. Its button edges were handled already: a second LKAS press
+  would toggle MADS back."""
+  if not len(CS.buttonEvents):
+    return CS
+  CS = CS.copy() if hasattr(CS, 'copy') else CS.as_builder()
+  CS.buttonEvents = []
+  return CS
+
+
 class ExcessiveActuationType(StrEnum):
   LONGITUDINAL = auto()
   LATERAL = auto()

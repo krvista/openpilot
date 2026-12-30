@@ -43,6 +43,8 @@ METRICS = {
   "st_opp": ("press on a straight: torque against", "CAN*s", True, .05, .5),
   "st_ret": ("press on a straight: torque back, 3 s", "CAN*s", True, .05, .5),
 }
+RESAMPLES = 4000
+FEW_DRIVES = 5  # with fewer, resampling them says little
 ROUTE_SHARE = .5  # an improvement must show on at least this share of the routes
 
 SCORED = ("selfdrive/controls/lib/curve_centering.py", "sunnypilot/modeld_v2/camera_offset_helper.py")
@@ -207,11 +209,28 @@ def change(name, base, cand):
   return 1 if cand > base else -1
 
 
+def spread(base, cand):
+  """{metric: 95 % range of the change in %}, from drawing whole drives again: segments of one drive are not independent.
+  None where the draws do not give one. For reading only, the verdict does not use it."""
+  routes = sorted(base)
+  draw = np.random.default_rng(0).integers(len(routes), size=(RESAMPLES, len(routes)))
+  b, c = ([total(d[r])[1] for r in routes] for d in (base, cand))
+  out = {}
+  for name in METRICS:
+    count = {"inside": "curve_n", "outside": "curve_n", "straight": "straight_n"}.get(name, name[:-3] + "n")
+    # the logged events are the same for both, so the counts cancel
+    seen, x, y = (np.array([t[k] for t in d], float)[draw].sum(1) for d, k in ((b, count), (b, name), (c, name)))
+    ok = (seen > 0) & (x > 0)
+    out[name] = tuple(np.percentile(100 * (y[ok] / x[ok] - 1), (2.5, 97.5))) if len(routes) > 1 and ok.mean() > .95 else None
+  return out
+
+
 def judge(base, cand):
   """base, cand: {route: [sums]} -> (verdict, reasons, table rows)"""
   b, tb = total(s for v in base.values() for s in v)
   c, _ = total(s for v in cand.values() for s in v)
   worse, better, rows = [], [], []
+  ranges = spread(base, cand)
   for name, (label, unit, target, _, _) in METRICS.items():
     ch = change(name, b[name], c[name])
     up = down = 0
@@ -226,7 +245,7 @@ def judge(base, cand):
         better.append(label)
       else:
         ch = 0  # carried by a few routes
-    rows.append((label, unit, b[name], c[name], ch, down, up))
+    rows.append((label, unit, b[name], c[name], ch, down, up, ranges[name]))
   return "FAIL" if worse else "PASS" if better else "NO CHANGE", worse or better, rows, tb
 
 
@@ -280,13 +299,16 @@ def main():
 
   print(f"\n{group}: {' '.join(routes)}")
   print(f"curves {n['curve_n'] / 100:.0f} s, straights {n['straight_n'] / 100:.0f} s, presses in/out/straight {n['in_n']:.0f}/{n['out_n']:.0f}/{n['st_n']:.0f}")
-  print(f"{'':42s}{a.baseline[:10]:>11s}{a.candidate[:10]:>11s}{'change':>9s}   routes better/worse")
-  for label, unit, x, y, ch, down, up in rows:
+  print(f"{'':42s}{a.baseline[:10]:>11s}{a.candidate[:10]:>11s}{'change':>9s}   {'95% range':16s}routes better/worse")
+  for label, unit, x, y, ch, down, up, ci in rows:
     if x is None:
       print(f"{label:42s}{'no data':>11s}")
       continue
     pct = f"{100 * (y / x - 1):+.1f}%" if x else "-"
-    print(f"{label:42s}{x:11.2f}{y:11.2f}{pct:>9s}   {down}/{up}   {unit}{('', '  WORSE', '  better')[ch]}")
+    print(f"{label:42s}{x:11.2f}{y:11.2f}{pct:>9s}   {f'{ci[0]:+.1f} .. {ci[1]:+.1f}' if ci else '-':16s}{down}/{up}   {unit}{('', '  WORSE', '  better')[ch]}"
+          + ("  (range includes no change)" if ch and ci and round(ci[0], 1) <= 0 <= round(ci[1], 1) else ""))
+  if len(routes) < FEW_DRIVES:
+    print(f"only {len(routes)} drives: the ranges are rough and probably too narrow")
   partly, never = unscored(base, cand)
   if partly:
     print("\nonly scored through the torque while the driver presses:\n  " + "\n  ".join(partly))
@@ -303,7 +325,8 @@ def main():
         seen = sum(1 for _ in f)
     entry = {"time": datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ"), "baseline": base[:7], "candidate": cand[:11], "note": a.note,
              "routes": list(routes), "verdict": verdict, "reasons": reasons, "not_scored": never,
-             "metrics": {k: [None if v is None else round(v, 3) for v in r[2:4]] for k, r in zip(METRICS, rows, strict=True)}}
+             "metrics": {k: [None if v is None else round(v, 3) for v in r[2:4]] for k, r in zip(METRICS, rows, strict=True)},
+             "range_pct": {k: r[7] and [round(v, 1) for v in r[7]] for k, r in zip(METRICS, rows, strict=True)}}
     with open(LEDGER, "a") as f:
       f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     print(f"look number {seen + 1} at the confirmation routes, written to {os.path.relpath(LEDGER, REPO)}")

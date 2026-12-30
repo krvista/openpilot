@@ -70,3 +70,14 @@ def test_gain_on_few_routes_is_not_a_pass():
 
 def test_later_routes_are_held_back():
   assert not {"ba", "be", "bf"} & set(evaluate.SELECTION)
+
+
+def test_range_of_the_change():
+  base = {r: sums(100.) for r in ("b4", "b5", "b6", "b7", "b8", "b9")}
+  same = evaluate.spread(base, {r: sums(80.) for r in base})["inside"]
+  assert np.allclose(same, -20.)
+  mixed = evaluate.spread(base, {r: sums(60. if i % 2 else 120.) for i, r in enumerate(base)})["inside"]
+  assert mixed[0] < -20. and mixed[1] > 0.
+  assert evaluate.spread({"b4": sums(100.)}, {"b4": sums(80.)})["inside"] is None  # one drive has no spread
+  # the range informs, the verdict keeps its rules
+  assert evaluate.judge(base, {r: sums(60. if i % 2 else 120.) for i, r in enumerate(base)})[0] == "PASS"
