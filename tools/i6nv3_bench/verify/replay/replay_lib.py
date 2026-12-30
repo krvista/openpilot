@@ -268,8 +268,9 @@ def set_switches(pairs):
 
 
 # ----------------------------------------------------------------------------------------------------------------- run
-def run(d, n0, n1, panda=None, ripple=None, params=True):
-  """dict of per-frame columns of the frames n0..n1 of the archive columns d. ripple = (deg, phase in cycles, Hz)"""
+def run(d, n0, n1, panda=None, ripple=None, params=True, rain_w=0.0):
+  """dict of per-frame columns of the frames n0..n1 of the archive columns d. ripple = (deg, phase in cycles, Hz);
+  rain_w = the rain weight the car controller starts with (what an ended rain mode left)"""
   import opendbc.car.hyundai.carcontroller  # noqa: F401
   import replay_chain as chain
   rc = chain.rc
@@ -334,6 +335,7 @@ def run(d, n0, n1, panda=None, ripple=None, params=True):
     class Car(car0):
       def __init__(self):
         super().__init__(); held["car"] = self
+        self.cc.rain_w = float(rain_w)
     e.Car = Car
     return e
 

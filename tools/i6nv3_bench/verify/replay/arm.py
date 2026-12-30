@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Replay one stretch of a drive for one arm. Run from the root of the tree to test.
 
-  python arm.py OUT ARM DRIVE:SEG-SEG [NAME=value ...] [CC.NAME=value ...] [--ripple DEG,PHASE[,HZ]] [--no-panda]
+  python arm.py OUT ARM DRIVE:SEG-SEG [NAME=value ...] [CC.NAME=value ...] [--ripple DEG,PHASE[,HZ]] [--no-panda] [--rain-w W]
   python arm.py --list OUTDIR ARM LISTFILE [NAME=value ...] [--part I/N]      every stretch of a list, in one process, resumable
 
 OUT = the npz to write (the folder is made). NAME = a constant of controlsd, CC.NAME = a CarControllerParams switch, value = a
 python literal. Environment: REPLAY_ARCHIVES (folder of the extracted drives), REPLAY_PANDA (the safety library; built there
-when the file does not exist; without the variable it is built in a temporary folder)."""
+when the file does not exist; without the variable it is built in a temporary folder). --rain-w = the rain weight at
+the start of the stretch, as an ended rain mode leaves it."""
 import argparse
 import os
 import sys
@@ -31,6 +32,7 @@ def main():
   ap.add_argument("out"); ap.add_argument("arm"); ap.add_argument("stretch"); ap.add_argument("switches", nargs="*")
   ap.add_argument("--list", action="store_true"); ap.add_argument("--part", default="0/1")
   ap.add_argument("--ripple"); ap.add_argument("--no-panda", action="store_true")
+  ap.add_argument("--rain-w", type=float, default=0.0)
   a = ap.parse_args()
   rl.set_switches(a.switches)
   rip = None
@@ -59,7 +61,7 @@ def main():
     n0, n1 = rl.frames(d, s0, s1)
     t = time.monotonic()
     try:
-      o = rl.run(d, n0, n1, rl.Panda(lib) if lib else None, rip)
+      o = rl.run(d, n0, n1, rl.Panda(lib) if lib else None, rip, rain_w=a.rain_w)
     except Exception as e:  # noqa: BLE001 - the other stretches of a list still run
       if not a.list:
         raise
