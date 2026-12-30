@@ -2,8 +2,8 @@
 """Driving-model A/B comparison over extracted routes (route_extract.py npz, t186).
 
 Groups routes by the driving model (route_extract v13 field model_name: the ModelManager_ActiveBundle short name;
-'default(X)' = the build's built-in DEFAULT_MODEL X, read read-only with git show from the route's commit in the h2 tree
-(MODEL_AB_TREE), 'default@<commit>' when that cannot be resolved; '' unknown -> 'unknown'), or by explicit --a / --b lists,
+'default(X)' = the build's built-in DEFAULT_MODEL X, read read-only with git show from the route's commit in this
+repository (or MODEL_AB_TREE), 'default@<commit>' when that cannot be resolved; '' unknown -> 'unknown'), or by explicit --a / --b lists,
 and compares the two models on the same definitions as the t183 outside-excursion census (z/t183/an/cen183.py, report §157
 / §160).
 
@@ -55,10 +55,10 @@ road mix is the same for both. CIs: route-level bootstrap (routes resampled with
 every replicate), 90 % percentile intervals.
 
 Usage:
-  model_ab.py /home/user/dl/n3/*.npz                           # auto-group by model_name (needs exactly 2 groups or --pair)
+  model_ab.py DRIVES/*.npz                                       # auto-group by model_name (needs exactly 2 groups or --pair)
   model_ab.py --a A1.npz A2.npz --b B1.npz --label-a X --label-b Y
   model_ab.py ... --tag 000000b0=OPM10V3 --tag 000000c0=CD210   # label pre-v13 npz files
-  options: --pair X Y, --out-md / --out-json (default /home/user/dl/z/t186/out/model_ab.{md,json}; never under the h2 tree),
+  options: --pair X Y, --out-md / --out-json (default model_ab.{md,json} in the system's temporary folder; never under MODEL_AB_TREE),
            --boot 1000, --min-cell-s 1.0, --include-stock
 """
 import argparse
@@ -67,10 +67,11 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import warnings
 import zipfile
 
-sys.dont_write_bytecode = True    # hold_torque imports opendbc from the read-only h2 tree: no __pycache__ there
+sys.dont_write_bytecode = True    # hold_torque imports opendbc from the read-only tree: no __pycache__ there
 
 import numpy as np
 
@@ -82,8 +83,8 @@ GRID_M = 50.0
 HBINS = 8
 LAT0, LON0 = 37.5, 127.0          # fixed grid origin (all routes share one grid)
 F10 = 10                          # frame tables are 10 Hz (every 10th 100 Hz frame, as the census)
-TREE = os.environ.get("MODEL_AB_TREE", "/home/user/dl/w/h2")     # read only (git show)
-OUT_DIR = "/home/user/dl/z/t186/out"
+TREE = os.environ.get("MODEL_AB_TREE", os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))     # read only (git show)
+OUT_DIR = tempfile.gettempdir()
 RID_RE = re.compile(r"^[0-9a-f]{8}\.npz$")
 REQUIRED_JSON_VERSION_FALLBACK = 18
 OUT_EV = ("o10", "o20", "m30", "m15", "m0")
@@ -132,7 +133,7 @@ def hold_torque(vm, la):
   n = len(vm)
   if _HOLD is None:
     try:
-      sys.path.insert(0, os.environ.get("OPENDBC_REPO", "/home/user/dl/w/h2/opendbc_repo"))
+      sys.path.insert(0, os.environ.get("OPENDBC_REPO", os.path.join(TREE, "opendbc_repo")))
       from opendbc.car.hyundai.carcontroller import compute_hold_torque
       _HOLD = compute_hold_torque
     except Exception as e:  # noqa: BLE001

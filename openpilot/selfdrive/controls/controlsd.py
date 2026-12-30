@@ -455,6 +455,11 @@ _ANT_DT = 0.05 + np.minimum(_ANT_TAU, 0.05)
 LANE_OPENING_DAMP = True
 CURVE_CONFIRMED_TIMING = True
 LANE_TAPER_DAMP = True  # Phase 233, only within the Phase 230 quiet envelope
+# Phase 331: 228, 229 and 233 rest in rain mode. The rain weight falls with 10 s and reaches 0 only when it underflows,
+# about 17 minutes after the mode ended: they rested all that time on a dry road. Below RAIN_LANE_DRY_W it is dry, where the
+# car controller ends its own rain steps too (RAIN_CLIMB_MIN_W, the same value; about 70 s). False = only an exact 0 is dry.
+RAIN_TAIL_DRY = True
+RAIN_LANE_DRY_W = 1e-3
 
 
 def _taper_input(raw, other, near, ahead, width_delta):
@@ -475,6 +480,11 @@ def _update_preview_quiet(state, cs, torque, hand):
   state._preview_quiet = min(getattr(state, "_preview_quiet", 0) + 1, limit) if quiet else 0
 
 
+def _rain_weight_up(w):
+  """Phase 331: rain, for the steps of _quiet_preview (228, 229, 233). NaN counts as rain, as before."""
+  return not w < RAIN_LANE_DRY_W if RAIN_TAIL_DRY else bool(w)
+
+
 def _quiet_preview(state, cs, v):
   if getattr(state, "_preview_quiet", 0) < int(ANT_PRESS_HOLDOFF_S / DT_CTRL):
     return False
@@ -482,7 +492,7 @@ def _quiet_preview(state, cs, v):
   return (12.5 <= v < 100.0 / 3.6 and hands >= int(ANT_PRESS_HOLDOFF_S / DT_CTRL)
           and getattr(cs, "canValid", False) and not cs.steeringPressed
           and abs(float(getattr(cs, "steeringTorque", math.inf))) < LANE_CENTER_I_HAND_NM
-          and not getattr(state, "_rain_w_lane", 0.0))
+          and not _rain_weight_up(getattr(state, "_rain_w_lane", 0.0)))
 
 
 def _opening_side(state, mf, usable):
