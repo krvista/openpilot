@@ -100,6 +100,7 @@ def read_adaptive_shift(path: str = ADAPT_SHM_PATH) -> float:
 
 
 STATE_PATH = "/data/wk2_adaptive_camera_offset.json"
+STATE_VERSION = 2    # 1: learned with the shear centred on the image centre instead of the horizon, not comparable
 SETTLE_ERROR = 0.05  # m, small residual after the predictor has stopped integrating
 SETTLE_FRAMES = round(1. / DT_MODEL)
 MEMORY_MAX_TORQUE = 40.  # WK2 column units, same driver-input exclusion as torqued
@@ -120,7 +121,7 @@ def save_offset(path: str, base: float, shift: float) -> bool:
     with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
       tmp = os.path.join(directory, "offset.json")
       with open(tmp, "w") as f:
-        json.dump({"version": 1, "base": base, "shift": shift}, f, allow_nan=False)
+        json.dump({"version": STATE_VERSION, "base": base, "shift": shift}, f, allow_nan=False)
         f.flush()
         os.fsync(f.fileno())
       os.replace(tmp, path)
@@ -156,7 +157,7 @@ class OffsetMemory:
         return
       state = json.loads(data)
       shift = state["shift"]
-      if (type(state["version"]) is int and state["version"] == 1
+      if (type(state["version"]) is int and state["version"] == STATE_VERSION
           and type(state["base"]) in (float, int) and state["base"] == base
           and type(shift) in (float, int) and abs(shift) <= ADAPT_MAX
           and abs(base + shift) <= MAX_CAMERA_OFFSET + 1e-6):
@@ -387,11 +388,21 @@ class CameraOffsetHelper:
     return self.actual_camera_offset - self.actual_base_offset
 
   @staticmethod
-  def apply_camera_offset(model_transform, intrinsics, height, offset_param):
+  def get_v_horizon(intrinsics, rpy_calib):
+    """Image row of the horizon (upstream sunnypilot #2016)."""
     cy = intrinsics[1, 2]
+    if len(rpy_calib) == 3 and np.isfinite(rpy_calib).all():
+      return float(cy - intrinsics[1, 1] * np.tan(rpy_calib[1]))
+    return float(cy)
+
+  @staticmethod
+  def apply_camera_offset(model_transform, height, offset_param, v_horizon):
+    # A sideways move of the camera shifts the ground by an amount that is zero at the horizon. Centred on the image
+    # centre instead, the shift shrinks with distance on a pitched device and turns around: on the WK2 (2.2 deg)
+    # 0.25 m left was 0.19 m at 8 m, 0.08 m at 25 m and 0.17 m to the RIGHT at 60 m.
     shear = np.eye(3, dtype=np.float32)
     shear[0, 1] = offset_param / height
-    shear[0, 2] = -offset_param / height * cy
+    shear[0, 2] = -offset_param / height * v_horizon
     model_transform = (shear @ model_transform).astype(np.float32)
     return model_transform
 
@@ -456,10 +467,13 @@ class CameraOffsetHelper:
     height = sm["liveCalibration"].height[0] if sm['liveCalibration'].height else 1.22
     if not math.isfinite(height) or height <= 0.:
       height = 1.22
+    rpy_calib = sm["liveCalibration"].rpyCalib
 
     intrinsics_main = dc.ecam.intrinsics if main_wide_camera else dc.fcam.intrinsics
-    model_transform_main = self.apply_camera_offset(model_transform_main, intrinsics_main, height, self.actual_camera_offset)
+    model_transform_main = self.apply_camera_offset(model_transform_main, height, self.actual_camera_offset,
+                                                    self.get_v_horizon(intrinsics_main, rpy_calib))
 
     intrinsics_extra = dc.ecam.intrinsics
-    model_transform_extra = self.apply_camera_offset(model_transform_extra, intrinsics_extra, height, self.actual_camera_offset)
+    model_transform_extra = self.apply_camera_offset(model_transform_extra, height, self.actual_camera_offset,
+                                                     self.get_v_horizon(intrinsics_extra, rpy_calib))
     return model_transform_main, model_transform_extra

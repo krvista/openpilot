@@ -217,8 +217,8 @@ def test_no_save_before_settling_or_during_gates(tmp_path):
 def test_restore_rejects_bad_state_and_changed_settings(tmp_path):
   from openpilot.sunnypilot.modeld_v2.camera_offset_helper import save_offset
   path = tmp_path / 'offset.json'
-  for bad in ('broken', 'null', '{}', '{"version":1,"base":0,"shift":NaN}', '{"version":1,"base":0,"shift":0.29}',
-              '{"version":2,"base":0,"shift":0.2}'):
+  for bad in ('broken', 'null', '{}', '{"version":2,"base":0,"shift":NaN}', '{"version":2,"base":0,"shift":0.29}',
+              '{"version":1,"base":0,"shift":0.2}'):
     path.write_text(bad)
     assert AdaptiveOffset(state_path=str(path)).memory.pending is None
   assert save_offset(str(path), 0.20, 0.22)
@@ -349,7 +349,7 @@ def test_write_failure_leaves_previous_file_and_no_scratch(tmp_path, monkeypatch
 
 def test_malformed_cache_not_used_on_startup(tmp_path):
   path = tmp_path / 'offset.json'
-  for bad in ('{"version":true,"base":0,"shift":0.2}', '{"version":1,"base":false,"shift":0.2}', '[' * 2000 + ']' * 2000):
+  for bad in ('{"version":true,"base":0,"shift":0.2}', '{"version":2,"base":false,"shift":0.2}', '[' * 2000 + ']' * 2000):
     path.write_text(bad)
     assert AdaptiveOffset(state_path=str(path)).memory.pending is None
 

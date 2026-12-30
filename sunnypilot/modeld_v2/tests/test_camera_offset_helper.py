@@ -6,8 +6,9 @@ See the LICENSE.md file in the root directory for more details.
 """
 import numpy as np
 
-from openpilot.common.transformations.camera import DEVICE_CAMERAS
-from openpilot.common.transformations.model import get_warp_matrix
+from openpilot.common.transformations.camera import DEVICE_CAMERAS, view_frame_from_device_frame
+from openpilot.common.transformations.model import get_warp_matrix, medmodel_intrinsics, sbigmodel_intrinsics
+from openpilot.common.transformations.orientation import rot_from_euler
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
 
 
@@ -68,7 +69,7 @@ class TestCameraOffset:
     expected_shear[0, 1] = offset / height
     expected_shear[0, 2] = -offset / height * cy
 
-    result = CameraOffsetHelper.apply_camera_offset(transform, intrinsics, height, offset)
+    result = CameraOffsetHelper.apply_camera_offset(transform, height, offset, CameraOffsetHelper.get_v_horizon(intrinsics, []))
     np.testing.assert_array_almost_equal(result, expected_shear)
 
   def test_update(self):
@@ -97,7 +98,7 @@ class TestCameraOffset:
 
   def test_invalid_height_and_shift_leave_both_transforms_finite(self):
     sm = MockStruct(deviceState=MockStruct(deviceType='mici'), roadCameraState=MockStruct(sensor='os04c10'),
-                    liveCalibration=MockStruct(height=[]))
+                    liveCalibration=MockStruct(height=[], rpyCalib=[]))
     transform = np.eye(3, dtype=np.float32)
     self.camera_offset.set_offset(0.01)
     for bad in (float('nan'), float('inf'), 0., -1.):
@@ -132,3 +133,25 @@ class TestCameraOffset:
       expected = reference.update(base_main, base_extra, sm, wide)
       np.testing.assert_array_equal((main, extra), expected)
       np.testing.assert_almost_equal(helper.applied_adaptive(), 0.018)
+
+  def test_ground_moves_by_the_offset_at_every_distance(self):
+    height = 1.385
+    for pitch in (0.0383, 0., -0.05):  # the WK2's 2.2 deg nose-down mount first
+      for yaw in (0.027, -0.03):
+        rpy = [-0.0002, pitch, yaw]
+        sm = MockStruct(deviceState=MockStruct(deviceType='mici'), roadCameraState=MockStruct(sensor='os04c10'),
+                        liveCalibration=MockStruct(rpyCalib=rpy, height=[height]))
+        for offset in (0.25, -0.1):
+          helper = CameraOffsetHelper()
+          helper.set_offset(offset)
+          helper.actual_camera_offset = offset
+          transforms = helper.build_transforms(sm, False)
+          cameras = ((self.dc.fcam.intrinsics, medmodel_intrinsics), (self.dc.ecam.intrinsics, sbigmodel_intrinsics))
+          for transform, (camera, model) in zip(transforms, cameras, strict=True):
+            for x in (8., 25., 60.):
+              for y in (-1.8, 0., 1.8):
+                pixel = camera @ view_frame_from_device_frame @ rot_from_euler(rpy) @ np.array([x, y, height])
+                ray = np.linalg.inv(transform.astype(np.float64) @ model) @ pixel  # what the model takes the point for
+                seen_x, seen_y = height * ray[2] / ray[1], height * ray[0] / ray[1]
+                np.testing.assert_allclose(seen_y, y - offset, atol=0.01)
+                np.testing.assert_allclose(seen_x, x, rtol=0.002)
