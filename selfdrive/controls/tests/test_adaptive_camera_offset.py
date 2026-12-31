@@ -147,9 +147,20 @@ class TestAdaptiveOffset:
     lp.run(1200, c=cs(v=16.), edges=(4., 0.5))
     assert -EDGE_SHIFT - 0.02 < lp.y < -0.1
 
+  def test_near_right_edge_keeps_the_left_margin(self):
+    lp = Loop(0., camera_offset=0.)
+    lp.run(1200, c=cs(v=16.), edges=(4., 0.5), width=2.9)  # 0.48 m on each side of the car: room for 0.08 m
+    assert -0.09 < lp.y < -0.06
+    lp = Loop(0., camera_offset=0.)
+    lp.run(600, c=cs(v=16.), edges=(4., 0.5))
+    lp.y = -0.30  # blown to 0.33 m from the left line: let go faster than the shift came
+    before = lp.ao.edge
+    lp.run(10, c=cs(v=16.), edges=(4., 0.5))
+    assert lp.ao.edge < 0.65 * before
+
   def test_near_right_edge_conditions(self):
     near = {'c': cs(v=16.), 'edges': (4., 0.5)}
-    for kw in ({'edges': None}, {'edges': (4., 1.5)}, {'edges': (0.6, 0.5)}, {'c': cs(v=22.)}, {'width': 2.52}, {'std': 0.9},
+    for kw in ({'edges': None}, {'edges': (4., 1.5)}, {'edges': (0.6, 0.5)}, {'c': cs(v=22.)}, {'width': 2.7}, {'std': 0.9},
                {'std': float('nan')}, {'c': cs(v=16., leftBlindspot=True)}, {'c': cs(v=16., leftBlinker=True)}, {'prob': 0.4},
                {'lat_accel': 1.}, {'lat_active': False}, {'lane_change': log.LaneChangeState.laneChangeStarting}):
       assert abs(Loop(0., camera_offset=0.).run(600, **{**near, **kw})) < 0.01, kw

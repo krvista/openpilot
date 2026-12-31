@@ -76,7 +76,9 @@ EDGE_SHIFT = 0.12         # m, + = left
 EDGE_GAP_BP = [1.0, 1.4]  # m from the right lane line to the road edge: full shift -> none
 EDGE_SPEED_BP = [18., 21.]  # m/s: full shift -> none
 EDGE_LEFT_GAP = 1.2       # m from the left lane line to the left road edge: none when that is near as well
-EDGE_LEFT_MARGIN = 0.30   # m kept between the car's side and the left lane line
+EDGE_LEFT_MARGIN = 0.40   # m between the car's side and the left lane line: the shift aims no closer and lets go (BSM's
+                          # rate) while the car is. 0.30 on the aim alone: below 0.30 m in 16 of 51 places, now 13,
+                          # 10 without the shift
 EDGE_HALF_WIDTH = 0.97    # m, half the car
 EDGE_MAX_STD = 0.5        # m, model's own uncertainty of the right road edge
 EDGE_TAU = 2.0            # s
@@ -251,6 +253,7 @@ class AdaptiveOffset:
     self.seen1 = 0.0      # applied shift through the car's response ...
     self.seen = 0.0       # ... and the bias filter: the part of the shift the bias already shows
     self.edge = 0.0       # shift away from a near right road edge (m, + = left), on top of the learned one ...
+    self.edge_close = False  # the car is nearer to the left line than EDGE_LEFT_MARGIN
     self.edge_applied = 0.0  # ... as it is in the image ...
     self.edge_seen = 0.0  # ... and as the car follows it
     self.press_decay = DT_MODEL / (ADAPT_PRESS_TAU + DT_MODEL)
@@ -313,7 +316,7 @@ class AdaptiveOffset:
       return None
     return -(left.y[0] + right.y[0]) / 2.
 
-  def _edge_target(self, raw: float | None, model, CS) -> float:
+  def _edge_target(self, raw: float | None, applied: float, model, CS) -> float:
     """Shift asked for by a near right road edge (m, + = left). raw: _measure's result, None = nothing to go by."""
     if CS.steeringPressed and self.press_age == 0. and self.press_dir > 0 and not CS.leftBlindspot:
       return self.edge  # pressed the same way: nothing is measured, keep it for the release
@@ -327,6 +330,9 @@ class AdaptiveOffset:
     if not (math.isfinite(left_gap) and math.isfinite(right_gap)) or left_gap < EDGE_LEFT_GAP:
       return 0.
     room = (right - left) / 2. - EDGE_HALF_WIDTH - EDGE_LEFT_MARGIN
+    self.edge_close = room + raw - applied < 0.
+    if self.edge_close:
+      return 0.
     shift = EDGE_SHIFT * float(np.interp(right_gap, EDGE_GAP_BP, [1., 0.])) * float(np.interp(CS.vEgo, EDGE_SPEED_BP, [1., 0.]))
     # a car that is left of the line without it needs that much less (bias: position with this shift taken out)
     return max(min(shift, room) + min(self.bias, 0.), 0.)
@@ -426,9 +432,10 @@ class AdaptiveOffset:
     except Exception:
       curve_fade = 0.0
     edge = 0.0
+    self.edge_close = False
     try:
-      target = self._edge_target(raw, model, CS)
-      fast = CS.leftBlindspot or (self.press_age < ADAPT_PRESS_HOLD and self.press_dir < 0)
+      target = self._edge_target(raw, applied, model, CS)
+      fast = CS.leftBlindspot or self.edge_close or (self.press_age < ADAPT_PRESS_HOLD and self.press_dir < 0)
       self.edge += (self.bsm_decay if fast else DT_MODEL / (EDGE_TAU + DT_MODEL)) * (target - self.edge)
       edge = float(np.clip(self.offset + self.edge, *self._limits())) - self.offset
     except Exception:
