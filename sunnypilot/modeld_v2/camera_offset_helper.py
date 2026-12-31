@@ -49,6 +49,8 @@ ADAPT_PAST_DEADBAND = 0.05  # m: starts already here when the shift itself put t
                           # the shift held: d3, 0.28 m applied, 0.15 m past for 10 s)
 ADAPT_PRESS_HOLD = 10.    # s after a press: no learning against it. Beside a near guardrail or bank the driver holds the
                           # car left; between presses that was learned as a bias and pushed back (d2, d4: 0.14-0.21 m)
+ADAPT_PRESS_TAU = 1.0     # s, letting go of a shift while the driver presses against it (d9: a tunnel's 0.23 m to the right
+                          # held after its exit, pressed against for 12 s while every press only stopped the unlearning)
 ADAPT_TI = 2.0            # s, integral time, on the error predicted once the shift already applied has played out
 ADAPT_CAR_TAU = 2.5       # s, the car following a shift of the plan (predictor; CameraOffsetHelper's ~2.4 s is in applied);
                           # on the slow side: a faster car undershoots a little, a slower one than assumed would overshoot
@@ -66,6 +68,19 @@ ADAPT_LANE_WIDTH = (2.5, 4.3)  # m. Learned down to 2.5 m (was 2.7): in narrow l
                                # 16.0% (2d37b43: 14.7 -> 10.7% / 17.0 -> 16.2%), curves unchanged. Clamping the applied shift
                                # by lane width instead made narrow lanes worse (the held shift was cancelling the model's bias)
 ADAPT_JUMP = 0.5          # m change of the raw offset between model frames: lane lines re-associated, start over
+# Near right road edge (guardrail, bank, wall): keep a little left, as the driver does. Below 65 km/h on straights with
+# the edge 0.5-1.2 m beyond the right line the driver's own line is 0.12-0.24 m left of the centre in six of seven routes
+# (c0 cc d0 d2 d6 d9; c8 0.00), 0.04 m with the edge far; openpilot's 0.02 m. The smallest of those is used. No driver's
+# line is known above 18 m/s (openpilot steers there). It is a target, not an error: the learned shift does not see it.
+EDGE_SHIFT = 0.12         # m, + = left
+EDGE_GAP_BP = [1.0, 1.4]  # m from the right lane line to the road edge: full shift -> none
+EDGE_SPEED_BP = [18., 21.]  # m/s: full shift -> none
+EDGE_LEFT_GAP = 1.2       # m from the left lane line to the left road edge: none when that is near as well
+EDGE_LEFT_MARGIN = 0.30   # m kept between the car's side and the left lane line
+EDGE_HALF_WIDTH = 0.97    # m, half the car
+EDGE_MAX_STD = 0.5        # m, model's own uncertainty of the right road edge
+EDGE_TAU = 2.0            # s
+APPLY_TAU = 2.4           # s, CameraOffsetHelper's filter
 ADAPT_PARAM = "AdaptiveCameraOffset"
 ADAPT_SHM_PATH = "/dev/shm/wk2_adaptive_camera_offset"  # applied learned shift (m), for controlsd's curve centering
 DT_MODEL = 0.05           # s
@@ -235,6 +250,10 @@ class AdaptiveOffset:
     self.press_age = math.inf  # ... and the time since (s)
     self.seen1 = 0.0      # applied shift through the car's response ...
     self.seen = 0.0       # ... and the bias filter: the part of the shift the bias already shows
+    self.edge = 0.0       # shift away from a near right road edge (m, + = left), on top of the learned one ...
+    self.edge_applied = 0.0  # ... as it is in the image ...
+    self.edge_seen = 0.0  # ... and as the car follows it
+    self.press_decay = DT_MODEL / (ADAPT_PRESS_TAU + DT_MODEL)
     self.car_alpha = DT_MODEL / (ADAPT_CAR_TAU + DT_MODEL)
     self.alpha = DT_MODEL / (ADAPT_TAU + DT_MODEL)
     self.decay = DT_MODEL / (ADAPT_DECAY_TAU + DT_MODEL)
@@ -249,6 +268,7 @@ class AdaptiveOffset:
       self.camera_offset = base
       self.reset()
       self.offset = self.seen = self.seen1 = 0.
+      self.edge = self.edge_applied = self.edge_seen = 0.
       if self.memory:
         self.memory.base = base
         self.memory.saved = self.memory.pending = None
@@ -293,23 +313,51 @@ class AdaptiveOffset:
       return None
     return -(left.y[0] + right.y[0]) / 2.
 
+  def _edge_target(self, raw: float | None, model, CS) -> float:
+    """Shift asked for by a near right road edge (m, + = left). raw: _measure's result, None = nothing to go by."""
+    if CS.steeringPressed and self.press_age == 0. and self.press_dir > 0 and not CS.leftBlindspot:
+      return self.edge  # pressed the same way: nothing is measured, keep it for the release
+    if raw is None or CS.leftBlindspot or (self.press_age < ADAPT_PRESS_HOLD and self.press_dir < 0):
+      return 0.
+    edges, stds = getattr(model, "roadEdges", ()), getattr(model, "roadEdgeStds", ())
+    if len(edges) < 2 or len(stds) < 2 or min(len(edges[0].y), len(edges[1].y)) < 1 or not 0. <= stds[1] < EDGE_MAX_STD:
+      return 0.
+    left, right = model.laneLines[1].y[0], model.laneLines[2].y[0]
+    left_gap, right_gap = left - edges[0].y[0], edges[1].y[0] - right
+    if not (math.isfinite(left_gap) and math.isfinite(right_gap)) or left_gap < EDGE_LEFT_GAP:
+      return 0.
+    room = (right - left) / 2. - EDGE_HALF_WIDTH - EDGE_LEFT_MARGIN
+    shift = EDGE_SHIFT * float(np.interp(right_gap, EDGE_GAP_BP, [1., 0.])) * float(np.interp(CS.vEgo, EDGE_SPEED_BP, [1., 0.]))
+    # a car that is left of the line without it needs that much less (bias: position with this shift taken out)
+    return max(min(shift, room) + min(self.bias, 0.), 0.)
+
+  def _limits(self) -> tuple[float, float]:
+    lo = max(-ADAPT_MAX, -MAX_CAMERA_OFFSET - self.camera_offset)
+    hi = min(ADAPT_MAX, MAX_CAMERA_OFFSET - self.camera_offset)
+    return min(lo, 0.), max(hi, 0.)
+
   def update(self, model, CS, lat_active: bool, applied: float = 0.0, valid: bool = True) -> float:
     """Call once per model output. applied: the learned shift actually in the image the model just saw
     (CameraOffsetHelper.actual_camera_offset - camera_offset). Returns the shift to add to CameraOffset now (m, + = left):
-    the learned value, faded out in curves."""
+    the learned value and the one away from a near road edge, faded out in curves."""
     self.reassociated = False
     if not self.enabled:
       self.reset()
       self.offset = self.seen = self.seen1 = 0.0
+      self.edge = self.edge_applied = self.edge_seen = 0.0
       return 0.0
     if not math.isfinite(applied):
       self._interrupt_memory()
       return 0.0
+    raw = None
+    learned = applied - self.edge_applied  # the learned part of what is in the image
     try:
       self.press_age += DT_MODEL
       if CS.steeringPressed and not (CS.leftBlinker or CS.rightBlinker) and CS.steeringTorque != 0.:
         self.press_dir = 1 if CS.steeringTorque > 0. else -1
         self.press_age = 0.
+        if self.offset * self.press_dir < 0.:
+          self.offset -= self.press_decay * self.offset
       lane_change = model.meta.laneChangeState != log.LaneChangeState.off
       gated = False
       remember = (self.memory is not None and valid and lat_active and not lane_change and
@@ -340,7 +388,7 @@ class AdaptiveOffset:
             self.bias = restored  # initialize the predictor consistently with the restored target
             self.learning = False
           self.last_raw = raw
-          self.bias += self.alpha * ((raw - applied) - self.bias)
+          self.bias += self.alpha * ((raw - applied + self.edge_seen) - self.bias)
           # error left once the learned shift has been applied and the car has followed it (Smith predictor):
           # without it the ~6 s of lag in the loop overshoots
           predicted = self.bias - (self.offset - self.seen)
@@ -355,17 +403,15 @@ class AdaptiveOffset:
               step = 0.0
             if self.press_age < ADAPT_PRESS_HOLD and step * self.press_dir < 0. and self.offset * self.press_dir <= 0.:
               step = 0.0  # unlearning a shift the driver pressed toward stays possible
-            lo = max(-ADAPT_MAX, -MAX_CAMERA_OFFSET - self.camera_offset)
-            hi = min(ADAPT_MAX, MAX_CAMERA_OFFSET - self.camera_offset)
-            self.offset = float(np.clip(self.offset + step, min(lo, 0.), max(hi, 0.)))
+            self.offset = float(np.clip(self.offset + step, *self._limits()))
           if remember:
-            settled = (not self.learning and abs(self.bias) <= SETTLE_ERROR and abs(self.offset - applied) < 0.01
-                       and abs(raw - applied) <= ADAPT_DEADBAND)
-            self.memory.observe(self.offset, settled, raw - applied)
+            settled = (not self.learning and abs(self.bias) <= SETTLE_ERROR and abs(self.offset - learned) < 0.01
+                       and abs(raw - applied + self.edge_seen) <= ADAPT_DEADBAND)
+            self.memory.observe(self.offset, settled, raw - applied + self.edge_seen)
       if (self.offset > 0. and CS.leftBlindspot) or (self.offset < 0. and CS.rightBlindspot):
         self.offset -= self.bsm_decay * self.offset  # a car alongside on the side of the shift
       seen_before = self.seen
-      self.seen1 += self.car_alpha * (applied - self.seen1)
+      self.seen1 += self.car_alpha * (learned - self.seen1)
       self.seen += self.alpha * (self.seen1 - self.seen)
       if gated:
         # nothing measured: the error the bias would show moves with what the car follows of the shift (it fades
@@ -379,11 +425,23 @@ class AdaptiveOffset:
       curve_fade = float(np.interp(accel, CURVE_FADE_BP, [1., 0.])) if math.isfinite(accel) else 0.
     except Exception:
       curve_fade = 0.0
+    edge = 0.0
+    try:
+      target = self._edge_target(raw, model, CS)
+      fast = CS.leftBlindspot or (self.press_age < ADAPT_PRESS_HOLD and self.press_dir < 0)
+      self.edge += (self.bsm_decay if fast else DT_MODEL / (EDGE_TAU + DT_MODEL)) * (target - self.edge)
+      edge = float(np.clip(self.offset + self.edge, *self._limits())) - self.offset
+    except Exception:
+      self.edge = 0.0
+      cloudlog.exception("road edge offset failed")
+    self.edge_applied += DT_MODEL / (APPLY_TAU + DT_MODEL) * (edge * curve_fade - self.edge_applied)
+    self.edge_seen += self.car_alpha * (self.edge_applied - self.edge_seen)
     self.log_count += 1
     if self.log_count >= 100 and abs(self.offset) > 0.01:  # every 5 s while in use, for drive logs
       self.log_count = 0
-      cloudlog.event("adaptive_camera_offset", offset=round(self.offset, 3), applied=round(applied, 3), bias=round(self.bias, 3))
-    return self.offset * curve_fade
+      cloudlog.event("adaptive_camera_offset", offset=round(self.offset, 3), applied=round(applied, 3), bias=round(self.bias, 3),
+                     edge=round(self.edge, 3))
+    return (self.offset + edge) * curve_fade
 
 
 class CameraOffsetHelper:
@@ -392,7 +450,7 @@ class CameraOffsetHelper:
     self.adaptive_offset = 0.0  # AdaptiveOffset's learned part, on top of the CameraOffset param
     self.actual_camera_offset = 0.0
     self.trace = SteeringTrace("wk2_offset", "modelFrame valid enabled base appliedBase raw learned target applied learning " +
-                               "settledFrames restore reassociated saved")
+                               "settledFrames restore reassociated saved edge")
     self.actual_base_offset = 0.0  # the CameraOffset part of actual_camera_offset, same smoothing
 
   def applied_adaptive(self) -> float:
@@ -456,7 +514,7 @@ class CameraOffsetHelper:
       self.trace.add(msg.modelV2.frameId, valid, adaptive.enabled, round(self.camera_offset, 4), round(self.actual_base_offset, 4),
                      None if adaptive.last_raw is None else round(adaptive.last_raw, 4), round(adaptive.offset, 4),
                      round(self.adaptive_offset, 4), round(applied, 4), adaptive.learning, len(mem.errors), mem.restore_status,
-                     adaptive.reassociated, mem.saved, flush=not active)
+                     adaptive.reassociated, mem.saved, round(adaptive.edge, 4), flush=not active)
 
   def build_transforms(self, sm, main_wide_camera: bool):
     # Keep both cameras on the same calibration. A malformed rotation must

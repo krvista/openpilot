@@ -2,7 +2,7 @@ import numpy as np
 from cereal import car, log
 
 from openpilot.selfdrive.controls.tests.test_curve_centering import make_model
-from openpilot.sunnypilot.modeld_v2.camera_offset_helper import (ADAPT_MAX, AdaptiveOffset, CameraOffsetHelper,
+from openpilot.sunnypilot.modeld_v2.camera_offset_helper import (ADAPT_MAX, EDGE_SHIFT, AdaptiveOffset, CameraOffsetHelper,
                                                                   read_adaptive_shift, write_adaptive_shift)
 
 
@@ -20,7 +20,8 @@ class Loop:
     self.bias, self.c = bias, camera_offset
     self.y = bias - camera_offset  # road frame, + = right of the lane centre
 
-  def run(self, n, lat_accel=0., c=None, lat_active=True, lane_change=log.LaneChangeState.off, prob=0.9, width=3.2):
+  def run(self, n, lat_accel=0., c=None, lat_active=True, lane_change=log.LaneChangeState.off, prob=0.9, width=3.2,
+          edges=None, std=0.1):
     c = c or cs()
     for i in range(n):
       if i % 5 == 0:
@@ -30,6 +31,11 @@ class Loop:
       shift = self.h.actual_camera_offset
       self.y += (self.bias - shift - self.y) * 0.05 / 1.5
       md = make_model(22., lat_accel, self.y + shift, width=width, prob=prob, lane_change=lane_change)
+      if edges is not None:  # gaps from the lane lines to the road edges
+        e = md.init('roadEdges', 2)
+        e[0].y = [y - edges[0] for y in md.laneLines[1].y]
+        e[1].y = [y + edges[1] for y in md.laneLines[2].y]
+        md.roadEdgeStds = [0.1, std]
       self.h.adaptive_offset = self.ao.update(md, c, lat_active, self.h.applied_adaptive())
     return self.h.adaptive_offset
 
@@ -109,6 +115,52 @@ class TestAdaptiveOffset:
     lp.run(10, c=cs(steeringPressed=True, steeringTorque=-150.))
     lp.run(180)
     assert held < -0.1 and lp.ao.offset > held + 0.05
+
+  def test_press_against_the_shift_lets_go_of_it(self):
+    for sign in (1, -1):
+      for toward in (True, False):
+        lp = Loop(0.25 * sign, camera_offset=0.)
+        lp.run(600)
+        held = abs(lp.ao.offset)
+        lp.run(40, c=cs(steeringPressed=True, steeringTorque=150. * (sign if toward else -sign)))
+        assert held > 0.2
+        assert abs(lp.ao.offset) > held - 0.01 if toward else abs(lp.ao.offset) < 0.2 * held
+
+  def test_near_right_edge_keeps_a_little_left(self):
+    lp = Loop(0., camera_offset=0.)
+    lp.run(1200, c=cs(v=16.), edges=(4., 0.5))
+    assert abs(lp.y + EDGE_SHIFT) < 0.02
+    assert abs(lp.ao.offset) < 0.01  # not learned as an error, neither now ...
+    lp.run(600, c=cs(v=16.), edges=(4., 3.))
+    assert abs(lp.y) < 0.02 and abs(lp.ao.offset) < 0.01  # ... nor once the edge is far again
+
+  def test_near_right_edge_with_a_learned_bias(self):
+    for bias in (0.2, -0.2):
+      lp = Loop(bias, camera_offset=0.)
+      lp.run(1600, c=cs(v=16.), edges=(4., 0.5))
+      assert abs(lp.y + EDGE_SHIFT) < 0.05, bias
+    lp = Loop(0.5, camera_offset=0.)  # both together stay within the learned part's limit
+    assert lp.run(1600, c=cs(v=16.), edges=(4., 0.5)) <= ADAPT_MAX + 1e-6
+
+  def test_near_right_edge_adds_nothing_to_a_car_already_left(self):
+    lp = Loop(-0.09, camera_offset=0.)  # inside the learning deadband
+    lp.run(1200, c=cs(v=16.), edges=(4., 0.5))
+    assert -EDGE_SHIFT - 0.02 < lp.y < -0.1
+
+  def test_near_right_edge_conditions(self):
+    near = {'c': cs(v=16.), 'edges': (4., 0.5)}
+    for kw in ({'edges': None}, {'edges': (4., 1.5)}, {'edges': (0.6, 0.5)}, {'c': cs(v=22.)}, {'width': 2.52}, {'std': 0.9},
+               {'std': float('nan')}, {'c': cs(v=16., leftBlindspot=True)}, {'c': cs(v=16., leftBlinker=True)}, {'prob': 0.4},
+               {'lat_accel': 1.}, {'lat_active': False}, {'lane_change': log.LaneChangeState.laneChangeStarting}):
+      assert abs(Loop(0., camera_offset=0.).run(600, **{**near, **kw})) < 0.01, kw
+    lp = Loop(0., camera_offset=0.)
+    lp.run(600, **near)
+    lp.run(10, **{**near, 'c': cs(v=16., steeringPressed=True, steeringTorque=-150.)})
+    assert lp.run(100, **near) < 0.01  # the driver wants to be further right
+    lp = Loop(0., camera_offset=0.)
+    lp.run(600, **near)
+    before = lp.run(1, **near)
+    assert abs(lp.run(60, **{**near, 'c': cs(v=16., steeringPressed=True, steeringTorque=150.)}) - before) < 0.01
 
   def test_dropped_after_lane_change_or_lateral_off(self):
     for kw in ({'lane_change': log.LaneChangeState.laneChangeStarting}, {'lat_active': False}):
