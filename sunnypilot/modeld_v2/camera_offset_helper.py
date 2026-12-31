@@ -45,6 +45,10 @@ MAX_CAMERA_OFFSET = 0.35  # m, the settings' range
 ADAPT_TAU = 2.0           # s, filter of the road-frame offset
 ADAPT_DEADBAND = 0.10     # m: learning starts beyond this ...
 ADAPT_RELEASE = 0.03      # m: ... and stops once back within this
+ADAPT_PAST_DEADBAND = 0.05  # m: starts already here when the shift itself put the car past the line (a tunnel ending with
+                          # the shift held: d3, 0.28 m applied, 0.15 m past for 10 s)
+ADAPT_PRESS_HOLD = 10.    # s after a press: no learning against it. Beside a near guardrail or bank the driver holds the
+                          # car left; between presses that was learned as a bias and pushed back (d2, d4: 0.14-0.21 m)
 ADAPT_TI = 2.0            # s, integral time, on the error predicted once the shift already applied has played out
 ADAPT_CAR_TAU = 2.5       # s, the car following a shift of the plan (predictor; CameraOffsetHelper's ~2.4 s is in applied);
                           # on the slow side: a faster car undershoots a little, a slower one than assumed would overshoot
@@ -227,6 +231,8 @@ class AdaptiveOffset:
     self.learning = False
     self.last_raw = None
     self.reassociated = False
+    self.press_dir = 0    # last driver press, + = left ...
+    self.press_age = math.inf  # ... and the time since (s)
     self.seen1 = 0.0      # applied shift through the car's response ...
     self.seen = 0.0       # ... and the bias filter: the part of the shift the bias already shows
     self.car_alpha = DT_MODEL / (ADAPT_CAR_TAU + DT_MODEL)
@@ -300,6 +306,10 @@ class AdaptiveOffset:
       self._interrupt_memory()
       return 0.0
     try:
+      self.press_age += DT_MODEL
+      if CS.steeringPressed and not (CS.leftBlinker or CS.rightBlinker) and CS.steeringTorque != 0.:
+        self.press_dir = 1 if CS.steeringTorque > 0. else -1
+        self.press_age = 0.
       lane_change = model.meta.laneChangeState != log.LaneChangeState.off
       gated = False
       remember = (self.memory is not None and valid and lat_active and not lane_change and
@@ -334,7 +344,7 @@ class AdaptiveOffset:
           # error left once the learned shift has been applied and the car has followed it (Smith predictor):
           # without it the ~6 s of lag in the loop overshoots
           predicted = self.bias - (self.offset - self.seen)
-          if abs(self.bias) > ADAPT_DEADBAND:
+          if abs(self.bias) > (ADAPT_PAST_DEADBAND if self.bias * self.offset < 0. else ADAPT_DEADBAND):
             self.learning = True
           elif abs(predicted) < ADAPT_RELEASE:
             self.learning = False
@@ -343,6 +353,8 @@ class AdaptiveOffset:
             step = predicted * DT_MODEL / ADAPT_TI
             if (step > 0. and CS.leftBlindspot) or (step < 0. and CS.rightBlindspot):
               step = 0.0
+            if self.press_age < ADAPT_PRESS_HOLD and step * self.press_dir < 0. and self.offset * self.press_dir <= 0.:
+              step = 0.0  # unlearning a shift the driver pressed toward stays possible
             lo = max(-ADAPT_MAX, -MAX_CAMERA_OFFSET - self.camera_offset)
             hi = min(ADAPT_MAX, MAX_CAMERA_OFFSET - self.camera_offset)
             self.offset = float(np.clip(self.offset + step, min(lo, 0.), max(hi, 0.)))

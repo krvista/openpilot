@@ -4,10 +4,15 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 
+from cereal import car, log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import Alert
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EmptyAlert
+
+AlertSize = log.SelfdriveState.AlertSize
+AudibleAlert = car.CarControl.HUDControl.AudibleAlert
+VisualAlert = car.CarControl.HUDControl.VisualAlert
 
 
 with open(os.path.join(BASEDIR, "selfdrive/selfdrived/alerts_offroad.json")) as f:
@@ -21,6 +26,10 @@ def set_offroad_alert(alert: str, show_alert: bool, extra_text: str | None = Non
     Params().put(alert, a, block=True)
   else:
     Params().remove(alert)
+
+
+def has_content(alert: Alert) -> bool:
+  return alert.alert_size != AlertSize.none or alert.audible_alert != AudibleAlert.none or alert.visual_alert != VisualAlert.none
 
 
 @dataclass
@@ -60,8 +69,10 @@ class AlertManager:
       if v.alert.event_type in clear_event_types:
         v.end_frame = -1
 
-      # sort by priority first and then by start_frame
-      greater = ae.alert is None or (v.alert.priority, v.start_frame) > (ae.alert.priority, ae.start_frame)
+      # sort by priority first and then by start_frame. An alert with nothing to show or play loses a tie: steerOverride's
+      # blank one hid "Steer Assist Paused" at every press of the wheel (WK2 drivelog d2: 1000 times in 81 min)
+      greater = ae.alert is None or ((v.alert.priority, has_content(v.alert), v.start_frame) >
+                                     (ae.alert.priority, has_content(ae.alert), ae.start_frame))
       if v.active(frame) and greater:
         ae = v
 

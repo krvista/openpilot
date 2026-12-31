@@ -76,6 +76,40 @@ class TestAdaptiveOffset:
     assert lp.run(1, lat_accel=1.0) == 0.  # applied shift fully faded in a 1 m/s^2 curve
     assert abs(lp.run(1, lat_accel=0.) - learned) < 0.02  # back without relearning
 
+  def test_past_the_line_is_undone_from_a_smaller_error(self):
+    for sign in (1, -1):
+      lp = Loop(0.20 * sign, camera_offset=0.)
+      lp.run(600)
+      held = abs(lp.ao.offset)
+      lp.bias = (held - 0.08) * sign  # the scene changes: the held shift now puts the car 8 cm past the line
+      lp.run(600)
+      assert abs(lp.ao.offset) < held - 0.03
+      assert abs(lp.y) < 0.05
+
+  def test_no_learning_against_a_press(self):
+    for sign in (1, -1):  # the driver keeps pulling the car to one side, openpilot steering in between
+      lp = Loop(-0.25 * sign, camera_offset=0.)
+      pressed = cs(steeringPressed=True, steeringTorque=150. * sign)
+      for _ in range(10):
+        lp.run(20, c=pressed)
+        lp.run(80)
+      assert lp.ao.offset == 0.
+      lp.run(800)  # and learns again once the driver has left the wheel alone
+      assert lp.ao.offset * sign < -0.1
+
+  def test_press_does_not_stop_learning_toward_it(self):
+    lp = Loop(0.25, camera_offset=0.)
+    lp.run(20, c=cs(steeringPressed=True, steeringTorque=150.))
+    lp.run(160)
+    assert lp.ao.offset > 0.05
+    lp = Loop(-0.25, camera_offset=0.)  # a shift to the right, then the bias goes: unlearned in spite of a press right
+    lp.run(600)
+    held = lp.ao.offset
+    lp.bias = 0.
+    lp.run(10, c=cs(steeringPressed=True, steeringTorque=-150.))
+    lp.run(180)
+    assert held < -0.1 and lp.ao.offset > held + 0.05
+
   def test_dropped_after_lane_change_or_lateral_off(self):
     for kw in ({'lane_change': log.LaneChangeState.laneChangeStarting}, {'lat_active': False}):
       lp = Loop(0.20)
