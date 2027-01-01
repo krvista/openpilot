@@ -1179,7 +1179,6 @@ pytest selfdrive/car/tests/test_chrysler_wind_down.py selfdrive/car/tests/test_c
 | `7083767` | 2026-12-05 | chrysler: steeringPressed debounce, LKAS bit and wind-down for low-speed lateral, WK2 torque seed |
 | `015df45` | 2026-12-05 | controls: WK2 lateral — hand handling, NNLC fixes, curve centering, curve exit lead, low-speed lateral |
 | `d9edd63` | 2026-12-05 | selfdrived/ui: WK2 low-speed alert, boot-time event graces, sound/mic robustness, NNLC/torque switch |
-| 82cbbfe | dd de df e0 e1 e2 |
 | `d2ed7f5` | 2026-12-05 | modeld: WK2 model look-ahead back to 0.12 s below 66 km/h |
 | `7fecd66` | 2026-12-05 | chrysler/controls: WK2 never keeps torque on below 47.6 km/h after lateral ends |
 | `cc723c8` | 2026-12-05 | modeld: turn the WK2 model look-ahead off |
@@ -1220,5 +1219,6 @@ pytest selfdrive/car/tests/test_chrysler_wind_down.py selfdrive/car/tests/test_c
 | 27609a7 (동작은 d5c41f5) | c6 c8 ca cb cc cd |
 | 04a778d | d0 d1 d2 d3 d4 d5 |
 | 04a5ad0 | d6 d9 dc |
+| 82cbbfe | dd de df e0 e1 e2 |
 
 그보다 앞선 루트(3a–80)는 코드 주석에서 근거로 인용되어 있습니다. 예: 51–5b는 1df7448, 5f–7c는 23cf66e, 7e–80도 77a1df4로 인용(`curve_centering.py`, `low_speed_reengage.py`).
