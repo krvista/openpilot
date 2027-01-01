@@ -62,7 +62,7 @@ def test_every_reader_goes_through_the_limit():
   src = inspect.getsource(cd._quiet_preview)
   assert '_rain_weight_up(getattr(state, "_rain_w_lane", 0.0))' in src
   body = inspect.getsource(cd)
-  assert body.count('_rain_weight_up(') == 2                      # its definition and the one reader
+  assert body.count('_rain_weight_up(') == 3                      # its definition and the readers: this one and Phase 332
   assert body.count('and not getattr(state, "_rain_w_lane"') == 0
 
 

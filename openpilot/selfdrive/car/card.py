@@ -24,6 +24,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.steering_log import lkas_payload, publish_steering
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
+from openpilot.selfdrive.controls.lib.side_room import summary as side_vehicles
 from openpilot.selfdrive.controls.lib.desire_helper import SoftLaneChangePush
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
@@ -305,6 +306,17 @@ class Car:
     _ws = bool(getattr(self.CI.CS, 'wiper_stale', True))
     CS_SP.wiperMode = -1 if (_wm is None or _ws) else (int(_wm) & 3)
 
+  def _side_vehicles(self, CS: car.CarState, CS_SP: custom.CarStateSP) -> None:
+    """Phase 332: the vehicle being passed on each side, from the factory unit's object list (controlsd SIDE_ROOM)."""
+    fo = getattr(self.CI.CS, 'front_objects', None)
+    if fo is None:
+      return
+    flags, *m = side_vehicles(fo.objects(), float(CS.vEgo))
+    if flags:
+      (CS_SP.sideVehLeftCm, CS_SP.sideVehLeftEdgeCm, CS_SP.sideVehRightCm,
+       CS_SP.sideVehRightEdgeCm) = (max(int(round(100.0 * x)), 0) for x in m)
+      CS_SP.sideVehFlags = flags
+
   def _state_log(self, CS: car.CarState, CS_SP: custom.CarStateSP) -> None:
     """The carStateSP values that only the log reads (Phase 327: out of state_update, unchanged; under FAULT_GUARD)."""
     # i6n Phase 117: drive-mode ESC state (input only; -1 unknown), log only since Phase 137
@@ -363,6 +375,11 @@ class Car:
       self._log_fault("carStateSP log values")
       CS_SP = convert_to_capnp(_sp)   # none of them this frame, not a half-written set
     self._state_inputs(CS, CS_SP)
+    try:
+      self._side_vehicles(CS, CS_SP)
+    except Exception:  # Phase 332: no list this frame
+      self._log_fault("side vehicles")
+      CS_SP.sideVehFlags = 0
 
     try:
       publish_steering(CS_SP, self.CI.CC, self._lkas_payload)

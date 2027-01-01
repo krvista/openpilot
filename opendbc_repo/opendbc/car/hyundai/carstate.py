@@ -6,6 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.hyundai.front_objects import FrontObjects
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.mdps_zero import MdpsZeroFast, MdpsZeroOffset
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
@@ -267,6 +268,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
 
   def update_canfd(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
+    self.front_objects = can_parsers.get(Bus.adas)   # Phase 332 (read by card.py)
     cp_cam = can_parsers[Bus.cam]
 
     ret = structs.CarState()
@@ -661,6 +663,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         rej.message_states[0x110].ignore_alive = True
         rej.message_states[0x110].ignore_checksum = True
       parsers[Bus.loopback] = rej
+      if CarControllerParams.FRONT_OBJ_PARSE:
+        parsers[Bus.adas] = FrontObjects(DBC[CP.carFingerprint][Bus.pt], CanBus(CP).CAM)   # Phase 332 (never part of canValid)
 
     if CP.flags & HyundaiFlags.CCNC:
       skip_addrs = [0x35, 0x2E0]  # ACCELERATOR, MANUAL_SPEED_LIMIT_ASSIST

@@ -167,6 +167,7 @@ class CarControlSP:
   placeConfidence: int = auto_field()            # Phase 212 (log only): 0-100
   laneAvoidFirstPct: int = auto_field()          # Phase 221: % of the lane share taken off the bus on frames without a hand (0 = none)
   handGapCdeg: int = auto_field()                # Phase 263: the hand-lane gap the bus angle may have to the wheel, 0.01 deg (0 = none)
+  sideShiftCm: int = auto_field()                # Phase 332 (log only): the shift of the lane-centre place beside a vehicle being passed, cm
 
   @auto_dataclass
   class Param:

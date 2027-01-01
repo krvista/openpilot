@@ -1135,6 +1135,8 @@ class CarControllerParams:
   # mirrors it into carStateSP.fcamLane*; controlsd derives the one-sided mismatch flag from it for the log (controlsd.py
   # LANE_ONESIDE_*; its steering use is shipped off). Kill: FCAM_LINES_PARSE = False (no parser entry, qualities -1).
   FCAM_LINES_PARSE = True
+  # Phase 332: read the factory unit's object list (front_objects.py) for controlsd SIDE_ROOM. Kill: False (not read, no shift).
+  FRONT_OBJ_PARSE = True
   FCAM_LINES_STALE_NS = int(0.5e9)
   # Phase 131 (report §152, t173 lens chain; verifier: b per ignition -0.50..+0.36 deg over 22 drives, straight
   # curvature error k_yaw - k_ctrl = +0.26e-3 per deg of b, r 0.97): THE MDPS ZERO OFFSET b IS LEARNED AND LOGGED. The

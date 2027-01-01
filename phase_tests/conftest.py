@@ -215,3 +215,11 @@ def before_phase323(monkeypatch):
   changed. The new behaviour is pinned in test_phase323.py."""
   from openpilot.selfdrive.controls import controlsd as cd
   monkeypatch.setattr(cd, "PLAN_SMOOTH", False)
+
+
+@pytest.fixture
+def before_phase332(monkeypatch):
+  """Phase 332 held off for one test (controlsd SIDE_ROOM): digests of earlier builds hold every plain state, and the shift
+  beside a vehicle being passed is one more. The new behaviour is pinned in test_phase332.py."""
+  from openpilot.selfdrive.controls import controlsd as cd
+  monkeypatch.setattr(cd, "SIDE_ROOM", False)

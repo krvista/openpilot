@@ -498,6 +498,8 @@ struct CarControlSP @0xa5cd762cd951a455 {
   # 106 press fade is in pressFadeDeg. 0 = none (default: old logs, replay): pressFadeDeg as before. It lies in the word
   # placePasses opened: no byte more per message.
   handGapCdeg @27 :UInt16;
+  # i6n Phase 332 (log only): the shift of the lane-centre place beside a vehicle being passed (cm, + = right; not written when 0)
+  sideShiftCm @28 :Int8;
 
   struct Param {
     key @0 :Text;
@@ -706,6 +708,14 @@ struct CarStateSP @0xb86e6369214c01c8 {
   finalBusCounter @46 :UInt8;
   pressFloorCapped @47 :Bool;
   pressFloorDeltaDeciDeg @48 :Int16;  # pf_last_c - pf_base_c before Phase 221
+  # i6n Phase 332: the vehicle in the next lane on each side that is being passed or is about to be (the factory unit's
+  # object list; selfdrive/controls/lib/side_room.py summary()): distance ahead of the front bumper (cm, 0 = beside), its
+  # near side from the car's centre line (cm), and the flags VEH_LEFT .. LIST_OK of that file. Read by controlsd SIDE_ROOM.
+  sideVehFlags @49 :UInt8;
+  sideVehLeftCm @50 :UInt16;
+  sideVehLeftEdgeCm @51 :UInt16;
+  sideVehRightCm @52 :UInt16;
+  sideVehRightEdgeCm @53 :UInt16;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

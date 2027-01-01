@@ -373,6 +373,7 @@ EXEMPT_LANE_OFF = {
 }
 # read by the publisher and missing from the non-finite hold's ramp
 EXEMPT_LANE_HOLD = {
+  "_side_room": "log only (sideShiftCm): the shift itself stays for the next good frame",
   "_lc_wh_af": ("a weight on the share, not an amount: the car takes that percentage of the share it has on the bus, "
                "and the share itself follows the ramp"),
 }
@@ -495,7 +496,7 @@ def test_the_lane_state_is_what_the_table_knows():
   assert {"_lane_center", "_lane_inner_share", "_lane_avoid_first", "_lane_share_deg", "_lane_withheld_curve", "_lane_bsm_sides", "_lane_share",
           "_entry_lead", "_anticipate"} <= seen
   assert {"_lc_wh_g", "_lc_wh_cut", "_lc_whn_g", "_lc_whn_cut"} <= names        # (the names built from a prefix)
-  assert all(n.startswith(("_lc_", "_lcb_", "_ant_", "_entry_lead_", "_press_", "_opening_")) or n == "lane_oneside" for n in names), sorted(names)
+  assert all(n.startswith(("_lc_", "_lcb_", "_ant_", "_entry_lead_", "_press_", "_opening_", "_side_room")) or n == "lane_oneside" for n in names), sorted(names)
   assert 40 <= len(names) <= 60, len(names)
 
 

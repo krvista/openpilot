@@ -21,6 +21,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, MAX_C
 from openpilot.selfdrive.controls.lib.bsm_guard import BsmLaneGuard, BSM_LANE_GUARD_M, BSM_LANE_GUARD_MIN_PROB
 from openpilot.selfdrive.controls.lib.lowconf_rate_cap import LowConfRateCap, LOWCONF_CAP_DPS, LOWCONF_RELEASE_DPS
 from openpilot.selfdrive.controls.lib.lane_oneside import LaneOneSideGate
+from openpilot.selfdrive.controls.lib.side_room import SideRoom
 from openpilot.selfdrive.controls.lib.rain_guard import RainSlipGuard, RAIN_SLIP_YAW_MAX_AGE_S
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -332,6 +333,11 @@ LANE_CENTER_WIDTH_RATIO = 0.25
 LANE_CHECK_INTERIOR = True   # Phase 223: inner clearance minimum inside the preview, existing fade on rejection
 CURVE_ONSET_INTERP = False  # Phase 226: held after hand-frame regressions on paired toll replays (report §248)
 LANE_CENTER_BIAS_M = -0.034
+# Phase 332 (lib/side_room.py): this place moves up to 0.10 m away from a vehicle in the next lane that is being passed.
+# Meanwhile and for SIDE_ROOM_LEARN_S after it the integral and the usual spot learn nothing. Kill: False.
+SIDE_ROOM = True
+SIDE_ROOM_LEARN_S = 3.0
+SIDE_ROOM_HAND_S = 0.5           # without a hand for this long
 # Phase 151 (report §185, t209): rain lane-centre fade. In rain mode (carStateSP.rainWeight, the car controller's rain_w)
 # the lane-centre weight is no higher than a SMOOTHED confidence of the inner lines: q = interp(lane_min_p,
 # LANE_CENTER_PROB_RAIN, [0, 1]), falling with LANE_CENTER_RAIN_FALL_TAU_S, rising at most LANE_CENTER_RAIN_RISE_PER_S
@@ -1156,11 +1162,16 @@ def _update_lane_integrals(self, integ, frozen, w_i, k_action, e0, seen, wa):
   return updated
 
 
-def _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap):
+def _usual_known(self):
+  """the usual spot of Phase 83 has its warm-up behind it, so the term gives way to an avoiding plan"""
+  return getattr(self, "_lc_usual", None) is not None and getattr(self, "_lc_usual_n", 0) * DT_CTRL >= LANE_AVOID_WARMUP_S
+
+
+def _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap, bias):
   """The capped lane-term parts before their low-pass (Phase 73c P, Phase 77 own offset, Phase 82 fit) at weight w.
   Phase 183 evaluates them a second time at the release weight 1."""
   raw_e = 0.0; raw_f = 0.0
-  raw = float(_clip(LANE_CENTER_WEIGHT * w * 2.0 * ((cd_ + LANE_CENTER_BIAS_M) - pd) / dist ** 2, -cap, cap))
+  raw = float(_clip(LANE_CENTER_WEIGHT * w * 2.0 * ((cd_ + bias) - pd) / dist ** 2, -cap, cap))
   if not LANE_CENTER_COMPACT or any(LANE_CENTER_KE):   # Phase 77: disabled since Phase 82
     ke = float(_interp(v, LANE_CENTER_KE_SPEED_MS, LANE_CENTER_KE))
     raw_e = float(_clip(ke * w * e0, -cap - raw, cap - raw)) if ke > 0.0 else 0.0
@@ -1481,6 +1492,11 @@ class Controls(ControlsExt):
     os_gate = getattr(self, "lane_oneside", None) if (LANE_ONESIDE_GATE and LANE_ONESIDE_LOG) else None   # Phase 130
     os_g = os_gate.weight if os_gate is not None else 1.0                    # (1.0 as shipped: the gate is off)
     frozen = frozen or (os_gate is not None and os_gate.latched)             # the model's lines are the wrong ones
+    bias = LANE_CENTER_BIAS_M
+    sr = getattr(self, "_side_room", None) if SIDE_ROOM else None   # Phase 332
+    if sr is not None:
+      bias += sr.s
+      frozen = frozen or (sr.since < SIDE_ROOM_LEARN_S and _usual_known(self))
     opening = 0
     if LANE_OPENING_DAMP:
       opening = _opening_side(self, mf, usable_ctx and _quiet_preview(self, CS, v) and abs(k_action) < .001)
@@ -1518,14 +1534,14 @@ class Controls(ControlsExt):
           else:
             w_i = w
           cap = LANE_CENTER_ACC / v ** 2
-          e0 = c0 + LANE_CENTER_BIAS_M
-          raw, raw_e, raw_f = _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap)
+          e0 = c0 + bias
+          raw, raw_e, raw_f = _lane_raw_parts(mf, v, w, cd_, pd, dist, e0, k_action, cap, bias)
           if LANE_AVOID_WITHHELD and w < w_pre:                                  # Phase 183: the release's share
-            r1, re1, rf1 = _lane_raw_parts(mf, v, w_pre, cd_, pd, dist, e0, k_action, cap)
+            r1, re1, rf1 = _lane_raw_parts(mf, v, w_pre, cd_, pd, dist, e0, k_action, cap, bias)
             wh_in = (r1 + re1 + rf1) - (raw + raw_e + raw_f)
           if (LANE_TAPER_DAMP and not opening and raw and .5 < mf.lane_min_p < .8
               and abs(k_action) < .001 and _quiet_preview(self, CS, v)):
-            raw = _taper_input(raw, raw_e + raw_f, e0, cd_ + LANE_CENTER_BIAS_M - pd, wd - w0)
+            raw = _taper_input(raw, raw_e + raw_f, e0, cd_ + bias - pd, wd - w0)
     wa_i = wa   # the learned integral uses the raw release weight, the hand reference uses the recovered one
     # Phase 83 bookkeeping: no usable lane for LANE_AVOID_RESET_S forgets the usual spot (another road)
     gap = 0 if seen else getattr(self, "_lc_avoid_gap", 0) + 1
@@ -1561,6 +1577,25 @@ class Controls(ControlsExt):
       integ = integ * (1.0 + rw * (min(1.0, rs) - 1.0))   # Phase 151 (R11a): the integral's output fades too (state kept)
     correction = primary + integ + pe if LANE_CENTER_COMPACT else primary + integ + pe + pf
     return os_g * correction if os_g < 1.0 else correction
+
+  def _side_room_step(self, mf, CS, usable):
+    """Phase 332: one control step of the shift of the lane-centre place beside a vehicle in the next lane. usable: lane
+    terms usable (no blinker, lane change, press, lane dropout); a hand by torque, rain or a missing list end it as well. Not
+    before the usual spot is known: without it the term would not give way to a plan that moves aside (Phase 83)."""
+    sr = getattr(self, "_side_room", None)
+    if sr is None:
+      sr = self._side_room = SideRoom()
+    flags, left, right = self.get_side_vehicles(self.sm)
+    v, kp = float(CS.vEgo), mf.k_ahead
+    hands = getattr(self, "_hand_quiet_tq", getattr(self, "_hand_quiet", 0)) * DT_CTRL < SIDE_ROOM_HAND_S
+    usable = bool(usable and _usual_known(self) and kp is not None and not hands and not _rain_weight_up(getattr(self, "_rain_w_lane", 0.0)))
+    kn = float(self.curvature)
+
+    def lane_at(x):
+      pv = mf.lane_preview(x)
+      return None if pv is None else (pv[1], min(pv[3], pv[4]))
+    sr.step(DT_CTRL, flags, left, right,
+            bool(CS.leftBlindspot), bool(CS.rightBlindspot), v, max(abs(kn), abs(kp)) if kp is not None else math.inf, lane_at, usable)
 
   def _lane_inner_share(self, mf, CS, k_req, usable):
     """Phase 189: the outward curvature (+ = right) that joins the withheld share where the planned inner margin is short
@@ -2134,6 +2169,8 @@ class Controls(ControlsExt):
             _lane_share_reset(self, "hold", float(_nf_ramp))
       else:
         k_act = new_desired_curvature
+        if SIDE_ROOM:
+          self._side_room_step(mf, CS, lc_ok)   # Phase 332
         lc_add = self._lane_center(mf, CS, k_act, lc_ok)
         if LANE_AVOID_WITHHELD:   # Phase 183: the lane share in wheel degrees (as the Phase 107 add)
           self._lane_share(mf, CS, k_act, lc_add, lc_ok, lane_free)
@@ -2159,6 +2196,8 @@ class Controls(ControlsExt):
       self._press_g = g
       self._press_x = (1.0 - g * g * (3.0 - 2.0 * g)) * lc_add if (g < 1.0 and math.isfinite(lc_add)) else 0.0
     else:
+      if SIDE_ROOM:
+        self._side_room = None   # Phase 332
       self._press_g = 1.0
       self._press_x = 0.0
       if LANE_OPENING_DAMP:

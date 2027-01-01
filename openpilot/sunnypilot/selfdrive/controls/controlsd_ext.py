@@ -303,6 +303,17 @@ class ControlsExt(ModelStateBase):
             int(getattr(cs_sp, 'fcamLaneQualLeft', -1)), int(getattr(cs_sp, 'fcamLaneQualRight', -1)))
 
   @staticmethod
+  def get_side_vehicles(sm: messaging.SubMaster) -> tuple[int, tuple[float, float], tuple[float, float]]:
+    """Phase 332: the vehicle being passed on each side from carStateSP (flags, left (distance, near edge), right, m);
+    flags 0 when missing / stale."""
+    if not _fresh(sm, 'carStateSP'):
+      return 0, (0.0, 0.0), (0.0, 0.0)
+    s = sm['carStateSP']
+    return (int(getattr(s, 'sideVehFlags', 0)),
+            (0.01 * getattr(s, 'sideVehLeftCm', 0), 0.01 * getattr(s, 'sideVehLeftEdgeCm', 0)),
+            (0.01 * getattr(s, 'sideVehRightCm', 0), 0.01 * getattr(s, 'sideVehRightEdgeCm', 0)))
+
+  @staticmethod
   def get_request_paused(sm: messaging.SubMaster) -> bool:
     """Phase 75k: the car controller reports the request as passive, the factory LFA as steering, or the request as
     held on the wheel by the follow band while the factory LFA releases."""
@@ -441,6 +452,10 @@ class ControlsExt(ModelStateBase):
     af = 100.0 * (1.0 - float(getattr(self, '_lc_wh_af', 1.0)))
     if af > 0.0:
       CC_SP.laneAvoidFirstPct = min(int(round(af)), 100)
+    # Phase 332 (log only): the shift beside a vehicle being passed
+    sr = getattr(self, '_side_room', None)
+    if sr is not None and sr.s:
+      CC_SP.sideShiftCm = int(round(100.0 * sr.s))
     # Phase 198 (log only): its two parts after their gates and why the inner share is 0 or reduced (controlsd LIS_*)
     for name, attr in (('laneShareWithheldDeg', '_lc_wh_part'), ('laneShareInnerDeg', '_lc_wh_inner')):
       part = float(getattr(self, attr, 0.0) or 0.0)
