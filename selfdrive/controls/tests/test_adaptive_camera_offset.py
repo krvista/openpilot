@@ -3,7 +3,7 @@ from cereal import car, log
 
 from openpilot.selfdrive.controls.tests.test_curve_centering import make_model
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import (ADAPT_MAX, EDGE_SHIFT, AdaptiveOffset, CameraOffsetHelper,
-                                                                  read_adaptive_shift, write_adaptive_shift)
+                                                                  read_adaptive_shift, read_adaptive_shifts, write_adaptive_shift)
 
 
 def cs(v=22., **kw):
@@ -219,6 +219,10 @@ class TestAdaptiveOffset:
     assert read_adaptive_shift(path) == 0.
     write_adaptive_shift(-0.123, path)
     assert abs(read_adaptive_shift(path) + 0.123) < 1e-4
+    write_adaptive_shift(0.2, path, edge=0.08)
+    assert read_adaptive_shifts(path) == (0.2, 0.08)
+    write_adaptive_shift(0.2, path, edge=0.5)
+    assert read_adaptive_shifts(path) == (0.2, 0.)
     write_adaptive_shift(3.0, path)
     assert read_adaptive_shift(path) == 0.  # out of range
 
@@ -261,13 +265,13 @@ def test_cap_fits_the_total_clip_with_seven_cm_base():
 def test_publish_retries_after_a_failed_write(monkeypatch):
   import openpilot.sunnypilot.modeld_v2.camera_offset_helper as H
   ok = [False]
-  monkeypatch.setattr(H, "write_adaptive_shift", lambda shift: ok[0])
+  monkeypatch.setattr(H, "write_adaptive_shift", lambda shift, edge=0.: ok[0])
   ao = AdaptiveOffset()
   ao.publish(0.1)
   assert ao.written is None
   ok[0] = True
   ao.publish(0.1)
-  assert ao.written == 0.1
+  assert ao.written == (0.1, 0.)
 
 
 def test_saved_shift_survives_parking_and_relearns(tmp_path):

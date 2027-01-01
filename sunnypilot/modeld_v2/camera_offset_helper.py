@@ -99,25 +99,32 @@ def read_adaptive_enabled(params) -> bool:
     return True
 
 
-def write_adaptive_shift(shift: float, path: str = ADAPT_SHM_PATH) -> bool:
+def write_adaptive_shift(shift: float, path: str = ADAPT_SHM_PATH, edge: float = 0.0) -> bool:
   try:
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-      f.write(f"{shift:.4f}")
+      f.write(f"{shift:.4f} {edge:.4f}")
     os.replace(tmp, path)
     return True
   except Exception:
     return False
 
 
-def read_adaptive_shift(path: str = ADAPT_SHM_PATH) -> float:
-  """Learned shift modeld applies on top of CameraOffset (m, + = left); missing/unreadable/out of range = 0."""
+def read_adaptive_shifts(path: str = ADAPT_SHM_PATH) -> tuple[float, float]:
+  """(shift modeld applies on top of CameraOffset, the part of it that is the road edge target), m, + = left;
+  missing/unreadable/out of range = 0."""
   try:
     with open(path) as f:
-      shift = float(f.read().strip())
+      shift, edge = (float(x) for x in f.read().split())
   except Exception:
-    return 0.0
-  return shift if np.isfinite(shift) and abs(shift) <= ADAPT_MAX + 1e-6 else 0.0
+    return 0.0, 0.0
+  if not (math.isfinite(shift) and abs(shift) <= ADAPT_MAX + 1e-6):
+    return 0.0, 0.0
+  return shift, edge if 0. <= edge <= EDGE_SHIFT + 1e-6 else 0.0
+
+
+def read_adaptive_shift(path: str = ADAPT_SHM_PATH) -> float:
+  return read_adaptive_shifts(path)[0]
 
 
 STATE_PATH = "/data/wk2_adaptive_camera_offset.json"
@@ -278,9 +285,11 @@ class AdaptiveOffset:
         self.memory.restore_status = "base_changed"
 
   def publish(self, applied: float) -> None:
-    """Share the shift actually in the image with controlsd's curve centering (only when it changed)."""
-    if (self.written is None or abs(applied - self.written) > 0.002) and write_adaptive_shift(applied):
-      self.written = applied
+    """Share the shift actually in the image with controlsd's centering (only when it changed)."""
+    now = (applied, max(self.edge_applied, 0.))
+    if (self.written is None or max(abs(a - b) for a, b in zip(now, self.written, strict=True)) > 0.002) and \
+       write_adaptive_shift(applied, edge=now[1]):
+      self.written = now
 
   def _interrupt_memory(self):
     if self.memory:

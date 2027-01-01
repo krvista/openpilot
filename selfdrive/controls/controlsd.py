@@ -12,9 +12,10 @@ from openpilot.common.wk2_trace import SteeringTrace
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
-from openpilot.sunnypilot.modeld_v2.camera_offset_helper import read_adaptive_shift
+from openpilot.sunnypilot.modeld_v2.camera_offset_helper import read_adaptive_shifts
 from openpilot.selfdrive.controls.lib.curve_centering import CurveCentering, read_camera_offset, read_enabled as curve_centering_enabled
 from openpilot.selfdrive.controls.lib.curve_exit_lead import CurveExitLead
+from openpilot.selfdrive.controls.lib.straight_centering import StraightCentering, PARAM as STRAIGHT_CENTERING
 from openpilot.sunnypilot.livedelay.helpers import get_model_lat_lead
 from openpilot.selfdrive.controls.lib.low_speed_reengage import LowSpeedReengage, read_toggle as read_low_speed_reengage, \
                                                                default_state_path as low_speed_state_path
@@ -66,12 +67,13 @@ class Controls(ControlsExt):
     self.curve_centering = CurveCentering(curve_centering_enabled(self.params), read_camera_offset(self.params))
     self.curve_exit_lead = CurveExitLead(curve_centering_enabled(self.params, "CurveExitLead"))
     self.car_fingerprint = str(self.CP.carFingerprint)
+    self.straight_centering = StraightCentering(self.car_fingerprint == WK2 and curve_centering_enabled(self.params, STRAIGHT_CENTERING))
     self.low_speed_reengage = LowSpeedReengage(self.CP, read_low_speed_reengage(self.params), low_speed_state_path())
     self.brake_reentry = BrakeReentry() if self.car_fingerprint == WK2 else None
     self.finite_params = FiniteParams(self.CP.steerRatio) if self.car_fingerprint == WK2 else None
     self.driver_yield = DriverYield() if self.car_fingerprint == WK2 else None
     self.steering_trace = SteeringTrace("wk2_control", "carStateNs modelFrame active waiting floorKph ramp planLagMs lagMs " +
-                                        "centerAy exitAy nnlc preYield postYield applied limitMargin") if self.driver_yield else None
+                                        "centerAy exitAy nnlc preYield postYield applied limitMargin straightAy") if self.driver_yield else None
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
@@ -181,16 +183,18 @@ class Controls(ControlsExt):
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
-    curve_centering = exit_delta = 0.
+    curve_centering = exit_delta = straight_centering = 0.
     if self.sm.valid['lateralManeuverPlan']:
+      self.straight_centering.reset()
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       curve_centering = self.curve_centering.update(CC.latActive, model_v2, self.sm.updated['modelV2'], CS,
                                                     self.sm['carOutput'].actuatorsOutput.torque)
+      straight_centering = self.straight_centering.update(CC.latActive, model_v2, self.sm.updated['modelV2'], CS, self.curvature)
       model_curvature = self.curve_exit_lead.update(model_v2, CS.vEgo, model_v2.action.desiredCurvature,
                                                     self.lat_delay + get_model_lat_lead(self.car_fingerprint, CS.vEgo))  # as modeld
       exit_delta = model_curvature - model_v2.action.desiredCurvature
-      new_desired_curvature = model_curvature + curve_centering if CC.latActive else self.curvature
+      new_desired_curvature = model_curvature + curve_centering + straight_centering if CC.latActive else self.curvature
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     # Tracking uses the latest lagd sample, while NNLC lookahead and curve
     # exit use the slower plan cadence. Respect the fixed setting in both.
@@ -224,7 +228,7 @@ class Controls(ControlsExt):
     if self.steering_trace is not None:
       # carStateNs and modelFrame join the trace to the logged torqueState
       # (P/I/D/feedforward), raw model curvature, carOutput and EPS feedback.
-      self.trace_state = (min_lat_speed, lat_delay, curve_centering, exit_delta, steer)
+      self.trace_state = (min_lat_speed, lat_delay, curve_centering, exit_delta, steer, straight_centering)
 
     return CC, lac_log
 
@@ -310,7 +314,7 @@ class Controls(ControlsExt):
       waiting = self.brake_reentry.waiting
       running = CC.latActive or waiting
       if (running and self.sm.updated['modelV2']) or (not running and self.steering_trace.rows):
-        floor, delay, center, exit_delta, steer = self.trace_state
+        floor, delay, center, exit_delta, steer, straight = self.trace_state
         scale = self.low_speed_reengage.torque_scale
         applied = self.sm['carOutput'].actuatorsOutput.torque
         self.steering_trace.add(self.sm.logMonoTime['carState'], self.sm['modelV2'].frameId, CC.latActive, waiting,
@@ -318,7 +322,7 @@ class Controls(ControlsExt):
                                 round(float(center * CS.vEgo**2), 5), round(float(exit_delta * CS.vEgo**2), 5),
                                 bool(getattr(getattr(self.LaC, 'extension', None), '_nnlc_enabled', False)),
                                 round(float(steer * scale), 5), round(CC.actuators.torque, 5), round(applied, 5),
-                                round(1. - abs(applied), 5), flush=not running)
+                                round(1. - abs(applied), 5), round(float(straight * CS.vEgo**2), 5), flush=not running)
 
   def run(self):
     rk = Ratekeeper(100, print_delay_threshold=None)
@@ -331,7 +335,9 @@ class Controls(ControlsExt):
         self.curve_centering.set_camera_offset(read_camera_offset(self.params))
         self.low_speed_reengage.enabled = read_low_speed_reengage(self.params)
       if self.sm.frame % 10 == 0:  # plus the shift modeld learned on top of it (fades out over curve entry)
-        self.curve_centering.set_adaptive_shift(read_adaptive_shift())
+        shift, edge = read_adaptive_shifts()
+        self.curve_centering.set_adaptive_shift(shift)
+        self.straight_centering.set_shift(shift, edge)
       self.run_ext(self.sm, self.pm)
       rk.monitor_time()
 
